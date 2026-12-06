@@ -1,0 +1,44 @@
+include(FetchContent)
+
+find_package(GTest QUIET)
+if(NOT GTest_FOUND)
+    FetchContent_Declare(
+        googletest
+        URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(googletest)
+endif()
+
+function(averunie_add_test name source)
+    add_executable(${name} ${source})
+    cmake_parse_arguments(ARG "" "MAIN" "LIBRARIES" ${ARGN})
+    set(test_main GTest::gtest_main)
+    if(ARG_MAIN STREQUAL "own")
+        set(test_main GTest::gtest)
+    endif()
+    target_link_libraries(${name} PRIVATE ${test_main} ${ARG_LIBRARIES})
+    add_test(NAME ${name} COMMAND ${name})
+endfunction()
+
+averunie_add_test(averunie_worker_protocol_test unit/WorkerProtocolTest.cpp
+    LIBRARIES averunie_worker_protocol averunie_worker_execution Qt6::Core)
+averunie_add_test(averunie_accessibility_test unit/AccessibilityEngineTest.cpp
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_ocr_preprocessor_test unit/OcrPreprocessorTest.cpp
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_batch_queue_test unit/BatchQueueTest.cpp MAIN own
+    LIBRARIES averunie_batch Qt6::Core)
+averunie_add_test(averunie_pdf_tools_test unit/PdfToolsTest.cpp
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_export_test unit/ExportTest.cpp
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_page_cache_test unit/PageCacheTest.cpp
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_database_test unit/DatabaseTest.cpp MAIN own
+    LIBRARIES averunie_core averunie_storage Qt6::Core)
+averunie_add_test(averunie_settings_service_test unit/SettingsServiceTest.cpp MAIN own
+    LIBRARIES averunie_core averunie_storage Qt6::Core)
