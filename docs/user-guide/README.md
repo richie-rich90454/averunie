@@ -1,0 +1,69 @@
+# Averunie user guide
+
+Averunie is a desktop application for reading, inspecting, repairing, and
+transforming documents locally. This guide covers the application as it exists
+today. Some capabilities depend on optional libraries or external tools, and the
+interface tells you when something is unavailable.
+
+The detailed walkthrough of each screen is in [workspaces.md](workspaces.md).
+
+## Opening documents
+
+There are several ways to open a document:
+
+- **Open document** on the home page, in the File menu, or in the toolbar
+  (`Ctrl+O`).
+- **Open folder** (`Ctrl+Shift+O`) scans a folder recursively for supported
+  documents, lets you choose which ones to open, and offers to queue the rest for
+  batch processing.
+- **Drag and drop** files or folders onto the window.
+- **Recent documents** on the home page.
+- Pass a document path on the command line: `Averunie document.pdf`.
+
+Only one document is open at a time. Opening a document loads it into the
+document workspace and also feeds the reader, accessibility, and text-recognition
+workspaces.
+
+If a PDF is password-protected, Averunie asks for the password (up to three
+attempts). Passwords are not written to logs or settings.
+
+The formats you can open depend on how the application was built. See
+[../formats/support-matrix.md](../formats/support-matrix.md).
+
+## The window
+
+The window has a navigation rail on the left and a page area on the right:
+
+- **Home**
+- **Document**
+- **Reader**
+- **Accessibility**
+- **Text recognition**
+- **PDF tools**
+- **Batch**
+- **Settings**
+
+A status bar shows the current state, an **Offline** indicator, and a
+**Portable** indicator when portable mode is active.
+
+## Privacy
+
+Everything runs on your computer. Averunie does not upload documents, require an
+account, or contact a network service. Original files are never modified in
+place: processing writes separate output files.
+
+## Data locations
+
+By default, application data (database, logs, cache, models) is stored in the
+standard per-user application location. Start with `--portable` to keep it beside
+the executable, or `--data-dir <directory>` to choose a location explicitly.
+
+Recent documents, settings, bookmarks, reading positions, and collections are
+stored in a local SQLite database. Documents themselves are never copied into it.
+
+## If something is unavailable
+
+Features that need a missing library or external tool are disabled and explain
+why in plain text. Examples include PDF viewing without Qt PDF, OCR without
+Tesseract, and PDF page operations without qpdf. Averunie does not show a working
+button for something it cannot do.
