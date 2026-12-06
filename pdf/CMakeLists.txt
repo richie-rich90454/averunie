@@ -1,0 +1,24 @@
+add_library(averunie_pdf STATIC
+    operations/PdfOperations.cpp
+    compression/PdfCompressor.cpp
+    validation/PdfValidator.cpp
+    viewer/PageCache.cpp
+)
+
+target_include_directories(averunie_pdf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(averunie_pdf
+    PUBLIC
+        averunie_core
+        Qt6::Core
+        Qt6::Gui
+        averunie_build_options
+)
+
+if(AVERUNIE_HAVE_QPDF)
+    target_link_libraries(averunie_pdf PUBLIC averunie_qpdf)
+    target_compile_definitions(averunie_pdf PUBLIC AVERUNIE_HAVE_QPDF)
+endif()
+if(AVERUNIE_HAVE_QT_PDF)
+    target_link_libraries(averunie_pdf PUBLIC Qt6::Pdf)
+    target_compile_definitions(averunie_pdf PUBLIC AVERUNIE_HAVE_QT_PDF)
+endif()
