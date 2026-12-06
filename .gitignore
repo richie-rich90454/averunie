@@ -142,3 +142,6 @@ compile_commands.json
 
 *_qmlcache.qrc
 PLAN.md
+.deps/
+third_party/downloads/
+
