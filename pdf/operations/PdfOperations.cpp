@@ -1,0 +1,729 @@
+#include "PdfOperations.h"
+
+#include <QDir>
+#include <QFileInfo>
+#include <QMap>
+#include <QSet>
+
+#include <algorithm>
+#include <exception>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#ifdef AVERUNIE_HAVE_QPDF
+#include <qpdf/QPDF.hh>
+#include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/QPDFPageObjectHelper.hh>
+#include <qpdf/QPDFWriter.hh>
+#endif
+
+namespace averunie {
+namespace {
+
+#ifdef AVERUNIE_HAVE_QPDF
+
+using PageHelper = QPDFPageObjectHelper;
+
+std::unexpected<Error> canceled()
+{
+    return fail(QStringLiteral("Operation canceled"),
+                QStringLiteral("No output was written."));
+}
+
+template <typename T, typename Function>
+Result<T> guard(Function &&function)
+{
+    try {
+        return function();
+    } catch (const std::exception &exception) {
+        return fail(ErrorCode::InvalidDocument, QStringLiteral("The PDF operation failed"),
+                    QString::fromUtf8(exception.what()));
+    }
+}
+
+void openInput(QPDF &pdf, const QString &path)
+{
+    const std::string filename = path.toStdString();
+    pdf.processFile(filename.c_str());
+}
+
+std::vector<PageHelper> pagesOf(QPDF &pdf)
+{
+    QPDFPageDocumentHelper helper(pdf);
+    helper.pushInheritedAttributesToPage();
+    return helper.getAllPages();
+}
+
+Status ensureOutputFolder(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.absoluteDir().exists()) {
+        return fail(QStringLiteral("Output folder does not exist"),
+                    info.absolutePath());
+    }
+    return {};
+}
+
+void writeOutput(QPDF &pdf, const QString &path)
+{
+    const std::string filename = path.toStdString();
+    QPDFWriter writer(pdf, filename.c_str());
+    writer.setCompressionLevel(9);
+    writer.write();
+}
+
+void rotatePage(PageHelper &page, int degrees)
+{
+    QPDFObjectHandle dictionary = page.getObjectHandle();
+    int current = 0;
+    if (dictionary.hasKey("/Rotate")) {
+        const QPDFObjectHandle rotate = dictionary.getKey("/Rotate");
+        if (rotate.isInteger()) {
+            current = static_cast<int>(rotate.getIntValue());
+        }
+    }
+    const int updated = ((current + degrees) % 360 + 360) % 360;
+    dictionary.replaceKey("/Rotate", QPDFObjectHandle::newInteger(updated));
+}
+
+QPDFObjectHandle copyRectangle(const QPDFObjectHandle &source)
+{
+    QPDFObjectHandle result = QPDFObjectHandle::newArray();
+    if (!source.isArray() || source.getArrayNItems() != 4) {
+        result.appendItem(QPDFObjectHandle::newInteger(0));
+        result.appendItem(QPDFObjectHandle::newInteger(0));
+        result.appendItem(QPDFObjectHandle::newInteger(612));
+        result.appendItem(QPDFObjectHandle::newInteger(792));
+        return result;
+    }
+    for (int index = 0; index < 4; ++index) {
+        const QPDFObjectHandle item = source.getArrayItem(index);
+        if (item.isInteger()) {
+            result.appendItem(QPDFObjectHandle::newInteger(item.getIntValue()));
+        } else {
+            result.appendItem(QPDFObjectHandle::newReal(std::to_string(item.getNumericValue())));
+        }
+    }
+    return result;
+}
+
+void cropPage(PageHelper &page, const QMarginsF &margins)
+{
+    QPDFObjectHandle dictionary = page.getObjectHandle();
+    QPDFObjectHandle box = dictionary.getKey("/CropBox");
+    if (!box.isArray() || box.getArrayNItems() != 4) {
+        box = dictionary.getKey("/MediaBox");
+    }
+    if (!box.isArray() || box.getArrayNItems() != 4) {
+        throw std::runtime_error("The page has no usable page box.");
+    }
+
+    const double x1 = std::min(box.getArrayItem(0).getNumericValue(), box.getArrayItem(2).getNumericValue());
+    const double y1 = std::min(box.getArrayItem(1).getNumericValue(), box.getArrayItem(3).getNumericValue());
+    const double x2 = std::max(box.getArrayItem(0).getNumericValue(), box.getArrayItem(2).getNumericValue());
+    const double y2 = std::max(box.getArrayItem(1).getNumericValue(), box.getArrayItem(3).getNumericValue());
+
+    const double left = x1 + margins.left();
+    const double bottom = y1 + margins.bottom();
+    const double right = x2 - margins.right();
+    const double top = y2 - margins.top();
+    if (right <= left || top <= bottom) {
+        throw std::runtime_error("The crop margins remove the whole page.");
+    }
+
+    QPDFObjectHandle cropped = QPDFObjectHandle::newArray();
+    cropped.appendItem(QPDFObjectHandle::newReal(std::to_string(left)));
+    cropped.appendItem(QPDFObjectHandle::newReal(std::to_string(bottom)));
+    cropped.appendItem(QPDFObjectHandle::newReal(std::to_string(right)));
+    cropped.appendItem(QPDFObjectHandle::newReal(std::to_string(top)));
+    dictionary.replaceKey("/CropBox", cropped);
+}
+
+QPDFObjectHandle blankPage(QPDF &pdf, const QPDFObjectHandle &mediaBox)
+{
+    QPDFObjectHandle page = QPDFObjectHandle::newDictionary();
+    page.replaceKey("/Type", QPDFObjectHandle::newName("/Page"));
+    page.replaceKey("/MediaBox", copyRectangle(mediaBox));
+    page.replaceKey("/Resources", QPDFObjectHandle::newDictionary());
+    return pdf.makeIndirectObject(page);
+}
+
+QString uniqueOutputPath(const QDir &directory, const QString &baseName, const QString &suffix)
+{
+    QString candidate = directory.filePath(baseName + suffix);
+    int counter = 1;
+    while (QFileInfo::exists(candidate)) {
+        candidate = directory.filePath(QStringLiteral("%1-%2%3").arg(baseName).arg(counter).arg(suffix));
+        ++counter;
+    }
+    return candidate;
+}
+
+#endif // AVERUNIE_HAVE_QPDF
+
+[[maybe_unused]] std::unexpected<Error> qpdfUnavailable()
+{
+    return fail(ErrorCode::ExternalToolUnavailable,
+                QStringLiteral("PDF processing is not available"),
+                PdfOperations::unavailableReason());
+}
+
+} // namespace
+
+bool PdfOperations::isAvailable()
+{
+#ifdef AVERUNIE_HAVE_QPDF
+    return true;
+#else
+    return false;
+#endif
+}
+
+QString PdfOperations::unavailableReason()
+{
+#ifdef AVERUNIE_HAVE_QPDF
+    return {};
+#else
+    return QStringLiteral("This build was compiled without qpdf. Install qpdf and rebuild to enable PDF page operations.");
+#endif
+}
+
+Result<int> PdfOperations::pageCount(const QString &path)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(path);
+    return qpdfUnavailable();
+#else
+    return guard<int>([&path]() -> Result<int> {
+        if (!QFileInfo(path).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), path);
+        }
+        QPDF pdf;
+        openInput(pdf, path);
+        return static_cast<int>(pagesOf(pdf).size());
+    });
+#endif
+}
+
+Status PdfOperations::merge(const MergeRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        for (const QString &input : request.inputs) {
+            if (!QFileInfo(input).isFile()) {
+                return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), input);
+            }
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+
+        for (const QString &input : request.inputs) {
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            QPDF source;
+            openInput(source, input);
+            QPDFPageDocumentHelper sourcePages(source);
+            const auto pages = sourcePages.getAllPages();
+            for (const PageHelper &page : pages) {
+                if (m_cancelRequested.load()) {
+                    return canceled();
+                }
+                outputPages.addPage(page);
+            }
+        }
+
+        if (outputPages.getAllPages().empty()) {
+            return fail(ErrorCode::InvalidDocument,
+                        QStringLiteral("The merged PDF would have no pages"),
+                        QStringLiteral("Add at least one PDF with pages."));
+        }
+
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Result<QStringList> PdfOperations::split(const SplitRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return std::unexpected(status.error());
+    }
+    return guard<QStringList>([this, &request]() -> Result<QStringList> {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        const QDir directory(request.outputDirectory);
+        if (!directory.exists()) {
+            return fail(QStringLiteral("Output folder does not exist"), request.outputDirectory);
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (total == 0) {
+            return fail(ErrorCode::InvalidDocument, QStringLiteral("The PDF has no pages"), request.inputPath);
+        }
+
+        const QFileInfo inputInfo(request.inputPath);
+        const QString baseName = inputInfo.completeBaseName();
+        QStringList created;
+        for (int start = 0; start < total; start += request.pagesPerFile) {
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            const int end = std::min(start + request.pagesPerFile, total);
+
+            QPDF output;
+            output.emptyPDF();
+            QPDFPageDocumentHelper outputPages(output);
+            for (int index = start; index < end; ++index) {
+                outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+            }
+
+            const QString suffix = QStringLiteral("_pages_%1-%2.pdf").arg(start + 1).arg(end);
+            const QString path = uniqueOutputPath(directory, baseName, suffix);
+            writeOutput(output, path);
+            created.append(path);
+        }
+        return created;
+    });
+#endif
+}
+
+Status PdfOperations::extract(const ExtractRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (!request.range.fits(total)) {
+            return fail(QStringLiteral("Page range does not fit this document"),
+                        QStringLiteral("The PDF has %1 pages.").arg(total));
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+        for (const int index : request.range.pages()) {
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+        }
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::reorder(const ReorderRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (request.order.size() != total) {
+            return fail(QStringLiteral("Page order is incomplete"),
+                        QStringLiteral("List all %1 pages exactly once.").arg(total));
+        }
+        QSet<int> seen;
+        for (const int page : request.order) {
+            if (page < 1 || page > total) {
+                return fail(QStringLiteral("Page is out of bounds"),
+                            QStringLiteral("Page %1 does not exist; the document has %2 pages.")
+                                .arg(page)
+                                .arg(total));
+            }
+            if (seen.contains(page)) {
+                return fail(QStringLiteral("Duplicate page number"),
+                            QStringLiteral("Page %1 appears more than once.").arg(page));
+            }
+            seen.insert(page);
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+        for (const int page : request.order) {
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(pages.at(static_cast<std::size_t>(page - 1)));
+        }
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::rotate(const RotateRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (!request.range.fits(total)) {
+            return fail(QStringLiteral("Page range does not fit this document"),
+                        QStringLiteral("The PDF has %1 pages.").arg(total));
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+        for (const PageHelper &page : pages) {
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(page);
+        }
+
+        outputPages.pushInheritedAttributesToPage();
+        const auto outputPageList = outputPages.getAllPages();
+        for (const int index : request.range.pages()) {
+            PageHelper page = outputPageList.at(static_cast<std::size_t>(index));
+            rotatePage(page, request.degrees);
+        }
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::removePages(const DeleteRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (!request.range.fits(total)) {
+            return fail(QStringLiteral("Page range does not fit this document"),
+                        QStringLiteral("The PDF has %1 pages.").arg(total));
+        }
+        if (request.range.count() >= total) {
+            return fail(QStringLiteral("Cannot delete every page"),
+                        QStringLiteral("Keep at least one page."));
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+        for (int index = 0; index < total; ++index) {
+            if (request.range.contains(index)) {
+                continue;
+            }
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+        }
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::duplicate(const DuplicateRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (!request.range.fits(total)) {
+            return fail(QStringLiteral("Page range does not fit this document"),
+                        QStringLiteral("The PDF has %1 pages.").arg(total));
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+        for (int index = 0; index < static_cast<int>(pages.size()); ++index) {
+            const PageHelper page = pages.at(static_cast<std::size_t>(index));
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(page);
+            if (request.range.contains(index)) {
+                for (int copy = 0; copy < request.copies; ++copy) {
+                    if (m_cancelRequested.load()) {
+                        return canceled();
+                    }
+                    outputPages.addPage(page);
+                }
+            }
+        }
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::insertBlank(const InsertBlankRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+
+        QMap<int, int> insertAt;
+        for (const int page : request.beforePages) {
+            if (page < 1 || page > total + 1) {
+                return fail(QStringLiteral("Insertion point is out of bounds"),
+                            QStringLiteral("Use a page between 1 and %1.").arg(total + 1));
+            }
+            insertAt[page] += request.count;
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+
+        auto insertBlanks = [&](int position, const QPDFObjectHandle &mediaBox) -> Status {
+            for (int copy = 0; copy < insertAt.value(position); ++copy) {
+                if (m_cancelRequested.load()) {
+                    return canceled();
+                }
+                outputPages.addPage(PageHelper(blankPage(output, mediaBox)));
+            }
+            return {};
+        };
+
+        for (int index = 0; index < total; ++index) {
+            PageHelper page = pages.at(static_cast<std::size_t>(index));
+            if (const Status status = insertBlanks(index + 1, page.getObjectHandle().getKey("/MediaBox")); !status) {
+                return status;
+            }
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(page);
+        }
+        QPDFObjectHandle lastBox;
+        if (total > 0) {
+            PageHelper lastPage = pages.back();
+            lastBox = lastPage.getObjectHandle().getKey("/MediaBox");
+        }
+        if (const Status status = insertBlanks(total + 1, lastBox); !status) {
+            return status;
+        }
+
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::reverse(const ReverseRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (!request.range.fits(total)) {
+            return fail(QStringLiteral("Page range does not fit this document"),
+                        QStringLiteral("The PDF has %1 pages.").arg(total));
+        }
+
+        QVector<int> order;
+        order.reserve(total);
+        for (int index = 0; index < total; ++index) {
+            order.append(index);
+        }
+        QVector<int> positions;
+        for (int index = 0; index < total; ++index) {
+            if (request.range.contains(index)) {
+                positions.append(index);
+            }
+        }
+        for (int left = 0, right = static_cast<int>(positions.size()) - 1; left < right; ++left, --right) {
+            std::swap(order[positions.at(left)], order[positions.at(right)]);
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+        for (const int index : order) {
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+        }
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::crop(const CropRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        openInput(source, request.inputPath);
+        const auto pages = pagesOf(source);
+        const int total = static_cast<int>(pages.size());
+        if (!request.range.fits(total)) {
+            return fail(QStringLiteral("Page range does not fit this document"),
+                        QStringLiteral("The PDF has %1 pages.").arg(total));
+        }
+
+        QPDF output;
+        output.emptyPDF();
+        QPDFPageDocumentHelper outputPages(output);
+        for (const PageHelper &page : pages) {
+            if (m_cancelRequested.load()) {
+                return canceled();
+            }
+            outputPages.addPage(page);
+        }
+
+        outputPages.pushInheritedAttributesToPage();
+        const auto outputPageList = outputPages.getAllPages();
+        for (const int index : request.range.pages()) {
+            PageHelper page = outputPageList.at(static_cast<std::size_t>(index));
+            cropPage(page, request.margins);
+        }
+        writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+} // namespace averunie
