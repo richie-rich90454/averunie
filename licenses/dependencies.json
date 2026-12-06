@@ -1,0 +1,148 @@
+{
+  "application": {
+    "name": "Averunie",
+    "version": "0.1.0",
+    "declaredLicense": "GPL-3.0-or-later",
+    "sourceUrl": "https://github.com/averunie/averunie",
+    "licenseTextStatus": "present",
+    "licenseFiles": [
+      "application/LICENSE"
+    ]
+  },
+  "components": [
+    {
+      "id": "application",
+      "name": "Averunie",
+      "version": "0.1.0",
+      "declaredLicense": "GPL-3.0-or-later",
+      "distributionRole": "application",
+      "sourceUrl": "https://github.com/averunie/averunie",
+      "category": "application",
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "application/LICENSE"
+      ]
+    },
+    {
+      "id": "qt6-base",
+      "name": "Qt 6 (Core, Gui, Widgets)",
+      "version": "6.12.1",
+      "declaredLicense": "LGPL-3.0-only OR GPL-3.0-only",
+      "distributionRole": "bundled-runtime",
+      "sourceUrl": "https://www.qt.io/",
+      "category": "qt",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "qt6-pdf",
+      "name": "Qt PDF",
+      "version": "6.12.1",
+      "declaredLicense": "LGPL-3.0-only OR GPL-2.0-only",
+      "distributionRole": "bundled-runtime",
+      "sourceUrl": "https://www.qt.io/",
+      "category": "qt",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "qpdf",
+      "name": "qpdf",
+      "version": "unpinned",
+      "declaredLicense": "Apache-2.0",
+      "distributionRole": "bundled-library",
+      "sourceUrl": "https://github.com/qpdf/qpdf",
+      "category": "qpdf",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "tesseract",
+      "name": "Tesseract OCR",
+      "version": "unpinned",
+      "declaredLicense": "Apache-2.0",
+      "distributionRole": "bundled-engine",
+      "sourceUrl": "https://github.com/tesseract-ocr/tesseract",
+      "category": "tesseract",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "leptonica",
+      "name": "Leptonica",
+      "version": "unpinned",
+      "declaredLicense": "BSD-2-Clause",
+      "distributionRole": "bundled-library",
+      "sourceUrl": "https://github.com/DanBloomberg/leptonica",
+      "category": "leptonica",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "onnxruntime",
+      "name": "ONNX Runtime",
+      "version": "unpinned",
+      "declaredLicense": "MIT",
+      "distributionRole": "bundled-engine",
+      "sourceUrl": "https://github.com/microsoft/onnxruntime",
+      "category": "onnxruntime",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "sqlite",
+      "name": "SQLite",
+      "version": "vendored-amalgamation",
+      "declaredLicense": "Public domain",
+      "distributionRole": "bundled-library",
+      "sourceUrl": "https://www.sqlite.org/",
+      "category": "other",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "minizip-ng",
+      "name": "Minizip-ng",
+      "version": "unpinned",
+      "declaredLicense": "Zlib",
+      "distributionRole": "bundled-library",
+      "sourceUrl": "https://github.com/zlib-ng/minizip-ng",
+      "category": "other",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "noto-sans",
+      "name": "Noto Sans",
+      "version": "bundled-in-resources",
+      "declaredLicense": "OFL-1.1",
+      "distributionRole": "bundled-font",
+      "sourceUrl": "https://fonts.google.com/noto",
+      "category": "fonts",
+      "licenseTextStatus": "missing - requires review",
+      "licenseFiles": []
+    },
+    {
+      "id": "ghostscript",
+      "name": "Ghostscript",
+      "version": "not bundled",
+      "declaredLicense": "AGPL-3.0-only OR commercial",
+      "distributionRole": "not-bundled",
+      "sourceUrl": "https://www.ghostscript.com/",
+      "category": "other",
+      "licenseTextStatus": "not bundled",
+      "licenseFiles": []
+    },
+    {
+      "id": "libreoffice",
+      "name": "LibreOffice",
+      "version": "not bundled",
+      "declaredLicense": "Multiple open-source licenses",
+      "distributionRole": "not-bundled",
+      "sourceUrl": "https://www.libreoffice.org/",
+      "category": "other",
+      "licenseTextStatus": "not bundled",
+      "licenseFiles": []
+    }
+  ]
+}
