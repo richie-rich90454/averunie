@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "description": "Dependency manifest consumed by tools/license-audit/collect-licenses.ps1. Versions marked 'unpinned' are not yet recorded in the repository and must be pinned before release.",
+  "application": {
+    "name": "Averunie",
+    "version": "0.1.0",
+    "license": "GPL-3.0-or-later",
+    "sourceUrl": "https://github.com/averunie/averunie",
+    "licenseFile": "LICENSE"
+  },
+  "dependencies": [
+    {
+      "id": "qt6-base",
+      "name": "Qt 6 (Core, Gui, Widgets)",
+      "version": "6.12.1",
+      "license": "LGPL-3.0-only OR GPL-3.0-only",
+      "sourceUrl": "https://www.qt.io/",
+      "role": "bundled-runtime",
+      "category": "qt",
+      "searchRoots": [".deps/Qt", ".deps/prefix"],
+      "licenseFilePatterns": ["LICENSE.LGPL3", "LICENSE.GPL3", "LICENSE.GPL2", "LICENSE.FDL", "LICENSE.GPL3-EXCEPT"]
+    },
+    {
+      "id": "qt6-pdf",
+      "name": "Qt PDF",
+      "version": "6.12.1",
+      "license": "LGPL-3.0-only OR GPL-2.0-only",
+      "sourceUrl": "https://www.qt.io/",
+      "role": "bundled-runtime",
+      "category": "qt",
+      "searchRoots": [".deps/Qt", ".deps/prefix"],
+      "licenseFilePatterns": ["LICENSE.LGPL3", "LICENSE.GPL2", "LICENSE.GPL3", "LICENSE.FDL"]
+    },
+    {
+      "id": "qpdf",
+      "name": "qpdf",
+      "version": "unpinned",
+      "license": "Apache-2.0",
+      "sourceUrl": "https://github.com/qpdf/qpdf",
+      "role": "bundled-library",
+      "category": "qpdf",
+      "searchRoots": [".deps/prefix", "third_party/qpdf"],
+      "licenseFilePatterns": ["LICENSE*", "NOTICE*"]
+    },
+    {
+      "id": "tesseract",
+      "name": "Tesseract OCR",
+      "version": "unpinned",
+      "license": "Apache-2.0",
+      "sourceUrl": "https://github.com/tesseract-ocr/tesseract",
+      "role": "bundled-engine",
+      "category": "tesseract",
+      "searchRoots": [".deps/prefix", "third_party/tesseract"],
+      "licenseFilePatterns": ["LICENSE*", "COPYING*"]
+    },
+    {
+      "id": "leptonica",
+      "name": "Leptonica",
+      "version": "unpinned",
+      "license": "BSD-2-Clause",
+      "sourceUrl": "https://github.com/DanBloomberg/leptonica",
+      "role": "bundled-library",
+      "category": "leptonica",
+      "searchRoots": [".deps/prefix", "third_party/leptonica"],
+      "licenseFilePatterns": ["LICENSE*", "COPYING*"]
+    },
+    {
+      "id": "onnxruntime",
+      "name": "ONNX Runtime",
+      "version": "unpinned",
+      "license": "MIT",
+      "sourceUrl": "https://github.com/microsoft/onnxruntime",
+      "role": "bundled-engine",
+      "category": "onnxruntime",
+      "searchRoots": [".deps/prefix", "third_party/onnxruntime"],
+      "licenseFilePatterns": ["LICENSE*", "ThirdPartyNotices*"]
+    },
+    {
+      "id": "sqlite",
+      "name": "SQLite",
+      "version": "vendored-amalgamation",
+      "license": "Public domain",
+      "sourceUrl": "https://www.sqlite.org/",
+      "role": "bundled-library",
+      "category": "other",
+      "searchRoots": ["third_party/sqlite"],
+      "licenseFilePatterns": ["LICENSE*", "COPYING*"]
+    },
+    {
+      "id": "minizip-ng",
+      "name": "Minizip-ng",
+      "version": "unpinned",
+      "license": "Zlib",
+      "sourceUrl": "https://github.com/zlib-ng/minizip-ng",
+      "role": "bundled-library",
+      "category": "other",
+      "searchRoots": [".deps/prefix", "third_party/minizip-ng"],
+      "licenseFilePatterns": ["LICENSE*"]
+    },
+    {
+      "id": "noto-sans",
+      "name": "Noto Sans",
+      "version": "bundled-in-resources",
+      "license": "OFL-1.1",
+      "sourceUrl": "https://fonts.google.com/noto",
+      "role": "bundled-font",
+      "category": "fonts",
+      "searchRoots": ["resources/fonts"],
+      "licenseFilePatterns": ["OFL*", "LICENSE*"]
+    },
+    {
+      "id": "ghostscript",
+      "name": "Ghostscript",
+      "version": "not bundled",
+      "license": "AGPL-3.0-only OR commercial",
+      "sourceUrl": "https://www.ghostscript.com/",
+      "role": "not-bundled",
+      "category": "other",
+      "searchRoots": [],
+      "licenseFilePatterns": []
+    },
+    {
+      "id": "libreoffice",
+      "name": "LibreOffice",
+      "version": "not bundled",
+      "license": "Multiple open-source licenses",
+      "sourceUrl": "https://www.libreoffice.org/",
+      "role": "not-bundled",
+      "category": "other",
+      "searchRoots": [],
+      "licenseFilePatterns": []
+    }
+  ]
+}
