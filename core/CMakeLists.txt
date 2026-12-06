@@ -1,4 +1,5 @@
 add_library(averunie_core STATIC
+    logging/Logger.cpp
     services/SettingsService.cpp
 )
 

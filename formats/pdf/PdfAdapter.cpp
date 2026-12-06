@@ -4,6 +4,7 @@
 
 #ifdef AVERUNIE_HAVE_QT_PDF
 #include <QPdfDocument>
+#include <QPdfSelection>
 #endif
 
 namespace averunie {
@@ -33,11 +34,12 @@ Result<Document> PdfAdapter::load(const QString &path, const LoadOptions &option
     QPdfDocument pdf;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
     if (!options.password.isEmpty()) {
-        pdf.setPassword(options.password.toUtf8());
+        pdf.setPassword(options.password);
     }
 #endif
     const QPdfDocument::Error error = pdf.load(path);
-    if (error == QPdfDocument::Error::PasswordRequired || error == QPdfDocument::Error::IncorrectPassword) {
+    if (error == QPdfDocument::Error::IncorrectPassword
+        || error == QPdfDocument::Error::UnsupportedSecurityScheme) {
         return fail(ErrorCode::PasswordRequired, QStringLiteral("This PDF is password protected"),
                     QStringLiteral("Enter the document password to open %1.").arg(QFileInfo(path).fileName()));
     }
@@ -80,7 +82,7 @@ Result<Document> PdfAdapter::load(const QString &path, const LoadOptions &option
         page.sizePoints = pdf.pagePointSize(index);
         if (options.extractText) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
-            page.plainText = pdf.getAllText(index);
+            page.plainText = pdf.getAllText(index).text();
 #else
             page.plainText = pdf.getSelection(index, QPointF(0, 0), page.sizePoints).text();
 #endif

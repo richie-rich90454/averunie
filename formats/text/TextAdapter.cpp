@@ -2,7 +2,10 @@
 
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QStringDecoder>
+#include <QTextBlock>
+#include <QTextBlockFormat>
 #include <QTextDocument>
 
 namespace averunie {

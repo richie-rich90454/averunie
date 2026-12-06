@@ -1,5 +1,6 @@
 #include "Database.h"
 
+#include <QDir>
 #include <QFileInfo>
 #include <QPair>
 #include <QVariant>
