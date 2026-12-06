@@ -4,7 +4,7 @@ project(Averunie
     VERSION 0.1.0
     DESCRIPTION "Local-first document accessibility and transformation environment"
     HOMEPAGE_URL "https://github.com/averunie/averunie"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
@@ -77,6 +77,8 @@ add_subdirectory(document)
 add_subdirectory(formats)
 add_subdirectory(services)
 add_subdirectory(processing)
+add_subdirectory(pdf)
+add_subdirectory(batch)
 add_subdirectory(storage)
 add_subdirectory(ui)
 add_subdirectory(app)
