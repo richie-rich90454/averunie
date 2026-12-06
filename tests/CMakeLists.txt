@@ -42,3 +42,5 @@ averunie_add_test(averunie_database_test unit/DatabaseTest.cpp MAIN own
     LIBRARIES averunie_core averunie_storage Qt6::Core)
 averunie_add_test(averunie_settings_service_test unit/SettingsServiceTest.cpp MAIN own
     LIBRARIES averunie_core averunie_storage Qt6::Core)
+averunie_add_test(averunie_pdf_metadata_test unit/PdfMetadataTest.cpp
+    LIBRARIES averunie_pdf Qt6::Core)

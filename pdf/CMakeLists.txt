@@ -3,6 +3,8 @@ add_library(averunie_pdf STATIC
     compression/PdfCompressor.cpp
     validation/PdfValidator.cpp
     viewer/PageCache.cpp
+    metadata/PdfMetadataEditor.cpp
+    metadata/PdfMetadataInspector.cpp
 )
 
 target_include_directories(averunie_pdf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
