@@ -48,6 +48,8 @@ QString ThemeManager::themeName(Theme theme)
         return QStringLiteral("light");
     case Theme::Dark:
         return QStringLiteral("dark");
+    case Theme::HighContrast:
+        return QStringLiteral("contrast");
     case Theme::System:
         return QStringLiteral("system");
     }
@@ -59,6 +61,9 @@ Theme ThemeManager::themeFromName(const QString &name)
     if (name.compare(QStringLiteral("dark"), Qt::CaseInsensitive) == 0) {
         return Theme::Dark;
     }
+    if (name.compare(QStringLiteral("contrast"), Qt::CaseInsensitive) == 0) {
+        return Theme::HighContrast;
+    }
     if (name.compare(QStringLiteral("system"), Qt::CaseInsensitive) == 0) {
         return Theme::System;
     }
@@ -68,22 +73,35 @@ Theme ThemeManager::themeFromName(const QString &name)
 void ThemeManager::apply(Theme theme)
 {
     m_requested = theme;
-    bool dark = false;
-    switch (theme) {
-    case Theme::Light:
-        dark = false;
-        break;
-    case Theme::Dark:
-        dark = true;
-        break;
-    case Theme::System:
-        dark = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
-        break;
+
+    Theme resolved = theme;
+    if (theme == Theme::System) {
+        resolved = QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark
+            ? Theme::Dark
+            : Theme::Light;
     }
-    m_dark = dark;
+    m_dark = resolved == Theme::Dark || resolved == Theme::HighContrast;
 
     QPalette palette;
-    if (dark) {
+    if (resolved == Theme::HighContrast) {
+        // Pure black and white with a single bright accent. #FFD400 on black
+        // has a contrast ratio of 14.7:1, which satisfies WCAG AAA for text
+        // and leaves generous headroom for the 3:1 focus-indicator minimum.
+        palette.setColor(QPalette::Window, Qt::black);
+        palette.setColor(QPalette::WindowText, Qt::white);
+        palette.setColor(QPalette::Base, Qt::black);
+        palette.setColor(QPalette::AlternateBase, Qt::black);
+        palette.setColor(QPalette::Text, Qt::white);
+        palette.setColor(QPalette::Button, Qt::black);
+        palette.setColor(QPalette::ButtonText, Qt::white);
+        palette.setColor(QPalette::Highlight, QColor(0xFF, 0xD4, 0x00));
+        palette.setColor(QPalette::HighlightedText, Qt::black);
+        palette.setColor(QPalette::ToolTipBase, Qt::black);
+        palette.setColor(QPalette::ToolTipText, Qt::white);
+        palette.setColor(QPalette::PlaceholderText, Qt::white);
+        palette.setColor(QPalette::Disabled, QPalette::Text, Qt::white);
+        palette.setColor(QPalette::Disabled, QPalette::ButtonText, Qt::white);
+    } else if (resolved == Theme::Dark) {
         palette.setColor(QPalette::Window, QColor(0x00, 0x00, 0x00));
         palette.setColor(QPalette::WindowText, QColor(0xFF, 0xFF, 0xFF));
         palette.setColor(QPalette::Base, QColor(0x0B, 0x0B, 0x0D));
@@ -115,17 +133,35 @@ void ThemeManager::apply(Theme theme)
         palette.setColor(QPalette::Disabled, QPalette::ButtonText, QColor(0x9A, 0x9A, 0xA0));
     }
     m_application->setPalette(palette);
-    applyStylesheet(dark);
-    emit themeChanged(dark);
+    applyStylesheet(resolved);
+    emit themeChanged(m_dark);
 }
 
-void ThemeManager::applyStylesheet(bool dark)
+void ThemeManager::applyStylesheet(Theme theme)
 {
-    const QString path = dark ? QStringLiteral(":/themes/dark.qss") : QStringLiteral(":/themes/light.qss");
+    QString path;
+    switch (theme) {
+    case Theme::Light:
+        path = QStringLiteral(":/themes/light.qss");
+        break;
+    case Theme::Dark:
+        path = QStringLiteral(":/themes/dark.qss");
+        break;
+    case Theme::HighContrast:
+        path = QStringLiteral(":/themes/highcontrast.qss");
+        break;
+    case Theme::System:
+        path = QStringLiteral(":/themes/light.qss");
+        break;
+    }
+    QString stylesheet;
     QFile file(path);
     if (file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        m_application->setStyleSheet(QString::fromUtf8(file.readAll()));
+        stylesheet = QString::fromUtf8(file.readAll());
     }
+    // Clear instead of keeping the previous theme's sheet when a theme file is
+    // missing from the resource bundle.
+    m_application->setStyleSheet(stylesheet);
 }
 
 } // namespace averunie

@@ -11,11 +11,13 @@ enum class Theme
 {
     Light,
     Dark,
+    HighContrast,
     System
 };
 
 /// Owns the application's visual identity: the Noto Sans interface font, the
-/// light and dark palettes, and the stylesheet applied to every widget.
+/// light, dark and high-contrast palettes, and the stylesheet applied to every
+/// widget.
 class ThemeManager : public QObject
 {
     Q_OBJECT
@@ -35,7 +37,7 @@ signals:
 
 private:
     static bool loadInterfaceFont();
-    void applyStylesheet(bool dark);
+    void applyStylesheet(Theme theme);
 
     QApplication *m_application = nullptr;
     Theme m_requested = Theme::Light;
