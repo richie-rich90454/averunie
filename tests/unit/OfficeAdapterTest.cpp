@@ -286,7 +286,17 @@ QVector<QPair<QString, QByteArray>> docxFixture()
         "<dc:title>Fixture title</dc:title><dc:creator>Test Author</dc:creator>"
         "<dc:language>en-US</dc:language></cp:coreProperties>";
 
+    const QByteArray contentTypes =
+        "<?xml version=\"1.0\"?>"
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+        "<Default Extension=\"rels\" "
+        "ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>"
+        "<Default Extension=\"png\" ContentType=\"image/png\"/>"
+        "</Types>";
+
     QVector<QPair<QString, QByteArray>> entries;
+    entries.append({QStringLiteral("[Content_Types].xml"), contentTypes});
     entries.append({QStringLiteral("_rels/.rels"), relationships});
     entries.append({QStringLiteral("word/document.xml"), document});
     entries.append({QStringLiteral("word/_rels/document.xml.rels"), documentRelationships});
