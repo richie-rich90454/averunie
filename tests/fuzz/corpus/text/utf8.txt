@@ -1,0 +1,3 @@
+Averunie fuzz seed: UTF-8 text.
+Second line with an accent: café.
+Third line.
