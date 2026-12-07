@@ -174,6 +174,19 @@ else {
     throw 'windeployqt.exe was not found. Pass -QtBin, set QT_ROOT, or place Qt under .deps/Qt.'
 }
 
+# ------------------------------------------------------ application manifest ---
+# The manifest is shipped as an external manifest because the MSVC resource
+# compiler cannot be driven reliably through CMake on non-English toolchains.
+# Windows reads Averunie.exe.manifest when the executable has no embedded one.
+
+$manifest = Join-Path $repoRoot 'app\resources\averunie.manifest'
+if (Test-Path -LiteralPath $manifest) {
+    Copy-Item -LiteralPath $manifest -Destination (Join-Path $Dest 'Averunie.exe.manifest') -Force
+    Write-Host 'Copied the application manifest.'
+} else {
+    Write-Warning "Application manifest not found at $manifest"
+}
+
 # ------------------------------------------------------- themes and fonts ---
 
 $themes = Join-Path $repoRoot 'resources\themes'
