@@ -36,7 +36,9 @@ void rotateIfNeeded()
     }
     QFile::remove(g_logPath + QStringLiteral(".1"));
     QFile::rename(g_logPath, g_logPath + QStringLiteral(".1"));
-    g_logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    if (!g_logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        std::fputs("Averunie: could not reopen the log file after rotation\n", stderr);
+    }
 }
 
 void messageHandler(QtMsgType type, const QMessageLogContext &context, const QString &message)
@@ -87,7 +89,9 @@ void Logger::install(const QString &logDirectory)
     QDir().mkpath(logDirectory);
     g_logPath = QDir(logDirectory).filePath(QStringLiteral("averunie.log"));
     g_logFile.setFileName(g_logPath);
-    g_logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    if (!g_logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
+        std::fputs("Averunie: could not open the log file; diagnostics go to stderr\n", stderr);
+    }
     g_previousHandler = qInstallMessageHandler(messageHandler);
     qInfo() << "Averunie starting";
 }

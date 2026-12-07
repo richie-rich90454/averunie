@@ -1,5 +1,6 @@
 #include "Database.h"
 
+#include <QDebug>
 #include <QDir>
 #include <QFileInfo>
 #include <QPair>
@@ -223,13 +224,17 @@ CREATE TABLE IF NOT EXISTS reading_positions (
 PRAGMA user_version=1;
 )sql";
         if (auto status = execute(schema); !status) {
-            execute("ROLLBACK;");
+            if (auto rollback = execute("ROLLBACK;"); !rollback) {
+                qWarning() << "Could not roll back the schema migration:" << rollback.error().toString();
+            }
             return status;
         }
     }
 
     if (auto status = execute("COMMIT;"); !status) {
-        execute("ROLLBACK;");
+        if (auto rollback = execute("ROLLBACK;"); !rollback) {
+            qWarning() << "Could not roll back the schema migration:" << rollback.error().toString();
+        }
         return status;
     }
 

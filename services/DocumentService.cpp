@@ -1,5 +1,6 @@
 #include "DocumentService.h"
 
+#include <QDebug>
 #include <QFileInfo>
 
 namespace averunie {
@@ -29,7 +30,11 @@ Result<Document> DocumentService::open(const QString &path, const LoadOptions &o
     m_format = FormatDetector::detect(fileInfo.absoluteFilePath());
 
     if (m_database != nullptr && m_database->isOpen()) {
-        m_database->addRecentDocument(fileInfo.absoluteFilePath(), fileInfo.fileName(), m_format.id);
+        if (auto status = m_database->addRecentDocument(fileInfo.absoluteFilePath(),
+                                                        fileInfo.fileName(), m_format.id);
+            !status) {
+            qWarning() << "Could not remember the recent document:" << status.error().toString();
+        }
         emit recentDocumentsChanged();
     }
     emit documentOpened(fileInfo.absoluteFilePath(), m_document->pageCount());
@@ -62,7 +67,9 @@ QVector<RecentDocument> DocumentService::recentDocuments(int limit) const
 void DocumentService::removeRecentDocument(const QString &path)
 {
     if (m_database != nullptr && m_database->isOpen()) {
-        m_database->removeRecentDocument(path);
+        if (auto status = m_database->removeRecentDocument(path); !status) {
+            qWarning() << "Could not remove the recent document:" << status.error().toString();
+        }
         emit recentDocumentsChanged();
     }
 }
@@ -70,7 +77,9 @@ void DocumentService::removeRecentDocument(const QString &path)
 void DocumentService::clearRecentDocuments()
 {
     if (m_database != nullptr && m_database->isOpen()) {
-        m_database->clearRecentDocuments();
+        if (auto status = m_database->clearRecentDocuments(); !status) {
+            qWarning() << "Could not clear the recent documents:" << status.error().toString();
+        }
         emit recentDocumentsChanged();
     }
 }

@@ -2,6 +2,8 @@
 
 #include "storage/database/Database.h"
 
+#include <QDebug>
+
 namespace averunie {
 
 SettingsService::SettingsService(Database *database) : m_database(database) {}
@@ -39,7 +41,9 @@ void SettingsService::setValue(const QString &key, const QVariant &value)
     if (m_database == nullptr || !m_database->isOpen()) {
         return;
     }
-    m_database->setSetting(key, value.toString());
+    if (auto status = m_database->setSetting(key, value.toString()); !status) {
+        qWarning() << "Could not save the setting" << key << ":" << status.error().toString();
+    }
 }
 
 void SettingsService::remove(const QString &key)
@@ -47,7 +51,9 @@ void SettingsService::remove(const QString &key)
     if (m_database == nullptr || !m_database->isOpen()) {
         return;
     }
-    m_database->setSetting(key, QString());
+    if (auto status = m_database->setSetting(key, QString()); !status) {
+        qWarning() << "Could not remove the setting" << key << ":" << status.error().toString();
+    }
 }
 
 } // namespace averunie
