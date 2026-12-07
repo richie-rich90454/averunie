@@ -14,6 +14,7 @@ add_library(averunie_ui STATIC
     components/OutlinePanel.cpp
     components/FormsPanel.cpp
     components/SignaturesPanel.cpp
+    components/ContrastReportWidget.cpp
 )
 
 target_include_directories(averunie_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
