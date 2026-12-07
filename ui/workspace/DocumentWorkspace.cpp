@@ -1,10 +1,13 @@
 #include "DocumentWorkspace.h"
+#include "PrintJob.h"
 
 #ifdef AVERUNIE_HAVE_QT_PDF
 #include "PdfSpreadView.h"
 #endif
 #include "pdf/navigation/DocumentOutline.h"
 #include "pdf/accessibility/PdfStructureReport.h"
+#include "pdf/printing/PrintPipeline.h"
+#include "pdf/security/SignatureInspector.h"
 #include "ui/components/AnnotationsPanel.h"
 #include "ui/components/AttachmentsPanel.h"
 #include "ui/components/BookmarkPanel.h"
@@ -19,7 +22,13 @@
 #include <thread>
 #include <utility>
 
+#include <QAction>
+#include <QApplication>
+#include <QColorDialog>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
 #include <QFileInfo>
 #include <QFont>
 #include <QFormLayout>
@@ -30,8 +39,12 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPainter>
+#include <QPixmap>
+#include <QPlainTextEdit>
+#include <QPushButton>
 #include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
@@ -40,6 +53,7 @@
 #include <QStackedWidget>
 #include <QTabWidget>
 #include <QTextBrowser>
+#include <QTextDocument>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -115,6 +129,124 @@ public:
     }
 };
 
+QColor defaultAnnotationColor(AnnotationType type)
+{
+    switch (type) {
+    case AnnotationType::Highlight:
+    case AnnotationType::TextNote:
+    case AnnotationType::FreeText:
+        return QColor(255, 221, 0);
+    case AnnotationType::Underline:
+    case AnnotationType::StrikeOut:
+        return QColor(214, 32, 32);
+    case AnnotationType::Square:
+    case AnnotationType::Circle:
+    case AnnotationType::Ink:
+        return QColor(32, 96, 214);
+    }
+    return QColor(255, 221, 0);
+}
+
+/// Small color and contents editor shown before an annotation is written.
+class AnnotationDialog : public QDialog
+{
+public:
+    AnnotationDialog(AnnotationType type, const QString &suggestedContents, QWidget *parent)
+        : QDialog(parent), m_type(type), m_color(defaultAnnotationColor(type))
+    {
+        setWindowTitle(QStringLiteral("Add %1").arg(annotationTypeName(type)));
+        setAccessibleName(windowTitle());
+        setModal(true);
+
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(14, 14, 14, 14);
+        layout->setSpacing(10);
+
+        auto *form = new QFormLayout();
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+
+        m_colorButton = new QPushButton(this);
+        m_colorButton->setAccessibleName(QStringLiteral("Annotation color"));
+        m_colorButton->setToolTip(QStringLiteral("Choose the annotation color"));
+        updateColorButton();
+        connect(m_colorButton, &QPushButton::clicked, this, [this]() {
+            const QColor chosen = QColorDialog::getColor(
+                m_color, this, QStringLiteral("Annotation color"));
+            if (chosen.isValid()) {
+                m_color = chosen;
+                updateColorButton();
+            }
+        });
+        form->addRow(QStringLiteral("Color"), m_colorButton);
+
+        m_contents = new QPlainTextEdit(this);
+        m_contents->setAccessibleName(QStringLiteral("Annotation contents"));
+        m_contents->setAccessibleDescription(QStringLiteral(
+            "Text stored with the annotation. Required for notes and free text."));
+        m_contents->setPlaceholderText(
+            m_type == AnnotationType::TextNote || m_type == AnnotationType::FreeText
+                ? QStringLiteral("Note text (required)")
+                : QStringLiteral("Optional comment"));
+        m_contents->setPlainText(suggestedContents);
+        m_contents->setMaximumHeight(100);
+        form->addRow(QStringLiteral("Contents"), m_contents);
+
+        layout->addLayout(form);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                            this);
+        connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        layout->addWidget(buttons);
+
+        resize(380, 200);
+    }
+
+    [[nodiscard]] QColor color() const { return m_color; }
+    [[nodiscard]] QString contents() const { return m_contents->toPlainText().trimmed(); }
+
+private:
+    void updateColorButton()
+    {
+        m_colorButton->setText(m_color.name());
+        QPixmap swatch(18, 18);
+        swatch.fill(m_color);
+        m_colorButton->setIcon(QIcon(swatch));
+    }
+
+    AnnotationType m_type;
+    QColor m_color;
+    QPushButton *m_colorButton = nullptr;
+    QPlainTextEdit *m_contents = nullptr;
+};
+
+/// One normalized rectangle per selected text line, clamped to the page.
+QVector<QRectF> normalizedSelectionLines(const QPdfSelection &selection,
+                                         const QSizeF &pageSize)
+{
+    QVector<QRectF> lines;
+    if (pageSize.width() <= 0.0 || pageSize.height() <= 0.0) {
+        return lines;
+    }
+    const QRectF page(0.0, 0.0, pageSize.width(), pageSize.height());
+    for (const QPolygonF &bound : selection.bounds()) {
+        const QRectF line = bound.boundingRect().intersected(page);
+        if (line.width() <= 0.0 || line.height() <= 0.0) {
+            continue;
+        }
+        lines.append(QRectF(line.x() / pageSize.width(), line.y() / pageSize.height(),
+                            line.width() / pageSize.width(), line.height() / pageSize.height()));
+    }
+    if (lines.isEmpty()) {
+        const QRectF hull = selection.boundingRectangle().intersected(page);
+        if (hull.width() > 0.0 && hull.height() > 0.0) {
+            lines.append(QRectF(hull.x() / pageSize.width(), hull.y() / pageSize.height(),
+                                hull.width() / pageSize.width(),
+                                hull.height() / pageSize.height()));
+        }
+    }
+    return lines;
+}
+
 void showRotationUnavailable(QWidget *parent)
 {
     QMessageBox::information(
@@ -124,8 +256,7 @@ void showRotationUnavailable(QWidget *parent)
                        "available in PDF tools under Page operations, Rotate."));
 }
 
-constexpr int kStructurePageRole = Qt::UserRole;
-/// The inspector is a summary, not a full dump: very large tagged files stay
+constexpr int kStructurePageRole = Qt::UserRole;/// The inspector is a summary, not a full dump: very large tagged files stay
 /// responsive because only the first rows are materialized.
 constexpr int kMaxStructureRows = 2000;
 /// A page label read that takes longer is abandoned: a malformed PDF must not
@@ -371,6 +502,17 @@ void DocumentWorkspace::buildUi()
     m_spreadView->setSearchModel(m_searchModel);
     m_spreadView->onCurrentPageChanged = [this](int page) { handlePageChange(page); };
     m_viewerStack->addWidget(m_spreadView);
+
+    m_annotationLayer = new PdfDragSelectionLayer(m_pdfView, m_pdfDocument);
+    m_annotationLayer->onTextSelected =
+        [this](int page, const QPdfSelection &selection) {
+            const QSizeF pageSize = m_pdfDocument->pagePointSize(page);
+            useTextSelection(page, normalizedSelectionLines(selection, pageSize),
+                             selection.text());
+        };
+    m_annotationLayer->onRectangleSelected = [this](int page, const QRectF &rectangle) {
+        authorAnnotation(m_annotationToolType, page, {rectangle}, QString());
+    };
 #endif
 
     m_inspector = new QTabWidget(splitter);
@@ -485,6 +627,8 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     layout->addWidget(findPreviousButton);
     layout->addWidget(findNextButton);
     layout->addWidget(m_searchStatus);
+    layout->addSpacing(10);
+    buildAnnotationMenu(layout);
     layout->addStretch(1);
 
     connect(previousButton, &QToolButton::clicked, this, &DocumentWorkspace::previousPage);
@@ -502,6 +646,354 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     connect(m_searchField, &QLineEdit::textChanged, this, &DocumentWorkspace::setSearchText);
     connect(findNextButton, &QToolButton::clicked, this, &DocumentWorkspace::findNext);
     connect(findPreviousButton, &QToolButton::clicked, this, &DocumentWorkspace::findPrevious);
+}
+
+void DocumentWorkspace::buildAnnotationMenu(QHBoxLayout *layout)
+{
+    QWidget *container = layout->parentWidget();
+    m_annotateButton = new QToolButton(container);
+    m_annotateButton->setText(QStringLiteral("Annotate"));
+    m_annotateButton->setPopupMode(QToolButton::InstantPopup);
+    m_annotateButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    m_annotateButton->setAccessibleName(QStringLiteral("Annotation tools"));
+    m_annotateButton->setAccessibleDescription(QStringLiteral(
+        "Add a highlight, underline, strikeout, text note, or free text annotation "
+        "to a copy of the document."));
+
+    m_annotateMenu = new QMenu(m_annotateButton);
+    m_annotateMenu->setAccessibleName(QStringLiteral("Annotation tools"));
+    m_annotateButton->setMenu(m_annotateMenu);
+
+    m_selectTextAction = m_annotateMenu->addAction(QStringLiteral("Select text"));
+    m_selectTextAction->setCheckable(true);
+    m_selectTextAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+A")));
+    m_selectTextAction->setToolTip(
+        QStringLiteral("Drag over the PDF to select text, then choose a markup tool"));
+    m_annotateMenu->addSeparator();
+
+    m_highlightAction = m_annotateMenu->addAction(QStringLiteral("Highlight"));
+    m_highlightAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+H")));
+    m_underlineAction = m_annotateMenu->addAction(QStringLiteral("Underline"));
+    m_underlineAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+U")));
+    m_strikeoutAction = m_annotateMenu->addAction(QStringLiteral("Strikeout"));
+    m_strikeoutAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+K")));
+    m_annotateMenu->addSeparator();
+
+    m_textNoteAction = m_annotateMenu->addAction(QStringLiteral("Text note"));
+    m_textNoteAction->setCheckable(true);
+    m_textNoteAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+N")));
+    m_freeTextAction = m_annotateMenu->addAction(QStringLiteral("Free text"));
+    m_freeTextAction->setCheckable(true);
+    m_freeTextAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+F")));
+
+    m_annotateMenu->addSeparator();
+    m_clearAnnotationSelectionAction = m_annotateMenu->addAction(QStringLiteral("Clear selection"));
+    m_clearAnnotationSelectionAction->setShortcut(QKeySequence(Qt::Key_Escape));
+    m_clearAnnotationSelectionAction->setShortcutContext(Qt::WidgetWithChildrenShortcut);
+
+    m_annotationStatus = makeSubtleLabel(container);
+    m_annotationStatus->setAccessibleName(QStringLiteral("Annotation status"));
+    m_annotationStatus->setMinimumWidth(90);
+
+    layout->addWidget(m_annotateButton);
+    layout->addWidget(m_annotationStatus);
+
+    const auto deactivate = [this]() {
+        const bool stillActive = (m_selectTextAction != nullptr && m_selectTextAction->isChecked())
+            || (m_textNoteAction != nullptr && m_textNoteAction->isChecked())
+            || (m_freeTextAction != nullptr && m_freeTextAction->isChecked());
+        if (!stillActive) {
+#ifdef AVERUNIE_HAVE_QT_PDF
+            if (m_annotationLayer != nullptr) {
+                m_annotationLayer->setMode(PdfDragSelectionLayer::Mode::Off);
+            }
+#endif
+            showAnnotationStatus(QString());
+        }
+    };
+
+    connect(m_selectTextAction, &QAction::triggered, this, [this, deactivate](bool checked) {
+        if (checked) {
+            setAnnotationTool(AnnotationType::Highlight, false);
+        } else {
+            deactivate();
+        }
+    });
+    connect(m_highlightAction, &QAction::triggered, this, [this]() {
+        authorAnnotation(AnnotationType::Highlight, m_annotationPage,
+                         m_annotationRectangles, m_annotationText);
+    });
+    connect(m_underlineAction, &QAction::triggered, this, [this]() {
+        authorAnnotation(AnnotationType::Underline, m_annotationPage,
+                         m_annotationRectangles, m_annotationText);
+    });
+    connect(m_strikeoutAction, &QAction::triggered, this, [this]() {
+        authorAnnotation(AnnotationType::StrikeOut, m_annotationPage,
+                         m_annotationRectangles, m_annotationText);
+    });
+    connect(m_textNoteAction, &QAction::triggered, this, [this, deactivate](bool checked) {
+        if (checked) {
+            setAnnotationTool(AnnotationType::TextNote, true);
+        } else {
+            deactivate();
+        }
+    });
+    connect(m_freeTextAction, &QAction::triggered, this, [this, deactivate](bool checked) {
+        if (checked) {
+            setAnnotationTool(AnnotationType::FreeText, true);
+        } else {
+            deactivate();
+        }
+    });
+    connect(m_clearAnnotationSelectionAction, &QAction::triggered, this,
+            &DocumentWorkspace::clearAnnotationSelection);
+
+    if (!PdfAnnotationWriter::isAvailable()) {
+        m_annotateButton->setEnabled(false);
+        m_annotateButton->setToolTip(PdfAnnotationWriter::unavailableReason());
+    }
+    updateAnnotationActions();
+}
+
+void DocumentWorkspace::setAnnotationTool(AnnotationType type, bool rectangle)
+{
+    m_annotationToolType = type;
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (m_annotationLayer != nullptr) {
+        m_annotationLayer->setMode(rectangle ? PdfDragSelectionLayer::Mode::Rectangle
+                                             : PdfDragSelectionLayer::Mode::SelectText);
+    }
+#endif
+    if (m_selectTextAction != nullptr) {
+        const QSignalBlocker blocker(m_selectTextAction);
+        m_selectTextAction->setChecked(!rectangle);
+    }
+    if (m_textNoteAction != nullptr) {
+        const QSignalBlocker blocker(m_textNoteAction);
+        m_textNoteAction->setChecked(rectangle && type == AnnotationType::TextNote);
+    }
+    if (m_freeTextAction != nullptr) {
+        const QSignalBlocker blocker(m_freeTextAction);
+        m_freeTextAction->setChecked(rectangle && type == AnnotationType::FreeText);
+    }
+    showAnnotationStatus(rectangle
+        ? QStringLiteral("Drag a rectangle in the PDF for a %1.").arg(annotationTypeName(type))
+        : QStringLiteral("Drag over text in the PDF to select it."));
+}
+
+void DocumentWorkspace::useTextSelection(int page, const QVector<QRectF> &lines,
+                                        const QString &text)
+{
+    m_annotationPage = lines.isEmpty() ? -1 : page;
+    m_annotationRectangles = lines;
+    m_annotationText = text;
+    updateAnnotationActions();
+    if (lines.isEmpty()) {
+        showAnnotationStatus(QStringLiteral("No text was found under the selection."));
+    } else {
+        showAnnotationStatus(QStringLiteral("Selected %1 character%2 on page %3.")
+                                 .arg(text.size())
+                                 .arg(text.size() == 1 ? QString() : QStringLiteral("s"))
+                                 .arg(page + 1));
+    }
+}
+
+void DocumentWorkspace::updateAnnotationActions()
+{
+    bool hasDocument = isPdf();
+#ifdef AVERUNIE_HAVE_QT_PDF
+    const bool spreadActive = m_spreadActive;
+#else
+    const bool spreadActive = false;
+    hasDocument = false;
+#endif
+    const bool available = PdfAnnotationWriter::isAvailable();
+    if (m_annotateButton != nullptr) {
+        m_annotateButton->setEnabled(available && hasDocument && !spreadActive);
+        if (!available) {
+            m_annotateButton->setToolTip(PdfAnnotationWriter::unavailableReason());
+        } else if (!hasDocument) {
+            m_annotateButton->setToolTip(
+                QStringLiteral("Open a PDF to add annotations"));
+        } else if (spreadActive) {
+            m_annotateButton->setToolTip(
+                QStringLiteral("Switch to continuous or single page layout to annotate"));
+        } else {
+            m_annotateButton->setToolTip(QStringLiteral("Annotation tools"));
+        }
+    }
+    const bool canAuthor = available && hasDocument && !spreadActive;
+    const bool hasSelection = canAuthor && m_annotationPage >= 0
+        && !m_annotationRectangles.isEmpty();
+    for (QAction *action : {m_highlightAction, m_underlineAction, m_strikeoutAction}) {
+        if (action != nullptr) {
+            action->setEnabled(hasSelection);
+            action->setToolTip(hasSelection
+                ? QString()
+                : QStringLiteral("Select text in the PDF first (Ctrl+Shift+A)."));
+        }
+    }
+    if (m_selectTextAction != nullptr) {
+        m_selectTextAction->setEnabled(canAuthor);
+    }
+    if (m_textNoteAction != nullptr) {
+        m_textNoteAction->setEnabled(canAuthor);
+    }
+    if (m_freeTextAction != nullptr) {
+        m_freeTextAction->setEnabled(canAuthor);
+    }
+    if (m_clearAnnotationSelectionAction != nullptr) {
+        m_clearAnnotationSelectionAction->setEnabled(hasSelection);
+    }
+}
+
+void DocumentWorkspace::clearAnnotationSelection()
+{
+    m_annotationPage = -1;
+    m_annotationRectangles.clear();
+    m_annotationText.clear();
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (m_annotationLayer != nullptr) {
+        m_annotationLayer->clearSelection();
+    }
+#endif
+    updateAnnotationActions();
+    showAnnotationStatus(QString());
+}
+
+void DocumentWorkspace::showAnnotationStatus(const QString &message)
+{
+    if (m_annotationStatus != nullptr) {
+        m_annotationStatus->setText(message);
+    }
+}
+
+void DocumentWorkspace::authorAnnotation(AnnotationType type, int page,
+                                         const QVector<QRectF> &rectangles,
+                                         const QString &selectedText)
+{
+    if (!isPdf()) {
+        return;
+    }
+    if (!PdfAnnotationWriter::isAvailable()) {
+        QMessageBox::information(this, QStringLiteral("Annotations"),
+                                 PdfAnnotationWriter::unavailableReason());
+        return;
+    }
+    if (page < 0 || rectangles.isEmpty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Annotations"),
+            QStringLiteral("Select text in the PDF first, then choose a markup tool."));
+        return;
+    }
+
+    AnnotationDialog dialog(type, selectedText.left(400), this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+    const QString contents = dialog.contents();
+    if ((type == AnnotationType::TextNote || type == AnnotationType::FreeText)
+        && contents.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("Annotations"),
+                             QStringLiteral("A text note or free text annotation needs contents."));
+        return;
+    }
+
+    const QString input = m_document.sourcePath;
+    const QFileInfo inputInfo(input);
+    const QString suggested = inputInfo.absolutePath() + QLatin1Char('/')
+        + inputInfo.completeBaseName() + QStringLiteral("-annotated.pdf");
+    const QString output = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Save annotated PDF"), suggested,
+        QStringLiteral("PDF files (*.pdf)"));
+    if (output.isEmpty()) {
+        return;
+    }
+#ifdef Q_OS_WIN
+    const bool samePath = QFileInfo(output).absoluteFilePath().compare(
+                              inputInfo.absoluteFilePath(), Qt::CaseInsensitive) == 0;
+#else
+    const bool samePath = QFileInfo(output).absoluteFilePath()
+        == inputInfo.absoluteFilePath();
+#endif
+    if (samePath) {
+        QMessageBox::warning(
+            this, QStringLiteral("Annotations"),
+            QStringLiteral("Choose a different output path: the source document is never overwritten."));
+        return;
+    }
+
+    bool allowSignatureInvalidation = false;
+    if (const auto signatures = SignatureInspector::inspect({input, {}})) {
+        if (signatures->isSigned()) {
+            const QString warning = signatures->modificationWarning().isEmpty()
+                ? signedPdfModificationWarning(signatures->signedFieldCount())
+                : signatures->modificationWarning();
+            const auto answer = QMessageBox::warning(
+                this, QStringLiteral("Signed document"),
+                warning + QStringLiteral("\n\nWrite the annotated copy anyway?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (answer != QMessageBox::Yes) {
+                return;
+            }
+            allowSignatureInvalidation = true;
+        }
+    }
+
+    AnnotationWriteRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    request.allowSignatureInvalidation = allowSignatureInvalidation;
+    for (const QRectF &rectangle : rectangles) {
+        AnnotationSpec spec;
+        spec.type = type;
+        spec.pageIndex = page;
+        spec.rectangle = rectangle;
+        spec.color = dialog.color();
+        spec.contents = contents;
+        spec.author = m_document.metadata.author;
+        spec.creationDate = QDateTime::currentDateTime();
+        request.annotations.append(spec);
+    }
+
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const auto written = PdfAnnotationWriter::write(request);
+    QApplication::restoreOverrideCursor();
+    if (!written) {
+        QMessageBox::critical(
+            this, QStringLiteral("Annotations could not be written"),
+            written.error().message
+                + (written.error().detail.isEmpty()
+                       ? QString()
+                       : QStringLiteral("\n\n") + written.error().detail));
+        return;
+    }
+
+    QMessageBox::information(this, QStringLiteral("Annotations written"),
+                             written->summary());
+    refreshAnnotationsTab(written->outputPath);
+    showAnnotationStatus(QStringLiteral("Wrote %1 annotation%2 to %3.")
+                             .arg(written->annotationCount)
+                             .arg(written->annotationCount == 1 ? QString() : QStringLiteral("s"),
+                                  QFileInfo(written->outputPath).fileName()));
+}
+
+void DocumentWorkspace::refreshAnnotationsTab(const QString &path)
+{
+    if (m_annotationsPanel == nullptr) {
+        return;
+    }
+    m_annotationsPanel->setDocumentPath(path);
+    // AnnotationsPanel owns its inspection button; activating it re-reads the
+    // file instead of leaving the list stale after authoring.
+    const auto buttons = m_annotationsPanel->findChildren<QPushButton *>();
+    for (QPushButton *button : buttons) {
+        if (button->accessibleName().contains(QStringLiteral("Inspect"), Qt::CaseInsensitive)
+            || button->text().contains(QStringLiteral("Inspect"), Qt::CaseInsensitive)) {
+            button->click();
+            break;
+        }
+    }
 }
 
 void DocumentWorkspace::buildStructurePanel()
@@ -622,6 +1114,8 @@ void DocumentWorkspace::display(const Document &document)
         m_pageLabels = {};
         updatePageLabelDisplay();
     }
+    clearAnnotationSelection();
+    updateAnnotationActions();
 
     m_documentTitle->setText(document.displayName);
     m_documentSubtitle->setText(
@@ -677,7 +1171,8 @@ void DocumentWorkspace::displayGeneric(const Document &document)
 {
     const QString format = document.format;
     if (format == QStringLiteral("png") || format == QStringLiteral("jpeg")
-        || format == QStringLiteral("tiff") || format == QStringLiteral("bmp")) {
+        || format == QStringLiteral("tiff") || format == QStringLiteral("bmp")
+        || format == QStringLiteral("svg")) {
         QPixmap pixmap(document.sourcePath);
         if (!pixmap.isNull()) {
             m_imageView->setPixmap(pixmap);
@@ -971,6 +1466,8 @@ void DocumentWorkspace::clear()
     m_structureSummary->clear();
     showStructureMessage(QStringLiteral("Open a PDF to inspect its structure."));
     setStructureTabVisible(false);
+    clearAnnotationSelection();
+    updateAnnotationActions();
     emit documentCleared();
 }
 
@@ -1053,6 +1550,12 @@ void DocumentWorkspace::applyLayoutMode()
     }
 #else
     Q_UNUSED(mode)
+#endif
+    updateAnnotationActions();
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (m_spreadActive && m_annotationLayer != nullptr) {
+        m_annotationLayer->setMode(PdfDragSelectionLayer::Mode::Off);
+    }
 #endif
 }
 
@@ -1435,36 +1938,87 @@ void DocumentWorkspace::renderNextThumbnail()
 void DocumentWorkspace::printDocument()
 {
 #ifndef AVERUNIE_HAVE_PRINTSUPPORT
-    return;
+    QMessageBox::information(this, QStringLiteral("Print"),
+                             QStringLiteral("Printing is unavailable in this build."));
 #else
     if (!m_hasDocument) {
+        QMessageBox::information(this, QStringLiteral("Print"),
+                                 QStringLiteral("Open a document first."));
         return;
     }
+
     QPrinter printer(QPrinter::HighResolution);
     QPrintDialog dialog(&printer, this);
     dialog.setWindowTitle(QStringLiteral("Print document"));
+    if (!isPdf()) {
+        // The pipeline lays out text as one flowing document; page ranges are
+        // only honored for PDF input, so do not pretend otherwise.
+        dialog.setOption(QAbstractPrintDialog::PrintPageRange, false);
+    }
     if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 
+    PrintOptions options;
+    options.pageRanges = printer.pageRanges().toString();
+    if (options.pageRanges.isEmpty() && printer.fromPage() > 0
+        && printer.toPage() >= printer.fromPage()) {
+        options.pageRanges = QStringLiteral("%1-%2")
+                                 .arg(printer.fromPage())
+                                 .arg(printer.toPage());
+    }
+    PrintPipeline pipeline(options);
+
     if (isPdf()) {
 #ifdef AVERUNIE_HAVE_QT_PDF
-        QPainter painter;
-        if (!painter.begin(&printer)) {
+        const auto parsed = PrintPipeline::parsePageRanges(
+            options.pageRanges, m_pdfDocument->pageCount());
+        if (!parsed) {
+            QMessageBox::warning(
+                this, QStringLiteral("Print"),
+                QStringLiteral("The page range is not valid: %1").arg(parsed.error().toString()));
             return;
         }
-        const int count = m_pdfDocument->pageCount();
-        for (int page = 0; page < count; ++page) {
-            if (page > 0 && !printer.newPage()) {
-                break;
+        const PrintJobOutcome outcome = runPrintJobWithProgress(
+            this, QStringLiteral("Printing"),
+            [this, &printer, &pipeline](std::stop_token token) {
+                return pipeline.printPdf(m_document.sourcePath, printer, token);
+            });
+        if (!outcome.result) {
+            if (outcome.cancelled) {
+                QMessageBox::information(this, QStringLiteral("Print"),
+                                         QStringLiteral("The print job was cancelled."));
+            } else {
+                QMessageBox::critical(
+                    this, QStringLiteral("Printing failed"),
+                    outcome.result.error().message
+                        + (outcome.result.error().detail.isEmpty()
+                               ? QString()
+                               : QStringLiteral("\n\n") + outcome.result.error().detail));
             }
-            const QRect printable = printer.pageRect(QPrinter::DevicePixel).toRect();
-            const QImage image = m_pdfDocument->render(page, printable.size());
-            painter.drawImage(printable.topLeft(), image);
         }
 #endif
-    } else {
-        m_textView->print(&printer);
+        return;
+    }
+
+    const std::unique_ptr<QTextDocument> layout(m_textView->document()->clone());
+    const PrintJobOutcome outcome = runPrintJobWithProgress(
+        this, QStringLiteral("Printing"),
+        [&printer, &pipeline, &layout](std::stop_token token) {
+            return pipeline.printText(*layout, printer, token);
+        });
+    if (!outcome.result) {
+        if (outcome.cancelled) {
+            QMessageBox::information(this, QStringLiteral("Print"),
+                                     QStringLiteral("The print job was cancelled."));
+        } else {
+            QMessageBox::critical(
+                this, QStringLiteral("Printing failed"),
+                outcome.result.error().message
+                    + (outcome.result.error().detail.isEmpty()
+                           ? QString()
+                           : QStringLiteral("\n\n") + outcome.result.error().detail));
+        }
     }
 #endif
 }

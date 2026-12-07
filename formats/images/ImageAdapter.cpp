@@ -13,6 +13,10 @@ bool ImageAdapter::supports(DocumentFormat format) const
     case DocumentFormat::Tiff:
     case DocumentFormat::Bmp:
         return true;
+#ifdef AVERUNIE_HAVE_QT_SVG
+    case DocumentFormat::Svg:
+        return true;
+#endif
     default:
         return false;
     }
