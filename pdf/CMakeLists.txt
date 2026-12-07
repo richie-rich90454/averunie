@@ -10,6 +10,7 @@ add_library(averunie_pdf STATIC
     accessibility/PdfStructureReport.cpp
     forms/PdfFormInspector.cpp
     security/SignatureInspector.cpp
+    security/PdfEncryption.cpp
     annotations/PdfAnnotationInspector.cpp
     annotations/PdfAnnotationWriter.cpp
     redaction/PdfRedactor.cpp
