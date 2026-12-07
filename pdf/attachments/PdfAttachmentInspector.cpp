@@ -574,7 +574,7 @@ Result<QString> PdfAttachmentInspector::extract(const PdfAttachmentExtractionReq
         // change to name handling cannot escape the chosen directory.
         const QString target = QDir(destination.absoluteFilePath()).absoluteFilePath(request.attachmentName);
         const QString canonicalDirectory = destination.canonicalFilePath();
-        const QString canonicalParent = QFileInfo(target).absoluteDir().canonicalFilePath();
+        const QString canonicalParent = QFileInfo(target).absoluteDir().canonicalPath();
 #ifdef Q_OS_WIN
         const bool inside = canonicalParent.compare(canonicalDirectory, Qt::CaseInsensitive) == 0;
 #else

@@ -3,6 +3,10 @@
 #include "ImagePreprocessor.h"
 
 #include <QByteArray>
+#include <QDir>
+#include <QFileInfo>
+
+#include "storage/filesystem/AppPaths.h"
 
 #include <algorithm>
 #include <memory>
@@ -67,8 +71,20 @@ public:
         const QByteArray language =
             (options.language.isEmpty() ? QStringLiteral("eng") : options.language).toUtf8();
 
+        // Tesseract looks for <datapath>/<language>.traineddata. An explicit
+        // TESSDATA_PREFIX wins; otherwise use the portable model directory.
+        QByteArray dataPath = qgetenv("TESSDATA_PREFIX");
+        if (dataPath.isEmpty()) {
+            const QString modelDirectory =
+                QDir(AppPaths::modelDirectory()).filePath(QStringLiteral("tesseract"));
+            if (QFileInfo::exists(modelDirectory)) {
+                dataPath = modelDirectory.toUtf8();
+            }
+        }
+
         tesseract::TessBaseAPI api;
-        if (api.Init(nullptr, language.constData(), tesseract::OEM_DEFAULT) != 0) {
+        if (api.Init(dataPath.isEmpty() ? nullptr : dataPath.constData(), language.constData(),
+                     tesseract::OEM_DEFAULT) != 0) {
             return fail(ErrorCode::ExternalToolUnavailable,
                         QStringLiteral("Tesseract could not be initialized."),
                         QStringLiteral("Check that the language data for \"%1\" is installed.")
@@ -76,8 +92,9 @@ public:
         }
 
         api.SetPageSegMode(pageSegModeFor(options.mode));
-        if (!api.SetImage(prepared.constBits(), prepared.width(), prepared.height(), 1,
-                          prepared.bytesPerLine())) {
+        api.SetImage(prepared.constBits(), prepared.width(), prepared.height(), 1,
+                     prepared.bytesPerLine());
+        if (api.GetInputImage() == nullptr) {
             api.End();
             return fail(ErrorCode::InvalidDocument,
                         QStringLiteral("Tesseract rejected the page image."));
