@@ -36,6 +36,11 @@ New-Item -ItemType Directory -Force -Path $OutputDir | Out-Null
 $Dest = Join-Path $OutputDir 'Averunie-x64-portable'
 $ZipPath = Join-Path $OutputDir 'Averunie-x64-portable.zip'
 
+# A stale archive from an earlier run must not survive a failed one.
+if (Test-Path -LiteralPath $ZipPath) {
+    Remove-Item -LiteralPath $ZipPath -Force
+}
+
 function Invoke-Native {
     param(
         [Parameter(Mandatory)][string]$FilePath,
@@ -98,14 +103,12 @@ if ($requiredExe.FullName -match '[\\/]Debug[\\/]') {
 }
 
 $artifacts = @($requiredExe)
-foreach ($optional in 'AverunieWorker.exe', 'averunie-cli.exe') {
-    $candidate = Find-BuildArtifact -Name $optional
-    if ($candidate) {
-        $artifacts += $candidate
+foreach ($requiredName in 'AverunieWorker.exe', 'averunie-cli.exe') {
+    $candidate = Find-BuildArtifact -Name $requiredName
+    if (-not $candidate) {
+        throw "$requiredName was not found under '$BuildDir'. Build the windows-release preset first."
     }
-    else {
-        Write-Warning "$optional was not found in '$BuildDir'; it will not be included."
-    }
+    $artifacts += $candidate
 }
 
 # ----------------------------------------------------------------- staging ---
@@ -127,6 +130,18 @@ $windeployqt = $null
 if ($QtBin) {
     $candidate = Join-Path $QtBin 'windeployqt.exe'
     if (Test-Path -LiteralPath $candidate) { $windeployqt = $candidate }
+}
+if (-not $windeployqt) {
+    # Prefer the Qt installation the build was configured against.
+    $qt6DirMatch = Select-String -Path $cacheFile -Pattern '^Qt6_DIR:[^=]*=(.*)$' | Select-Object -First 1
+    if ($qt6DirMatch) {
+        $qt6Dir = $qt6DirMatch.Matches[0].Groups[1].Value.Trim()
+        if ($qt6Dir -and (Test-Path -LiteralPath $qt6Dir)) {
+            $qtPrefix = Split-Path (Split-Path (Split-Path $qt6Dir -Parent) -Parent) -Parent
+            $candidate = Join-Path $qtPrefix 'bin\windeployqt.exe'
+            if (Test-Path -LiteralPath $candidate) { $windeployqt = $candidate }
+        }
+    }
 }
 if (-not $windeployqt -and $env:QT_ROOT) {
     $candidate = Join-Path $env:QT_ROOT 'bin\windeployqt.exe'
@@ -156,7 +171,7 @@ if ($windeployqt) {
     }
 }
 else {
-    Write-Warning 'windeployqt.exe was not found. Qt libraries and plugins were not deployed; pass -QtBin or place Qt under .deps/Qt.'
+    throw 'windeployqt.exe was not found. Pass -QtBin, set QT_ROOT, or place Qt under .deps/Qt.'
 }
 
 # ------------------------------------------------------- themes and fonts ---
@@ -203,6 +218,59 @@ foreach ($directory in 'data', 'cache', 'logs') {
 }
 New-Item -ItemType File -Force -Path (Join-Path $Dest 'portable.flag') | Out-Null
 
+# ---------------------------------------------------------- verification ---
+
+function Assert-PackagePath {
+    param([Parameter(Mandatory)][string]$RelativePath)
+    if (-not (Test-Path -LiteralPath (Join-Path $Dest $RelativePath))) {
+        throw "The staged package is incomplete: '$RelativePath' is missing from '$Dest'."
+    }
+}
+
+foreach ($relative in 'Averunie.exe', 'AverunieWorker.exe', 'averunie-cli.exe',
+    'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
+    'platforms\qwindows.dll', 'imageformats',
+    'portable.flag', 'data', 'cache', 'logs', 'licenses') {
+    Assert-PackagePath -RelativePath $relative
+}
+
+$imageFormats = @(Get-ChildItem -Path (Join-Path $Dest 'imageformats') -File -Filter '*.dll')
+if ($imageFormats.Count -eq 0) {
+    throw "No image format plugins were deployed to '$Dest\imageformats'."
+}
+if ((Test-Path -LiteralPath (Join-Path $Dest 'Qt6Pdf.dll')) -and
+    -not (Test-Path -LiteralPath (Join-Path $Dest 'imageformats\qpdf.dll'))) {
+    throw "Qt PDF is deployed but the 'imageformats\qpdf.dll' plugin is missing."
+}
+$licenseFiles = @(Get-ChildItem -Path (Join-Path $Dest 'licenses') -Recurse -File)
+if ($licenseFiles.Count -eq 0) {
+    throw "No license files were staged into '$Dest\licenses'."
+}
+
+$pdbFiles = @(Get-ChildItem -Path $Dest -Recurse -File -Filter '*.pdb')
+if ($pdbFiles.Count -gt 0) {
+    throw "The package contains symbol files: $($pdbFiles.Name -join ', ')"
+}
+
+# A file ending in 'd.dll' is a Debug Qt library when its release-named
+# sibling exists (Qt6Cored.dll next to Qt6Core.dll, qwindowsd.dll next to
+# qwindows.dll). Names such as qcertonlybackend.dll are release builds.
+$qtBinDir = Split-Path -Parent $windeployqt
+$debugDlls = @(Get-ChildItem -Path $Dest -Recurse -File -Filter '*d.dll' | Where-Object {
+        $releaseName = $_.Name.Substring(0, $_.Name.Length - 5) + '.dll'
+        (Test-Path -LiteralPath (Join-Path $_.DirectoryName $releaseName)) -or
+        (Test-Path -LiteralPath (Join-Path $qtBinDir $releaseName))
+    })
+if ($debugDlls.Count -gt 0) {
+    throw "Debug Qt libraries were staged: $($debugDlls.Name -join ', ')"
+}
+
+$forbidden = @(Get-ChildItem -Path $Dest -Recurse -File |
+    Where-Object { $_.Name -match '(?i)gsdll|gswin|soffice|libreoffice|ghostscript' })
+if ($forbidden.Count -gt 0) {
+    throw "Ghostscript or LibreOffice must not be bundled: $($forbidden.Name -join ', ')"
+}
+
 $readme = @"
 Averunie $version - Windows x64 portable distribution
 ====================================================
@@ -232,26 +300,28 @@ third-party notices and the generated software bill of materials.
 
 # ------------------------------------------------------------ smoke check ---
 
-$appExe = Join-Path $Dest 'Averunie.exe'
-if (-not (Test-Path -LiteralPath $appExe)) {
-    throw "Averunie.exe is missing from '$Dest'."
+function Invoke-SmokeTest {
+    param(
+        [Parameter(Mandatory)][string]$Exe,
+        [string[]]$Arguments = @()
+    )
+    $name = Split-Path -Leaf $Exe
+    Write-Host "Smoke check: $name $($Arguments -join ' ')"
+    $process = Start-Process -FilePath $Exe -ArgumentList $Arguments -WorkingDirectory $Dest -PassThru -WindowStyle Hidden
+    if (-not $process.WaitForExit(15000)) {
+        try { $process.Kill() } catch { }
+        throw "$name did not exit within 15 seconds."
+    }
+    if ($process.ExitCode -ne 0) {
+        throw "$name exited with code $($process.ExitCode). The package was not created."
+    }
 }
 
-Write-Host 'Smoke check: Averunie.exe --version'
-$process = Start-Process -FilePath $appExe -ArgumentList '--version' -WorkingDirectory $Dest -PassThru -WindowStyle Hidden
-if (-not $process.WaitForExit(15000)) {
-    try { $process.Kill() } catch { }
-    throw 'Averunie.exe --version did not exit within 15 seconds.'
-}
-if ($process.ExitCode -ne 0) {
-    throw "Averunie.exe --version exited with code $($process.ExitCode). The package was not created."
-}
+Invoke-SmokeTest -Exe (Join-Path $Dest 'Averunie.exe') -Arguments '--version'
+Invoke-SmokeTest -Exe (Join-Path $Dest 'averunie-cli.exe') -Arguments '--version'
 
 # ------------------------------------------------------------------- ZIP ----
 
-if (Test-Path -LiteralPath $ZipPath) {
-    Remove-Item -LiteralPath $ZipPath -Force
-}
 Write-Host "Creating '$ZipPath'..."
 Compress-Archive -Path $Dest -DestinationPath $ZipPath -CompressionLevel Optimal
 

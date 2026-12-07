@@ -150,3 +150,6 @@ third_party/downloads/
 # Project build helper scripts are source, not build output
 !tools/build/
 !tools/build/**
+
+dist/
+
