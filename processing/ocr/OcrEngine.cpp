@@ -3,6 +3,7 @@
 #include "ImagePreprocessor.h"
 
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 
@@ -75,8 +76,14 @@ public:
         // TESSDATA_PREFIX wins; otherwise use the portable model directory.
         QByteArray dataPath = qgetenv("TESSDATA_PREFIX");
         if (dataPath.isEmpty()) {
-            const QString modelDirectory =
-                QDir(AppPaths::modelDirectory()).filePath(QStringLiteral("tesseract"));
+            QString modelRoot = AppPaths::modelDirectory();
+            if (modelRoot.isEmpty()) {
+                // The CLI does not initialize application paths; in a portable
+                // layout the models still live beside the executable.
+                modelRoot = QDir(QCoreApplication::applicationDirPath())
+                                .filePath(QStringLiteral("models"));
+            }
+            const QString modelDirectory = QDir(modelRoot).filePath(QStringLiteral("tesseract"));
             if (QFileInfo::exists(modelDirectory)) {
                 dataPath = modelDirectory.toUtf8();
             }
