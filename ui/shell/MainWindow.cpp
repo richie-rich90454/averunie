@@ -448,7 +448,7 @@ void MainWindow::openFolderDialog()
     const QString directory = QFileDialog::getExistingDirectory(
         this, QStringLiteral("Open folder"), QString());
     if (!directory.isEmpty()) {
-        openFolderPath(directory);
+        (void)openFolderPath(directory);
     }
 }
 
