@@ -21,6 +21,7 @@ add_library(averunie_ui STATIC
     components/AnnotationsPanel.cpp
     components/AttachmentsPanel.cpp
     components/SearchResultsPanel.cpp
+    components/LanguagePackPanel.cpp
 )
 
 target_include_directories(averunie_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

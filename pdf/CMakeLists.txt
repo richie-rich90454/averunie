@@ -6,6 +6,8 @@ add_library(averunie_pdf STATIC
     metadata/PdfMetadataEditor.cpp
     metadata/PdfMetadataInspector.cpp
     navigation/DocumentOutline.cpp
+    accessibility/PdfStructureTree.cpp
+    accessibility/PdfStructureReport.cpp
     forms/PdfFormInspector.cpp
     security/SignatureInspector.cpp
     annotations/PdfAnnotationInspector.cpp

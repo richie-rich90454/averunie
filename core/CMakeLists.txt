@@ -4,6 +4,7 @@ add_library(averunie_core STATIC
     services/BookmarkService.cpp
     services/CollectionService.cpp
     services/SearchService.cpp
+    services/SettingsBackup.cpp
 )
 
 target_include_directories(averunie_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
