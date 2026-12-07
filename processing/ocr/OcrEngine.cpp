@@ -100,10 +100,17 @@ public:
                         QStringLiteral("Tesseract rejected the page image."));
         }
 
+        if (api.Recognize(nullptr) != 0) {
+            api.End();
+            return fail(ErrorCode::InvalidDocument,
+                        QStringLiteral("Tesseract could not recognize the page image."));
+        }
+
         OcrPageResult result;
         result.language = QString::fromUtf8(language);
         result.engineName = name();
 
+        // The iterator is only valid after Recognize() has completed.
         std::unique_ptr<tesseract::ResultIterator> iterator(api.GetIterator());
         if (iterator) {
             OcrLine line;
