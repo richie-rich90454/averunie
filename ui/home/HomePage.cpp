@@ -58,6 +58,7 @@ void HomePage::buildUi()
     recentHeader->addWidget(clearButton);
     m_recentList = new QListWidget(this);
     m_recentList->setObjectName(QStringLiteral("recentList"));
+    m_recentList->setAccessibleName(QStringLiteral("Recent documents"));
     m_recentList->setContextMenuPolicy(Qt::CustomContextMenu);
     m_recentEmptyHint = new QLabel(
         QStringLiteral("Documents you open will appear here."), this);
@@ -70,7 +71,8 @@ void HomePage::buildUi()
     auto *collectionTitle = new QLabel(QStringLiteral("Collections"), this);
     collectionTitle->setObjectName(QStringLiteral("sectionTitle"));
     m_collectionList = new QListWidget(this);
-    m_collectionList->setObjectName(QStringLiteral("recentList"));
+    m_collectionList->setObjectName(QStringLiteral("collectionList"));
+    m_collectionList->setAccessibleName(QStringLiteral("Collections"));
     auto *collectionEmptyHint = new QLabel(
         QStringLiteral("Collections gather related documents in one place."), this);
     collectionEmptyHint->setObjectName(QStringLiteral("subtle"));

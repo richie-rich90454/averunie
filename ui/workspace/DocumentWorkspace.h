@@ -24,7 +24,9 @@ namespace averunie {
 
 class BookmarkService;
 class BookmarkPanel;
+class FormsPanel;
 class OutlinePanel;
+class SignaturesPanel;
 
 /// The document canvas: a PDF viewer with thumbnails, search, zoom, and an
 /// inspector, plus a structural preview for non-PDF documents.
@@ -89,6 +91,8 @@ private:
     QTextBrowser *m_textInspector = nullptr;
     OutlinePanel *m_outlinePanel = nullptr;
     BookmarkPanel *m_bookmarkPanel = nullptr;
+    FormsPanel *m_formsPanel = nullptr;
+    SignaturesPanel *m_signaturesPanel = nullptr;
     BookmarkService *m_bookmarkService = nullptr;
     QLabel *m_imageView = nullptr;
     QWidget *m_emptyView = nullptr;

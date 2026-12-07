@@ -2,7 +2,9 @@
 
 #include "pdf/navigation/DocumentOutline.h"
 #include "ui/components/BookmarkPanel.h"
+#include "ui/components/FormsPanel.h"
 #include "ui/components/OutlinePanel.h"
+#include "ui/components/SignaturesPanel.h"
 
 #include <QFileInfo>
 #include <QFormLayout>
@@ -107,6 +109,7 @@ void DocumentWorkspace::buildUi()
 
     m_thumbnailList = new QListWidget(splitter);
     m_thumbnailList->setObjectName(QStringLiteral("thumbnailList"));
+    m_thumbnailList->setAccessibleName(QStringLiteral("Page thumbnails"));
     m_thumbnailList->setFixedWidth(168);
     m_thumbnailList->setIconSize(QSize(136, 180));
     m_thumbnailList->setUniformItemSizes(false);
@@ -147,7 +150,6 @@ void DocumentWorkspace::buildUi()
 #ifdef AVERUNIE_HAVE_QT_PDF
     m_pdfDocument = new QPdfDocument(this);
     m_pdfView = new QPdfView(m_viewerStack);
-    m_pdfView->setDocument(m_pdfDocument);
     m_pdfView->setPageMode(QPdfView::PageMode::MultiPage);
     m_pdfView->setZoomMode(QPdfView::ZoomMode::FitToWidth);
     m_searchModel = new QPdfSearchModel(this);
@@ -179,9 +181,13 @@ void DocumentWorkspace::buildUi()
     m_textInspector = new QTextBrowser(m_inspector);
     m_textInspector->setFrameShape(QFrame::NoFrame);
     m_outlinePanel = new OutlinePanel(m_inspector);
+    m_formsPanel = new FormsPanel(m_inspector);
+    m_signaturesPanel = new SignaturesPanel(m_inspector);
     m_inspector->addTab(m_detailsView, QStringLiteral("Details"));
     m_inspector->addTab(m_textInspector, QStringLiteral("Text"));
     m_inspector->addTab(m_outlinePanel, QStringLiteral("Outline"));
+    m_inspector->addTab(m_formsPanel, QStringLiteral("Forms"));
+    m_inspector->addTab(m_signaturesPanel, QStringLiteral("Signatures"));
     if (m_bookmarkService != nullptr) {
         m_bookmarkPanel = new BookmarkPanel(m_bookmarkService, m_inspector);
         m_inspector->addTab(m_bookmarkPanel, QStringLiteral("Bookmarks"));
@@ -222,6 +228,7 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
 
     m_searchField = new QLineEdit(container);
     m_searchField->setPlaceholderText(QStringLiteral("Search in document"));
+    m_searchField->setAccessibleName(QStringLiteral("Search in document"));
     m_searchField->setClearButtonEnabled(true);
     m_searchField->setMaximumWidth(260);
     m_searchStatus = makeSubtleLabel(container);
@@ -297,6 +304,7 @@ void DocumentWorkspace::displayPdf(const Document &document)
         m_documentSubtitle->setText(QStringLiteral("The PDF could not be displayed."));
         return;
     }
+    m_pdfView->setDocument(m_pdfDocument);
     m_viewerStack->setCurrentWidget(m_pdfView);
     m_searchModel->setDocument(m_pdfDocument);
     m_pdfView->pageNavigator()->jump(0, QPointF(), 0);
@@ -365,6 +373,18 @@ void DocumentWorkspace::refreshDetails(const Document &document)
         m_bookmarkPanel->setDocument(document.sourcePath);
         m_bookmarkPanel->setCurrentPage(currentPage());
     }
+
+    const bool isPdf = document.format == QStringLiteral("pdf");
+    m_formsPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
+    m_signaturesPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
+    const int formsIndex = m_inspector->indexOf(m_formsPanel);
+    const int signaturesIndex = m_inspector->indexOf(m_signaturesPanel);
+    if (formsIndex >= 0) {
+        m_inspector->setTabVisible(formsIndex, isPdf);
+    }
+    if (signaturesIndex >= 0) {
+        m_inspector->setTabVisible(signaturesIndex, isPdf);
+    }
 }
 
 void DocumentWorkspace::clear()
@@ -386,6 +406,8 @@ void DocumentWorkspace::clear()
     if (m_bookmarkPanel != nullptr) {
         m_bookmarkPanel->setDocument(QString());
     }
+    m_formsPanel->setDocumentPath(QString());
+    m_signaturesPanel->setDocumentPath(QString());
     emit documentCleared();
 }
 
