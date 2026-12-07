@@ -5,6 +5,9 @@ add_library(averunie_pdf STATIC
     viewer/PageCache.cpp
     metadata/PdfMetadataEditor.cpp
     metadata/PdfMetadataInspector.cpp
+    navigation/DocumentOutline.cpp
+    forms/PdfFormInspector.cpp
+    security/SignatureInspector.cpp
 )
 
 target_include_directories(averunie_pdf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

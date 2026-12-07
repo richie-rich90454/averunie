@@ -1,7 +1,9 @@
 add_library(averunie_processing STATIC
     accessibility/AccessibilityEngine.cpp
+    accessibility/RemediationEngine.cpp
     ocr/ImagePreprocessor.cpp
     ocr/OcrEngine.cpp
+    ocr/SearchablePdfWriter.cpp
     export/DocumentExporter.cpp
 )
 

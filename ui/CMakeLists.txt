@@ -6,11 +6,14 @@ add_library(averunie_ui STATIC
     settings/SettingsPage.cpp
     reader/ReaderPage.cpp
     accessibility/AccessibilityPage.cpp
+    accessibility/RemediationDialog.cpp
     ocr/OcrPage.cpp
     pdf/PdfToolsPage.cpp
     batch/BatchPage.cpp
     components/BookmarkPanel.cpp
     components/OutlinePanel.cpp
+    components/FormsPanel.cpp
+    components/SignaturesPanel.cpp
 )
 
 target_include_directories(averunie_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
@@ -31,6 +34,7 @@ qt_add_resources(averunie_ui "averunie_resources"
 target_link_libraries(averunie_ui
     PUBLIC
         averunie_services
+        averunie_reader
         averunie_processing
         averunie_pdf
         averunie_batch

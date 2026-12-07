@@ -52,3 +52,17 @@ averunie_add_test(averunie_speech_controller_test unit/SpeechControllerTest.cpp 
     LIBRARIES averunie_reader Qt6::Core)
 averunie_add_test(averunie_libreoffice_converter_test unit/LibreOfficeConverterTest.cpp
     LIBRARIES averunie_formats Qt6::Core)
+averunie_add_test(averunie_searchable_pdf_test unit/SearchablePdfWriterTest.cpp
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_remediation_test unit/RemediationEngineTest.cpp
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_forms_signatures_test unit/FormsSignaturesTest.cpp
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+
+if(AVERUNIE_BUILD_BENCHMARKS)
+    add_subdirectory(performance)
+endif()
+
+if(Qt6Test_FOUND)
+    add_subdirectory(gui)
+endif()

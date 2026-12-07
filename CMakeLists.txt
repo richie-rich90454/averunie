@@ -20,6 +20,7 @@ include(AverunieDependencies)
 option(AVERUNIE_BUILD_TESTS "Build the test suite" ON)
 option(AVERUNIE_BUILD_CLI "Build the command-line interface" ON)
 option(AVERUNIE_BUILD_WORKER "Build the processing worker" ON)
+option(AVERUNIE_BUILD_BENCHMARKS "Build the performance benchmarks" OFF)
 
 # Reuse a project-local dependency tree when one exists. This keeps the build
 # self-contained without embedding developer-specific absolute paths.
