@@ -69,7 +69,7 @@ QVector<BatchOperation> BatchOperationCatalog::operations()
                       BatchInputKind::Pdf, QStringLiteral("txt"), false, true, false, true),
         makeOperation(QStringLiteral("searchable-pdf"), QStringLiteral("Searchable PDF"),
                       QStringLiteral("Keep each page image and add an invisible recognized text layer."),
-                      BatchInputKind::Pdf, QStringLiteral("pdf"), true, true, false, true),
+                      BatchInputKind::Document, QStringLiteral("pdf"), false, true, false, true),
     };
 }
 

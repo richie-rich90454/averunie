@@ -51,6 +51,8 @@ public:
     {
         OcrOptions ocr;
         CompressionPreset compression = CompressionPreset::Lossless;
+        /// Resolution used to render PDF pages. Clamped to 72-600.
+        int renderDpi = 200;
         /// Null selects the real PDF + OCR engine.
         std::shared_ptr<BatchPageEngine> pageEngine;
     };

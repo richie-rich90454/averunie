@@ -3,9 +3,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonParseError>
-#include <QTemporaryDir>
+#include <QPainter>
 #include <QUuid>
 
 #include <algorithm>
@@ -30,7 +31,32 @@ namespace {
 
 using ProgressCallback = BatchScheduler::ProgressCallback;
 
-constexpr double kRenderDpi = 150.0;
+constexpr int kMinimumRenderDpi = 72;
+constexpr int kMaximumRenderDpi = 600;
+/// The searchable PDF writer rejects pages beyond this, so rendering is bounded
+/// to it as well.
+constexpr int kMaximumRenderDimension = 10000;
+
+int boundedRenderDpi(int dpi)
+{
+    return std::clamp(dpi, kMinimumRenderDpi, kMaximumRenderDpi);
+}
+
+/// PDF pages are rendered with a transparent background, and a grayscale
+/// conversion makes transparent pixels black. Composite onto white so text
+/// stays dark on light before OCR and before it is embedded in the PDF.
+QImage flattenOntoWhite(const QImage &source)
+{
+    if (source.isNull() || !source.hasAlphaChannel()) {
+        return source;
+    }
+    QImage flattened(source.size(), QImage::Format_RGB32);
+    flattened.fill(Qt::white);
+    QPainter painter(&flattened);
+    painter.drawImage(0, 0, source);
+    painter.end();
+    return flattened;
+}
 
 QString normalizePath(const QString &path)
 {
@@ -253,23 +279,40 @@ std::optional<ExportFormat> exportFormatFor(const QString &operationId)
     return std::nullopt;
 }
 
-/// Renders PDF pages with Qt PDF and recognizes them with OcrEngine.
+/// Renders PDF pages with Qt PDF (or loads an image input) and recognizes them
+/// with OcrEngine.
 class DefaultPageEngine final : public BatchPageEngine
 {
 public:
+    explicit DefaultPageEngine(int renderDpi = 200)
+        : m_renderDpi(boundedRenderDpi(renderDpi))
+    {
+    }
+
     Result<int> pageCount(const QString &inputPath) override
     {
+        if (FormatDetector::detect(inputPath).format == DocumentFormat::Pdf) {
 #if defined(AVERUNIE_HAVE_QT_PDF)
-        QPdfDocument document;
-        if (document.load(inputPath) != QPdfDocument::Error::None) {
-            return fail(ErrorCode::InvalidDocument,
-                        QStringLiteral("Could not open the PDF"), inputPath);
-        }
-        return document.pageCount();
+            QPdfDocument document;
+            if (document.load(inputPath) != QPdfDocument::Error::None) {
+                return fail(ErrorCode::InvalidDocument,
+                            QStringLiteral("Could not open the PDF"), inputPath);
+            }
+            return document.pageCount();
 #else
-        return fail(ErrorCode::ExternalToolUnavailable,
-                    QStringLiteral("PDF rendering is not available in this build"), inputPath);
+            return fail(ErrorCode::ExternalToolUnavailable,
+                        QStringLiteral("PDF rendering is not available in this build"),
+                        QStringLiteral("This build was compiled without Qt PDF."));
 #endif
+        }
+
+        QImageReader reader(inputPath);
+        if (!reader.canRead()) {
+            return fail(ErrorCode::UnsupportedFormat,
+                        QStringLiteral("The input is neither an image nor a PDF"),
+                        inputPath);
+        }
+        return 1;
     }
 
     Result<BatchPageContent> processPage(const QString &inputPath, int pageIndex,
@@ -279,48 +322,72 @@ public:
         if (token.stop_requested()) {
             return cancelled();
         }
+
+        QImage image;
+        if (FormatDetector::detect(inputPath).format == DocumentFormat::Pdf) {
 #if defined(AVERUNIE_HAVE_QT_PDF)
-        QPdfDocument document;
-        if (document.load(inputPath) != QPdfDocument::Error::None) {
-            return fail(ErrorCode::InvalidDocument,
-                        QStringLiteral("Could not open the PDF"), inputPath);
-        }
-        if (pageIndex < 0 || pageIndex >= document.pageCount()) {
-            return fail(QStringLiteral("The page does not exist"),
-                        QString::number(pageIndex + 1));
+            QPdfDocument document;
+            if (document.load(inputPath) != QPdfDocument::Error::None) {
+                return fail(ErrorCode::InvalidDocument,
+                            QStringLiteral("Could not open the PDF"), inputPath);
+            }
+            if (pageIndex < 0 || pageIndex >= document.pageCount()) {
+                return fail(QStringLiteral("The page does not exist"),
+                            QString::number(pageIndex + 1));
+            }
+
+            const QSizeF points = document.pagePointSize(pageIndex);
+            const double scale = static_cast<double>(m_renderDpi) / 72.0;
+            int width = std::max(1, static_cast<int>(std::lround(points.width() * scale)));
+            int height = std::max(1, static_cast<int>(std::lround(points.height() * scale)));
+            const int longest = std::max(width, height);
+            if (longest > kMaximumRenderDimension) {
+                const double shrink = static_cast<double>(kMaximumRenderDimension) / longest;
+                width = std::max(1, static_cast<int>(std::lround(width * shrink)));
+                height = std::max(1, static_cast<int>(std::lround(height * shrink)));
+            }
+            image = document.render(pageIndex, QSize(width, height));
+#else
+            return fail(ErrorCode::ExternalToolUnavailable,
+                        QStringLiteral("PDF rendering is not available in this build"),
+                        QStringLiteral("This build was compiled without Qt PDF."));
+#endif
+        } else {
+            if (pageIndex != 0) {
+                return fail(QStringLiteral("The page does not exist"),
+                            QString::number(pageIndex + 1));
+            }
+            QImageReader reader(inputPath);
+            reader.setAutoTransform(true);
+            image = reader.read();
+            if (image.isNull()) {
+                return fail(ErrorCode::InvalidDocument,
+                            QStringLiteral("Could not read the image input"),
+                            reader.errorString());
+            }
         }
 
-        const QSizeF points = document.pagePointSize(pageIndex);
-        const int width = std::max(
-            1, static_cast<int>(std::lround(points.width() * kRenderDpi / 72.0)));
-        const int height = std::max(
-            1, static_cast<int>(std::lround(points.height() * kRenderDpi / 72.0)));
-
-        BatchPageContent content;
-        content.image = document.render(pageIndex, QSize(width, height));
-        if (content.image.isNull()) {
+        if (image.isNull()) {
             return fail(QStringLiteral("Could not render the PDF page"),
                         QString::number(pageIndex + 1));
         }
+        image = flattenOntoWhite(image);
         if (token.stop_requested()) {
             return cancelled();
         }
 
-        Result<OcrPageResult> recognized = m_engine.recognize(content.image, options);
+        Result<OcrPageResult> recognized = m_engine.recognize(image, options);
         if (!recognized) {
             return std::unexpected(recognized.error());
         }
+        BatchPageContent content;
+        content.image = std::move(image);
         content.ocr = std::move(*recognized);
         return content;
-#else
-        Q_UNUSED(pageIndex);
-        Q_UNUSED(options);
-        return fail(ErrorCode::ExternalToolUnavailable,
-                    QStringLiteral("PDF rendering is not available in this build"), inputPath);
-#endif
     }
 
 private:
+    int m_renderDpi;
     OcrEngine m_engine;
 };
 
@@ -514,7 +581,7 @@ Result<QString> runSearchablePdf(const BatchOperation &operation, BatchItem &ite
                     QFileInfo(outputPath).absolutePath());
     }
     if (!engine) {
-        engine = std::make_shared<DefaultPageEngine>();
+        engine = std::make_shared<DefaultPageEngine>(options.renderDpi);
     }
 
     Result<int> count = engine->pageCount(item.inputPath);
@@ -526,13 +593,9 @@ Result<QString> runSearchablePdf(const BatchOperation &operation, BatchItem &ite
                     QStringLiteral("The input has no pages"), item.inputPath);
     }
 
-    QTemporaryDir pageDirectory;
-    if (!pageDirectory.isValid()) {
-        return fail(QStringLiteral("Could not create a temporary page folder"));
-    }
-
     PartialFile partial(item, temporaryPathFor(outputPath));
-    QStringList pageFiles;
+    QVector<SearchablePdfWriter::PageInput> pages;
+    pages.reserve(*count);
     for (int page = 0; page < *count; ++page) {
         if (token.stop_requested()) {
             return cancelled();
@@ -546,32 +609,41 @@ Result<QString> runSearchablePdf(const BatchOperation &operation, BatchItem &ite
             return fail(QStringLiteral("A rendered page had no image"),
                         QString::number(page + 1));
         }
-        const QString pagePath = pageDirectory.filePath(
-            QStringLiteral("page-%1.pdf").arg(page + 1, 5, 10, QLatin1Char('0')));
-        Result<SearchablePdfResult> written = SearchablePdfWriter::write(
-            pagePath, content->image, content->ocr, SearchablePdfWriter::Options{});
-        if (!written) {
-            return std::unexpected(written.error());
-        }
-        pageFiles << pagePath;
+        pages.append(SearchablePdfWriter::PageInput{content->image, content->ocr});
         progress(std::min(80, 80 * (page + 1) / *count));
     }
     if (token.stop_requested()) {
         return cancelled();
     }
 
-    MergeRequest merge;
-    merge.inputs = pageFiles;
-    merge.outputPath = partial.path();
-    if (const Status valid = merge.validate(); !valid) {
-        return std::unexpected(valid.error());
-    }
-    PdfOperations operations;
-    const Status merged = operations.merge(merge);
-    if (!merged) {
-        return std::unexpected(merged.error());
+    SearchablePdfWriter::Options writerOptions;
+    writerOptions.title = QFileInfo(item.inputPath).completeBaseName();
+    Result<SearchablePdfResult> written =
+        SearchablePdfWriter::write(partial.path(), pages, writerOptions);
+    if (!written) {
+        return std::unexpected(written.error());
     }
     progress(90);
+
+    if (written->validation.performed) {
+        if (!written->validation.opened) {
+            return fail(ErrorCode::InvalidDocument,
+                        QStringLiteral("The searchable PDF could not be reopened"),
+                        partial.path());
+        }
+        if (!written->validation.pageCountMatches) {
+            return fail(ErrorCode::InvalidDocument,
+                        QStringLiteral("The searchable PDF has the wrong page count"),
+                        QStringLiteral("Expected %1 page(s), found %2.")
+                            .arg(*count)
+                            .arg(written->validation.actualPageCount));
+        }
+        if (!written->validation.textExtractionMatches) {
+            return fail(ErrorCode::InvalidDocument,
+                        QStringLiteral("The searchable PDF text layer cannot be extracted"),
+                        written->validation.missingSamples.join(QStringLiteral(", ")));
+        }
+    }
 
     Result<QString> validated =
         validateOutput(partial.path(), operation.outputExtension, *count);
