@@ -1,74 +1,114 @@
 # Format support matrix
 
 This matrix describes what the current source tree actually implements. It
-separates *structural extraction* (reading the document's content and metadata
-into the canonical model) from *full-fidelity rendering* (reproducing the
-original page appearance). Being able to open a format does not mean Averunie can
-render or edit it, and no adapter currently advertises write-back.
+separates *structural extraction* (reading a document's content and metadata
+into the canonical model) from *rendering* (reproducing the original page
+appearance). Being able to open a format does not mean Averunie can render or
+edit it, and no adapter currently advertises write-back.
 
-Legend: **Yes** = implemented; **No** = not implemented; **Source only** = an
-adapter exists in the tree but is not compiled into the default build or
-registered in the default `FormatRegistry`.
+Legend: **Yes** = implemented; **No** = not implemented; **Detected only** = the
+format is recognized but no adapter exists.
 
-## Default-build adapters
+## Registered adapters
 
-`createDefaultFormatRegistry()` registers exactly three adapters:
-`PdfAdapter`, `TextAdapter`, and `ImageAdapter`.
+`createDefaultFormatRegistry()` registers `PdfAdapter`, `TextAdapter`,
+`ImageAdapter`, `DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`, and
+`EpubAdapter`. The Office and EPUB adapters need a ZIP backend; the vendored
+Minizip-ng provides one in this tree, with Qt's private `QZipReader` as a
+fallback only when its header is installed.
 
-| Format | Extensions | Adapter in default build | Structural extraction | Text extraction | Rendering | Notes |
+| Format | Extensions | Adapter | Structural extraction | Text extraction | Image references | Rendering |
 |---|---|---|---|---|---|---|
-| PDF | `.pdf` | Yes (`PdfAdapter`) | Yes, with Qt PDF | Yes, with Qt PDF | Yes, with Qt PDF | Needs Qt PDF. Password-protected files prompt for a password. Qt PDF supplies the page rendering; layout fidelity is whatever Qt PDF provides. |
-| PNG | `.png` | Yes (`ImageAdapter`) | Image page | No | Yes | One page per image. OCR can run on it when an OCR engine is configured. |
-| JPEG | `.jpg`, `.jpeg`, `.jpe` | Yes (`ImageAdapter`) | Image page | No | Yes | Same as PNG. |
-| TIFF | `.tif`, `.tiff` | Yes (`ImageAdapter`) | Image pages | No | Yes | Multi-page TIFF becomes multiple pages. |
-| BMP | `.bmp` | Yes (`ImageAdapter`) | Image page | No | Yes | Same as PNG. |
-| Plain text | `.txt`, `.log` | Yes (`TextAdapter`) | Paragraphs | Yes | Text preview | Read as UTF-8, with a Latin-1 fallback when decoding fails. |
-| Markdown | `.md`, `.markdown` | Yes (`TextAdapter`) | Headings and paragraphs | Yes | Text preview / reflow | Parsed into blocks; not rendered as styled Markdown. |
-| HTML | `.html`, `.htm`, `.xhtml` | Yes (`TextAdapter`) | Headings and paragraphs | Yes | Text preview / reflow | Read through a rich-text parser. Embedded scripts are never executed. |
-| CSV | `.csv` | Yes (`TextAdapter`) | Table cells | Yes | Text preview / reflow | First row is treated as a header row. |
-| TSV | `.tsv` | Yes (`TextAdapter`) | Table cells | Yes | Text preview / reflow | Same as CSV, tab-delimited. |
-| XML | `.xml` | Yes (`TextAdapter`) | Text blocks | Yes | Text preview | Read as text; no schema-aware structure. External entities are not resolved. |
-| JSON | `.json` | Yes (`TextAdapter`) | Text blocks | Yes | Text preview | Read as text; no JSON tree model. |
-| YAML | `.yaml`, `.yml` | Yes (`TextAdapter`) | Text blocks | Yes | Text preview | Read as text; no YAML document model. |
+| PDF | `.pdf` | `PdfAdapter` | Yes, with Qt PDF | Yes, with Qt PDF | No | Yes, with Qt PDF |
+| PNG | `.png` | `ImageAdapter` | Image page | No | Yes | Yes |
+| JPEG | `.jpg`, `.jpeg`, `.jpe` | `ImageAdapter` | Image page | No | Yes | Yes |
+| TIFF | `.tif`, `.tiff` | `ImageAdapter` | Image pages | No | Yes | Yes |
+| BMP | `.bmp` | `ImageAdapter` | Image page | No | Yes | Yes |
+| Plain text | `.txt`, `.log` | `TextAdapter` | Paragraphs | Yes | No | Text preview |
+| Markdown | `.md`, `.markdown` | `TextAdapter` | Headings and paragraphs | Yes | No | Text preview / reflow |
+| HTML | `.html`, `.htm`, `.xhtml` | `TextAdapter` | Headings and paragraphs | Yes | No | Text preview / reflow |
+| CSV | `.csv` | `TextAdapter` | Table cells | Yes | No | Text preview / reflow |
+| TSV | `.tsv` | `TextAdapter` | Table cells | Yes | No | Text preview / reflow |
+| XML | `.xml` | `TextAdapter` | Text blocks | Yes | No | Text preview |
+| JSON | `.json` | `TextAdapter` | Text blocks | Yes | No | Text preview |
+| YAML | `.yaml`, `.yml` | `TextAdapter` | Text blocks | Yes | No | Text preview |
+| DOCX | `.docx` | `DocxAdapter` | Yes | Yes | Yes | No |
+| XLSX | `.xlsx` | `XlsxAdapter` | Yes | Yes | No | No |
+| PPTX | `.pptx` | `PptxAdapter` | Yes | Yes | Yes | No |
+| ODT, ODS, ODP | `.odt`, `.ods`, `.odp` | `OdfAdapter` | Yes | Yes | Yes | No |
+| EPUB | `.epub` | `EpubAdapter` | Yes | Yes | Yes | No |
 
-## Source-only adapters (not in the default build)
+The Office, OpenDocument, and EPUB adapters advertise
+`canInspectAccessibility`. Only the PDF and image adapters advertise
+`canRender`. No adapter advertises `canWriteBack`.
 
-These adapters have capability declarations and parsing code under
-`formats/office/` and `formats/epub/`, but `formats/CMakeLists.txt` does not
-compile them and `createDefaultFormatRegistry()` does not register them. In the
-default build these files are reported as having no adapter.
+## Per-format details
 
-| Format | Extensions | Adapter | Declared capabilities | Rendering | Notes |
-|---|---|---|---|---|---|
-| DOCX | `.docx` | `DocxAdapter` (source only) | Structure, text, image references, accessibility inspection | No | Paragraphs, heading styles, lists, tables, hyperlinks, image references, core metadata. Page layout is not reconstructed. |
-| XLSX | `.xlsx` | `XlsxAdapter` (source only) | Structure, text, image references, accessibility inspection | No | Sheets, shared strings, cell values, formulas as text, merged ranges as spans, hyperlinks. |
-| PPTX | `.pptx` | `PptxAdapter` (source only) | Structure, text, image references, accessibility inspection | No | Slides in order, titles, text boxes, image references, speaker notes. |
-| ODT | `.odt` | `OdfAdapter` (source only) | Structure, text, image references, accessibility inspection | No | OpenDocument text. |
-| ODS | `.ods` | `OdfAdapter` (source only) | Structure, text, image references, accessibility inspection | No | OpenDocument spreadsheet. |
-| ODP | `.odp` | `OdfAdapter` (source only) | Structure, text, image references, accessibility inspection | No | OpenDocument presentation. |
-| EPUB | `.epub` | `EpubAdapter` (source only) | Structure, text, image references, accessibility inspection | No | Container, OPF package, spine order, XHTML content. Each spine item becomes a page. Scripts and styles are never executed. |
+### PDF
 
-If these adapters are later registered, they still perform structural extraction
-only. Accurate conversion of complex Office layouts would require an external
-renderer such as a user-installed LibreOffice; Averunie does not bundle one.
+- Read through Qt PDF. Requires a Qt build with the Pdf module; without it the
+  adapter reports that PDF support is unavailable.
+- Extracts metadata, page text and content, the outline, and renders pages.
+- Password-protected files prompt for a password (the CLI and worker accept one
+  through `LoadOptions`).
+- Structural inspection beyond Qt PDF (forms, signatures, annotations,
+  attachments, page labels, structure tree, metadata XMP, compression, page
+  operations) requires qpdf.
+- Qt PDF supplies page rendering; layout fidelity is whatever Qt PDF provides.
 
-## Detected but unsupported
+### Images (PNG, JPEG, TIFF, BMP)
 
-| Format | Extensions | Detection | Adapter | Status |
-|---|---|---|---|---|
-| SVG | `.svg` | By extension and content | None | Cannot be opened yet. Qt Svg is detected at configure time for other uses. |
-| RTF | `.rtf` | By `{\rtf` header | None | Cannot be opened yet. |
+- Opened with `QImageReader`. Multi-page TIFF becomes multiple pages.
+- No text is extracted. OCR can recognize the page image when an OCR engine and
+  language data are available.
+- SVG is detected but has no adapter, even though Qt Svg may be linked for other
+  uses.
 
-## Format detection details
+### Text-based formats
 
-`document/detection/FormatDetector` combines the file extension with magic-byte
-sniffing on the first 1024 bytes:
+- Plain text and log files are read as UTF-8 with a Latin-1 fallback.
+- Markdown is parsed into heading and paragraph blocks; it is not rendered as
+  styled Markdown.
+- HTML is read through a rich-text parser. Embedded scripts are never executed.
+- CSV and TSV keep table cells; the first row is treated as a header row.
+- XML, JSON, and YAML are read as text blocks. There is no schema-aware
+  structure, JSON tree model, or YAML document model. External entities are not
+  resolved.
+- RTF is detected by its `{\rtf` header but has no adapter.
 
-- `%PDF-`, PNG, JPEG, TIFF, and BMP signatures select those formats.
-- A ZIP signature (`PK\x03\x04`) identifies a package, but the exact Office,
-  OpenDocument, or EPUB family is chosen from the extension. Without a known
-  extension it is reported as EPUB, and the adapter validates the package when it
-  is opened.
+### Office Open XML and OpenDocument
+
+- DOCX: paragraphs, heading styles, lists, tables, hyperlinks, images as package
+  references, and core metadata. Page layout is not reconstructed; structure and
+  reading order are.
+- XLSX: sheets, shared strings, cell values, formulas kept as text next to the
+  cached value, merged ranges as row/column spans, and hyperlinks. Embedded
+  drawings and images are not extracted.
+- PPTX: slides in presentation order, titles, text boxes, images as references,
+  and speaker notes. Each slide becomes a page.
+- ODT/ODS/ODP: read structurally through the shared ZIP and XML infrastructure;
+  layout is not rendered.
+- Images are reported as package references, never as raw bytes.
+- No LibreOffice is required for structural extraction. High-fidelity layout
+  rendering would need a user-installed LibreOffice through
+  `OfficeRenderAdapter`/`LibreOfficeConverter`, which are compiled but not
+  registered or exposed in the UI.
+
+### EPUB
+
+- Reads the container, OPF package, spine order, and XHTML content documents.
+- Spine order defines reading order; each spine item becomes a page.
+- Scripts and styles are never executed or included.
+
+## Detection
+
+`document/detection/FormatDetector` combines the file extension with
+magic-byte sniffing on the first 1024 bytes:
+
+- `%PDF-`, PNG, JPEG, TIFF, BMP, and `PK\x03\x04` signatures are recognized.
+- A ZIP signature identifies a package, but the exact Office, OpenDocument, or
+  EPUB family is chosen from the extension. Without a known extension it is
+  reported as EPUB, and the adapter validates the package when it is opened.
 - `{\rtf` selects RTF.
 - Otherwise the extension decides, and an unknown extension yields
   `DocumentFormat::Unknown`.
@@ -76,13 +116,22 @@ sniffing on the first 1024 bytes:
 Extension-based detection means a mislabeled file may be routed to the wrong
 adapter; the adapter's own package validation is responsible for rejecting it.
 
+## Package safety limits
+
+Office and EPUB packages are opened through `ZipArchive` with defensive limits:
+10,000 entries, 256 MiB per entry, and 1 GiB total uncompressed. Entry paths are
+rejected if they are absolute, contain a drive letter, traverse with `..`, have
+empty segments, or contain NUL bytes. `SecureXmlReader` additionally bounds XML
+part size (32 MiB), nesting depth (256), and rejects entity references. External
+entities are never resolved.
+
 ## What is not supported
 
-- No format currently supports write-back or in-place editing through an adapter.
-  PDF page operations and compression write new PDF files; they do not edit the
+- No format supports write-back or in-place editing through an adapter. PDF
+  page operations and compression write new PDF files; they never edit the
   source.
-- No Office or EPUB format is available in the default build.
-- No format provides full-fidelity rendering except PDF through Qt PDF and image
-  previews.
-- Searchable PDF output, PDF metadata editing, encryption, form editing,
-  annotation authoring, and redaction are not implemented.
+- No Office or EPUB format is rendered to page images without LibreOffice.
+- SVG and RTF cannot be opened.
+- True redaction, PDF annotation authoring, encryption editing, and form
+  authoring beyond simple text/checkbox values are not implemented.
+- No adapter certifies accessibility or PDF/UA conformance.

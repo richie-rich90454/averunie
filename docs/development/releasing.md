@@ -4,9 +4,9 @@ This is the release checklist. It assumes the build and packaging prerequisites
 from `building.md` and `tools/package/README.md`. No release has been tagged
 yet; the version in `CMakeLists.txt` is `0.1.0`.
 
-> The GitHub Actions workflows in `.github/workflows/` are authored but have
-> not been executed in this repository state, because the CMake tree is still
-> incomplete. Do not use a green workflow as evidence until it has actually run.
+> The GitHub Actions workflows in `.github/workflows/` are authored, but a green
+> run is evidence only once it has actually run on this commit. Do not treat a
+> workflow definition as proof that the release builds.
 
 ## 1. Versioning
 

@@ -1,6 +1,6 @@
 # Averunie user guide
 
-Averunie is a desktop application for reading, inspecting, repairing, and
+Averunie is a desktop application for reading, inspecting, remediating, and
 transforming documents locally. This guide covers the application as it exists
 today. Some capabilities depend on optional libraries or external tools, and the
 interface tells you when something is unavailable.
@@ -14,15 +14,15 @@ There are several ways to open a document:
 - **Open document** on the home page, in the File menu, or in the toolbar
   (`Ctrl+O`).
 - **Open folder** (`Ctrl+Shift+O`) scans a folder recursively for supported
-  documents, lets you choose which ones to open, and offers to queue the rest for
-  batch processing.
+  documents, lets you choose which ones to open, and queues the rest for batch
+  processing.
 - **Drag and drop** files or folders onto the window.
-- **Recent documents** on the home page.
+- **Recent documents** on the home page, or a saved collection.
 - Pass a document path on the command line: `Averunie document.pdf`.
 
-Only one document is open at a time. Opening a document loads it into the
-document workspace and also feeds the reader, accessibility, and text-recognition
-workspaces.
+One document is open at a time. Opening a document loads it into the document
+workspace and also feeds the reader, accessibility, and text-recognition
+workspaces, and indexes it for full-text search.
 
 If a PDF is password-protected, Averunie asks for the password (up to three
 attempts). Passwords are not written to logs or settings.
@@ -44,7 +44,8 @@ The window has a navigation rail on the left and a page area on the right:
 - **Settings**
 
 A status bar shows the current state, an **Offline** indicator, and a
-**Portable** indicator when portable mode is active.
+**Portable** indicator when portable mode is active. The **Search** dock
+(`Ctrl+Shift+F`) searches every indexed document and opens a result at its page.
 
 ## Privacy
 
@@ -58,12 +59,13 @@ By default, application data (database, logs, cache, models) is stored in the
 standard per-user application location. Start with `--portable` to keep it beside
 the executable, or `--data-dir <directory>` to choose a location explicitly.
 
-Recent documents, settings, bookmarks, reading positions, and collections are
-stored in a local SQLite database. Documents themselves are never copied into it.
+Recent documents, settings, bookmarks, reading positions, collections, and the
+full-text search index are stored in local SQLite databases. Documents
+themselves are never copied into them.
 
 ## If something is unavailable
 
 Features that need a missing library or external tool are disabled and explain
 why in plain text. Examples include PDF viewing without Qt PDF, OCR without
-Tesseract, and PDF page operations without qpdf. Averunie does not show a working
-button for something it cannot do.
+Tesseract and language data, and PDF page operations without qpdf. Averunie does
+not show a working button for something it cannot do.

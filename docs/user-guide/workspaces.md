@@ -6,63 +6,89 @@ This page describes what each one actually does.
 ## Home (`HomePage`)
 
 The starting point. It offers **Open document**, **Open folder**, **Batch
-processing**, and **PDF tools**, lists recent documents (with a context menu to
-remove one or clear the list), and lists saved collections.
+processing**, and **PDF tools**, lists recent documents, and manages saved
+collections.
 
-Recent documents are stored in the database. Collections can be stored and
-listed, but there is no interface yet for creating a collection or adding
-documents to one.
+- Recent documents are stored in the database. The context menu opens an entry,
+  removes it from the list, or clears the whole list.
+- Collections can be created, renamed, and deleted, and documents can be added,
+  opened, or removed through context menus. Selecting a collection filters the
+  document list; **Back** returns to recent documents.
+- Collections store document paths only, never document contents.
 
 ## Document (`DocumentWorkspace`)
 
 The document canvas shows the opened document.
 
-- **PDF** (when built with Qt PDF): a continuous multi-page viewer with a
-  thumbnail strip, page number spin box, previous/next page, zoom in/out, fit
-  width, fit page, and in-document search with previous/next match. The inspector
-  on the right has **Details** (file, format, page count, title, author, subject,
-  keywords, language, creator, producer, dates, location) and **Text** tabs.
-  Printing is available when Qt PrintSupport is present.
-- **Images** (PNG, JPEG, TIFF, BMP): the image is shown, with text extraction in
-  the inspector.
-- **Text-based formats**: the extracted plain text is shown.
+**PDF** (with Qt PDF):
 
-Thumbnails are rendered one page at a time in the background of the event loop,
-so opening a large PDF does not render every page at once.
+- Continuous, single-page, or two-page spread layout, selected from the layout
+  box.
+- Thumbnail strip rendered one page at a time in the background.
+- Page spin box, previous/next page, zoom in/out, fit width, fit page.
+- In-document search with a match counter and next/previous match.
+- Printing when Qt PrintSupport is present.
+- Inspector tabs on the right:
+  - **Details** - file, format, page count, and metadata.
+  - **Text** - extracted page text.
+  - **Outline** - the document outline; entries without a resolved page are
+    shown but cannot be followed.
+  - **Forms** - AcroForm fields (requires qpdf). Simple text and checkbox values
+    can be written to a new output file when qpdf is available; other field
+    types are read-only.
+  - **Signatures** - signature fields and signed-document warnings (requires
+    qpdf). Structure only: validity and trust are not verified.
+  - **Annotations** - the annotations already in the file, with go-to-page
+    (requires qpdf). Annotations cannot be authored.
+  - **Attachments** - embedded files, with explicit extraction to a chosen
+    folder (requires qpdf). Extracted files are never opened or run.
+  - **Bookmarks** - your own bookmarks for this document.
+
+**Images** (PNG, JPEG, TIFF, BMP): the image is shown, with text in the
+inspector.
+
+**Text-based formats**: the extracted text is shown.
 
 ## Reader (`ReaderPage`)
 
-A reflowable reading view built from the document model, with adjustable:
+A reflowable reading view built from the document model, with adjustable font
+family, font size, line height, reading margin, and theme (Light, Dark, High
+contrast, or Muted gray). A position indicator shows the page and scroll
+percentage. The reader is for comfortable reading; it is not the original page
+layout (use the Document workspace for that).
 
-- Font family
-- Font size (8-72 pt)
-- Line height
-- Reading margin
-- Theme: Light, Dark, High contrast, or Muted gray
-
-A position indicator shows the approximate page and scroll percentage. The
-reader is for comfortable reading; it is not the original page layout (use the
-Document workspace for that).
-
-The reader does not yet provide bookmarks, a table of contents, search, text
-selection actions, or text-to-speech.
+- **Search** supports case sensitivity, whole words, and regular expressions,
+  with previous/next navigation and highlighted matches. Regular-expression
+  input is size-bounded so an untrusted pattern cannot freeze the interface.
+- **Bookmarks** are stored per document and can be renamed or removed. The
+  current reading position is saved and restored across sessions.
+- **Reader notes** are plain notes saved as bookmarks. They are not annotations
+  written into the document.
+- **Speak / Pause / Resume / Stop** reads the text sentence by sentence. On
+  Windows this uses the local SAPI voice; on other platforms the control reports
+  that speech is unavailable. No voice is ever downloaded.
 
 ## Accessibility (`AccessibilityPage`)
 
 Runs the accessibility engine on the open document and lists the findings.
 
-- The summary shows page count and how many findings failed, need review,
-  passed, are not applicable, or were not checked.
+- The summary shows the document and counts of failed, needs-review, passed,
+  not-applicable, and not-checked findings.
 - Findings can be filtered by severity and status.
 - Selecting a finding shows its rule id, severity, status, location, confidence,
   review status, evidence, explanation, and suggested remediation.
-- **Go to location** jumps to the affected page in the Document workspace
-  (double-clicking a finding does the same).
+- **Go to location** jumps to the affected page in the Document workspace.
 - **Re-check** re-runs the engine on the current document.
+- **Remediate** builds reviewable proposals, shows the before/after values, and
+  applies the ones you select to an in-memory copy with an undo log. The opened
+  file is not modified.
+- A **Contrast** section measures colored text with WCAG 2.2 ratios, lists the
+  contrast findings, and shows the measured colors, ratio, required ratio, and
+  verdict for the selected one.
 
 The findings are automated, advisory checks. They are **not** a PDF/UA
-certification, and the workspace does not modify the document. The rules are
-documented in [../accessibility/rules.md](../accessibility/rules.md).
+certification. The rules are documented in
+[../accessibility/rules.md](../accessibility/rules.md).
 
 ## Text recognition (`OcrPage`)
 
@@ -72,23 +98,31 @@ Recognizes text from a page image on the local machine.
 2. Choose the page, language, engine, mode, and preprocessing options
    (grayscale, threshold, deskew, denoise, contrast stretch).
 3. Select **Run OCR**.
-4. Review and correct the recognized text in the editor.
-5. Use **Save text...** to export the current page's text as a `.txt` file.
+4. Review and correct the recognized text.
+5. Export the current page as text, or as a searchable PDF.
+
+Correction tools work per word: edit, split, merge, delete, and mark reviewed.
+You can jump between low-confidence words and re-run recognition on a selected
+region; reviewed words inside the region are preserved. Every change is logged,
+and the original recognition is never replaced.
 
 Recognition runs on a worker thread and can be cancelled. A confidence summary
 reports mean confidence, line count, word count, and the engine name.
 
 Requirements and limits:
 
-- OCR needs Tesseract with the language data for the selected language. Without
-  it, the controls are disabled and an explanation is shown.
+- OCR needs Tesseract with language data for the selected language. Without it,
+  the controls are disabled and an explanation is shown.
 - The ONNX Runtime provider exists but is unavailable because no OCR model pack
   is installed.
 - Languages offered are English, Simplified Chinese, Traditional Chinese,
-  Spanish, French, German, Japanese, and Korean. Whether a language actually works
-  depends on the Tesseract language data installed on the machine.
-- Recognition is per page. The output is plain text, not a searchable PDF, and
-  word bounding boxes are not shown in an editing overlay.
+  Spanish, French, German, Japanese, and Korean. Whether one works depends on the
+  Tesseract language data installed on the machine. Language packs are never
+  downloaded.
+- **Export searchable PDF** writes the current page image with an invisible
+  recognized text layer and reports any unmapped words or missing Unicode font.
+  Multi-page searchable PDFs are produced by the Batch workspace's **Searchable
+  PDF** operation.
 
 ## PDF tools (`PdfToolsPage`)
 
@@ -101,12 +135,15 @@ Two tabs, both running work off the GUI thread.
 - Add one or more input PDFs, choose an operation, choose an output path or
   folder, and fill the fields the operation needs (page range, new order,
   rotation, copy count, pages per split file, insertion points, crop margins).
+- Before running, a **preview** dialog shows the resulting page sequence with
+  rendered thumbnails (or a structure summary for compression), so the outcome
+  is visible before anything is written.
 - Output is always a separate file; the source is never overwritten.
 - A report shows the result or the error. Progress is indeterminate because
   qpdf does not report trustworthy progress. Cancellation is cooperative and
   cannot interrupt qpdf's final write.
 
-**Compression** (qpdf, or Ghostscript for maximum):
+**Compression** (qpdf, or Ghostscript for image-optimizing presets):
 
 - Choose an input and a different output.
 - Presets: Lossless, Balanced, Small file, Maximum, or Custom.
@@ -123,42 +160,46 @@ Two tabs, both running work off the GUI thread.
   output grew, it says so.
 
 Validation checks that the output exists, opens (when Qt PDF is available), and
-has the expected page count and page sizes. Operations do not have a preview yet.
-Metadata editing, encryption, forms, annotations, and redaction are not
-implemented.
+has the expected page count and page sizes.
 
 ## Batch (`BatchPage`)
 
-A queue-driven workspace:
+A queue-driven workspace using the batch operation catalog:
 
-- **Add files** or **Add directory** to queue supported documents. Duplicate
-  paths are rejected.
+- **Add files** or **Add directory** queues supported documents. Duplicate paths
+  are rejected.
 - The table shows file, format, operation, progress, status, output, and
   details.
-- Choose an operation, an optional output directory, and the number of
-  concurrent jobs.
+- Choose one of the catalog operations - extract text, accessible HTML,
+  Markdown, JSON, accessibility report, compress PDF, OCR pages to text, or
+  searchable PDF - an output directory, and the number of concurrent jobs.
 - **Start**, **Pause/Resume**, **Cancel**, **Retry failed**, and **Remove**
   control the run. Overall progress and a finished count are shown.
+- Operations whose engines are missing are explained in the operation details
+  and cannot be started.
+- The queue can be saved and loaded as JSON, and the finished run can be saved
+  as a Markdown or JSON report.
 
-The queue, scheduler, retry, per-item cancellation, and journal-based recovery
-are implemented as libraries. In the current application, however, no batch
-processor is installed by the main window, so the **Start** button stays disabled
-and the operation list is empty. Batch processing cannot actually be run from the
-window yet.
+The scheduler runs each item on a thread pool, supports per-item cancellation,
+retries according to the configured policy, removes partial outputs of failed
+items, and can recover an interrupted run from its journal.
 
 ## Settings (`SettingsPage`)
 
-Preferences are stored in the local database. The page exposes:
+Preferences are stored in the local database and applied as they are changed:
 
-- Appearance: application theme
-- Reader: font family, font size, and reading theme
-- OCR: language, engine, and mode
-- PDF compression: default preset
-- Batch: default concurrency
-- Performance: cache budget
-- Integrations: Ghostscript path and LibreOffice path
+- **Appearance:** application theme (Light, Dark, High contrast, Follow system).
+- **Reading:** reader font family, font size, and reading theme.
+- **Text recognition:** language, engine, and mode defaults.
+- **PDF compression:** default preset.
+- **Batch:** maximum concurrent jobs.
+- **Performance:** page cache budget.
+- **Integrations:** Ghostscript and LibreOffice executable paths.
+- **Diagnostics:** version, data folder, portable mode, PDF rendering, PDF
+  structure engine, Ghostscript, and text recognition availability, plus a
+  button to copy the diagnostics.
 
-Theme changes apply immediately. Other values are saved as preferences; the
-Reader loads its typography settings when it is created, while the OCR, PDF
-tools, and batch pages currently keep their own controls. The LibreOffice path is
-stored but no LibreOffice integration exists yet.
+Some values are stored preferences that individual workspaces read when they
+are created or reloaded; the workspace controls remain authoritative for the
+current session. The LibreOffice path is stored, but LibreOffice rendering is
+not wired into the UI.
