@@ -261,7 +261,7 @@ void BatchScheduler::maybeFinish()
     emit finished(m_cancelled);
 }
 
-void BatchScheduler::executeItem(const BatchItem &item, Processor processor, RetryPolicy policy,
+void BatchScheduler::executeItem(BatchItem &item, Processor processor, RetryPolicy policy,
                                  std::stop_token token)
 {
     int attempt = 0;

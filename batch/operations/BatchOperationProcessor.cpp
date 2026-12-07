@@ -92,10 +92,10 @@ QString temporaryPathFor(const QString &outputPath)
 class PartialFile
 {
 public:
-    PartialFile(const BatchItem &item, QString path)
+    PartialFile(BatchItem &item, QString path)
         : m_path(std::move(path))
     {
-        const_cast<BatchItem &>(item).partialOutputs.append(m_path);
+        item.partialOutputs.append(m_path);
     }
 
     ~PartialFile()
@@ -324,7 +324,7 @@ private:
     OcrEngine m_engine;
 };
 
-Result<QString> runExport(const BatchOperation &operation, const BatchItem &item,
+Result<QString> runExport(const BatchOperation &operation, BatchItem &item,
                           const QString &outputDirectory, ProgressCallback progress,
                           std::stop_token token)
 {
@@ -378,7 +378,7 @@ Result<QString> runExport(const BatchOperation &operation, const BatchItem &item
     return outputPath;
 }
 
-Result<QString> runCompress(const BatchOperation &operation, const BatchItem &item,
+Result<QString> runCompress(const BatchOperation &operation, BatchItem &item,
                             const QString &outputDirectory,
                             const BatchOperationProcessor::Options &options,
                             ProgressCallback progress, std::stop_token token)
@@ -438,7 +438,7 @@ Result<QString> runCompress(const BatchOperation &operation, const BatchItem &it
     return outputPath;
 }
 
-Result<QString> runOcrToText(const BatchOperation &operation, const BatchItem &item,
+Result<QString> runOcrToText(const BatchOperation &operation, BatchItem &item,
                              const QString &outputDirectory,
                              const BatchOperationProcessor::Options &options,
                              std::shared_ptr<BatchPageEngine> engine,
@@ -501,7 +501,7 @@ Result<QString> runOcrToText(const BatchOperation &operation, const BatchItem &i
     return outputPath;
 }
 
-Result<QString> runSearchablePdf(const BatchOperation &operation, const BatchItem &item,
+Result<QString> runSearchablePdf(const BatchOperation &operation, BatchItem &item,
                                  const QString &outputDirectory,
                                  const BatchOperationProcessor::Options &options,
                                  std::shared_ptr<BatchPageEngine> engine,
@@ -586,7 +586,7 @@ Result<QString> runSearchablePdf(const BatchOperation &operation, const BatchIte
     return outputPath;
 }
 
-Result<QString> runOperation(const BatchOperation &operation, const BatchItem &item,
+Result<QString> runOperation(const BatchOperation &operation, BatchItem &item,
                              const QString &outputDirectory,
                              const BatchOperationProcessor::Options &options,
                              std::shared_ptr<BatchPageEngine> engine,
@@ -639,7 +639,7 @@ BatchScheduler::Processor BatchOperationProcessor::create(const QString &operati
 {
     const std::optional<BatchOperation> found = BatchOperationCatalog::find(operationId);
     if (!found) {
-        return [operationId](const BatchItem &, BatchScheduler::ProgressCallback,
+        return [operationId](BatchItem &, BatchScheduler::ProgressCallback,
                              std::stop_token) -> Result<QString> {
             return fail(ErrorCode::UnsupportedFormat,
                         QStringLiteral("Unknown batch operation"), operationId);
@@ -649,7 +649,7 @@ BatchScheduler::Processor BatchOperationProcessor::create(const QString &operati
     const BatchOperation operation = *found;
     const std::shared_ptr<BatchPageEngine> engine = options.pageEngine;
     return [operation, outputDirectory, options, engine](
-               const BatchItem &item, BatchScheduler::ProgressCallback progress,
+               BatchItem &item, BatchScheduler::ProgressCallback progress,
                std::stop_token token) -> Result<QString> {
         return runOperation(operation, item, outputDirectory, options, engine, progress,
                             token);

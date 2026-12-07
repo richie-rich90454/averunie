@@ -27,7 +27,7 @@ class BatchScheduler : public QObject
 
 public:
     using ProgressCallback = std::function<void(int)>;
-    using Processor = std::function<Result<QString>(const BatchItem &, ProgressCallback,
+    using Processor = std::function<Result<QString>(BatchItem &, ProgressCallback,
                                                     std::stop_token)>;
 
     struct RetryPolicy
@@ -78,7 +78,7 @@ private:
     void postFinished(const QString &id, BatchStatus status, const QString &outputPath = {},
                       const QString &errorMessage = {});
     [[nodiscard]] QString nextPendingId();
-    void executeItem(const BatchItem &item, Processor processor, RetryPolicy policy,
+    void executeItem(BatchItem &item, Processor processor, RetryPolicy policy,
                      std::stop_token token);
 
     QPointer<BatchQueue> m_queue;

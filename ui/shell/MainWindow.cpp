@@ -150,7 +150,7 @@ void MainWindow::configureBatch()
     m_batchPage->setOutputDirectory(defaultOutput);
 
     m_batchPage->setProcessor(
-        [this](const BatchItem &item, BatchScheduler::ProgressCallback progress,
+        [this](BatchItem &item, BatchScheduler::ProgressCallback progress,
                std::stop_token token) -> Result<QString> {
             if (token.stop_requested()) {
                 return fail(QStringLiteral("The job was cancelled"));

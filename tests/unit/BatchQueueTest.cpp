@@ -133,7 +133,7 @@ TEST(BatchSchedulerTest, CancelsRunningItemThroughStopToken)
 
     BatchScheduler scheduler(&queue);
     std::atomic<int> calls{0};
-    scheduler.setProcessor([&calls](const BatchItem &, std::function<void(int)> progress,
+    scheduler.setProcessor([&calls](BatchItem &, std::function<void(int)> progress,
                                     std::stop_token token) -> Result<QString> {
         for (int value = 0; value <= 100; ++value) {
             if (token.stop_requested()) {
