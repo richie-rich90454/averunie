@@ -221,6 +221,108 @@ void parseHtml(DocumentBuilder &builder, const QString &html)
     }
 }
 
+/// Minimal RTF text extraction: it keeps readable text and paragraph breaks
+/// while skipping font, color, style, and document-information groups. It does
+/// not reproduce RTF formatting; the canonical model gets plain paragraphs.
+QString parseRtf(const QString &rtf)
+{
+    QString text;
+    int depth = 0;
+    int skipDepth = -1;
+    int index = 0;
+    while (index < rtf.size()) {
+        const QChar character = rtf[index];
+        if (character == QLatin1Char('{')) {
+            ++depth;
+            ++index;
+            continue;
+        }
+        if (character == QLatin1Char('}')) {
+            if (skipDepth == depth) {
+                skipDepth = -1;
+            }
+            --depth;
+            ++index;
+            continue;
+        }
+        if (character != QLatin1Char('\\')) {
+            if (skipDepth < 0) {
+                text += character;
+            }
+            ++index;
+            continue;
+        }
+
+        ++index;
+        if (index >= rtf.size()) {
+            break;
+        }
+        const QChar next = rtf[index];
+        if (next == QLatin1Char('\\') || next == QLatin1Char('{') || next == QLatin1Char('}')) {
+            if (skipDepth < 0) {
+                text += next;
+            }
+            ++index;
+            continue;
+        }
+        if (next == QLatin1Char('\'')) {
+            bool ok = false;
+            const int value = rtf.mid(index + 1, 2).toInt(&ok, 16);
+            if (ok && skipDepth < 0) {
+                text += QChar(static_cast<char16_t>(static_cast<unsigned char>(value)));
+            }
+            index += 3;
+            continue;
+        }
+        if (next == QLatin1Char('*')) {
+            skipDepth = depth;
+            ++index;
+            continue;
+        }
+
+        const int wordStart = index;
+        while (index < rtf.size() && rtf[index].isLetter()) {
+            ++index;
+        }
+        const QString name = rtf.mid(wordStart, index - wordStart);
+        const int parameterStart = index;
+        if (index < rtf.size() && rtf[index] == QLatin1Char('-')) {
+            ++index;
+        }
+        while (index < rtf.size() && rtf[index].isDigit()) {
+            ++index;
+        }
+        const bool hasParameter = index > parameterStart;
+        const int parameter =
+            hasParameter ? rtf.mid(parameterStart, index - parameterStart).toInt() : 0;
+        if (index < rtf.size() && rtf[index] == QLatin1Char(' ')) {
+            ++index;
+        }
+
+        if (skipDepth >= 0) {
+            continue;
+        }
+        if (name == QStringLiteral("fonttbl") || name == QStringLiteral("colortbl")
+            || name == QStringLiteral("stylesheet") || name == QStringLiteral("info")
+            || name == QStringLiteral("pict") || name == QStringLiteral("header")
+            || name == QStringLiteral("footer") || name == QStringLiteral("object")) {
+            skipDepth = depth;
+        } else if (name == QStringLiteral("par") || name == QStringLiteral("line")) {
+            text += QLatin1Char('\n');
+        } else if (name == QStringLiteral("tab")) {
+            text += QLatin1Char('\t');
+        } else if (name == QStringLiteral("u") && hasParameter) {
+            const int value = parameter < 0 ? parameter + 65536 : parameter;
+            text += QChar(static_cast<char16_t>(value));
+            // Skip the ASCII fallback character that follows a \u escape.
+            if (index < rtf.size() && rtf[index] != QLatin1Char('\\')
+                && rtf[index] != QLatin1Char('{') && rtf[index] != QLatin1Char('}')) {
+                ++index;
+            }
+        }
+    }
+    return text;
+}
 void parseDelimited(DocumentBuilder &builder, const QString &text, QChar delimiter)
 {
     const QStringList lines = text.split(QRegularExpression(QStringLiteral("\r?\n")), Qt::SkipEmptyParts);
@@ -251,6 +353,7 @@ bool TextAdapter::supports(DocumentFormat format) const
     case DocumentFormat::Xml:
     case DocumentFormat::Json:
     case DocumentFormat::Yaml:
+    case DocumentFormat::Rtf:
         return true;
     default:
         return false;
@@ -293,6 +396,15 @@ Result<Document> TextAdapter::load(const QString &path, const LoadOptions &optio
     case DocumentFormat::Tsv:
         parseDelimited(builder, text, QLatin1Char('\t'));
         break;
+    case DocumentFormat::Rtf: {
+        const QString plain = parseRtf(text);
+        const QStringList paragraphs = plain.split(QRegularExpression(QStringLiteral("\r?\n")),
+                                                  Qt::SkipEmptyParts);
+        for (const QString &paragraph : paragraphs) {
+            builder.addParagraph(paragraph.trimmed());
+        }
+        break;
+    }
     default: {
         const QStringList paragraphs = text.split(QRegularExpression(QStringLiteral("\r?\n\r?\n")),
                                                   Qt::SkipEmptyParts);
@@ -317,3 +429,4 @@ Result<Document> TextAdapter::load(const QString &path, const LoadOptions &optio
 }
 
 } // namespace averunie
+
