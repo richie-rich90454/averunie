@@ -39,7 +39,7 @@ void AppPaths::initialize(const QString &explicitDataDirectory, bool forcePortab
 
     const bool portableMarker = QFileInfo::exists(
         QDir(s_applicationDirectory).filePath(QStringLiteral("portable.flag")));
-    s_portable = forcePortable || portableMarker || !explicitDataDirectory.isEmpty();
+    s_portable = forcePortable || portableMarker;
 
     if (!explicitDataDirectory.isEmpty()) {
         s_dataDirectory = QFileInfo(explicitDataDirectory).absoluteFilePath();
@@ -52,9 +52,13 @@ void AppPaths::initialize(const QString &explicitDataDirectory, bool forcePortab
         }
     }
 
-    s_cacheDirectory = s_portable
-        ? QDir(s_applicationDirectory).filePath(QStringLiteral("cache"))
-        : QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    if (s_portable) {
+        s_cacheDirectory = QDir(s_applicationDirectory).filePath(QStringLiteral("cache"));
+    } else if (!explicitDataDirectory.isEmpty()) {
+        s_cacheDirectory = QDir(s_dataDirectory).filePath(QStringLiteral("cache"));
+    } else {
+        s_cacheDirectory = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    }
     if (s_cacheDirectory.isEmpty()) {
         s_cacheDirectory = QDir(s_dataDirectory).filePath(QStringLiteral("cache"));
     }
