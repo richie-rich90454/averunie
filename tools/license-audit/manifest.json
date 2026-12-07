@@ -34,35 +34,35 @@
     {
       "id": "qpdf",
       "name": "qpdf",
-      "version": "unpinned",
+      "version": "12.4.2",
       "license": "Apache-2.0",
       "sourceUrl": "https://github.com/qpdf/qpdf",
       "role": "bundled-library",
       "category": "qpdf",
-      "searchRoots": [".deps/prefix", "third_party/qpdf"],
-      "licenseFilePatterns": ["LICENSE*", "NOTICE*"]
+      "searchRoots": [".deps/vcpkg/installed/x64-windows-static-md", "third_party/qpdf"],
+      "licenseFilePatterns": ["LICENSE*", "NOTICE*", "copyright"]
     },
     {
       "id": "tesseract",
       "name": "Tesseract OCR",
-      "version": "unpinned",
+      "version": "5.5.5",
       "license": "Apache-2.0",
       "sourceUrl": "https://github.com/tesseract-ocr/tesseract",
       "role": "bundled-engine",
       "category": "tesseract",
-      "searchRoots": [".deps/prefix", "third_party/tesseract"],
-      "licenseFilePatterns": ["LICENSE*", "COPYING*"]
+      "searchRoots": [".deps/vcpkg/installed/x64-windows-static-md", "third_party/tesseract"],
+      "licenseFilePatterns": ["LICENSE*", "COPYING*", "copyright"]
     },
     {
       "id": "leptonica",
       "name": "Leptonica",
-      "version": "unpinned",
+      "version": "1.87.0",
       "license": "BSD-2-Clause",
       "sourceUrl": "https://github.com/DanBloomberg/leptonica",
       "role": "bundled-library",
       "category": "leptonica",
-      "searchRoots": [".deps/prefix", "third_party/leptonica"],
-      "licenseFilePatterns": ["LICENSE*", "COPYING*"]
+      "searchRoots": [".deps/vcpkg/installed/x64-windows-static-md", "third_party/leptonica"],
+      "licenseFilePatterns": ["LICENSE*", "COPYING*", "copyright"]
     },
     {
       "id": "onnxruntime",
@@ -72,7 +72,7 @@
       "sourceUrl": "https://github.com/microsoft/onnxruntime",
       "role": "bundled-engine",
       "category": "onnxruntime",
-      "searchRoots": [".deps/prefix", "third_party/onnxruntime"],
+      "searchRoots": [".deps/vcpkg/installed/x64-windows-static-md", "third_party/onnxruntime"],
       "licenseFilePatterns": ["LICENSE*", "ThirdPartyNotices*"]
     },
     {
@@ -84,7 +84,7 @@
       "role": "bundled-library",
       "category": "other",
       "searchRoots": ["third_party/sqlite"],
-      "licenseFilePatterns": ["LICENSE*", "COPYING*"]
+      "licenseFilePatterns": ["LICENSE*", "COPYING*", "copyright"]
     },
     {
       "id": "zlib",
@@ -143,3 +143,6 @@
     }
   ]
 }
+
+
+

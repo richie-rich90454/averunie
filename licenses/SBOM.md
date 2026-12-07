@@ -12,10 +12,10 @@ must not be treated as audited.
 | Averunie | 0.1.0 | GPL-3.0-or-later | application | https://github.com/richie-rich90454/averunie | present |
 | Qt 6 (Core, Gui, Widgets) | 6.12.1 | LGPL-3.0-only OR GPL-3.0-only | bundled-runtime | https://www.qt.io/ | present |
 | Qt PDF | 6.12.1 | LGPL-3.0-only OR GPL-2.0-only | bundled-runtime | https://www.qt.io/ | present |
-| qpdf | unpinned | Apache-2.0 | bundled-library | https://github.com/qpdf/qpdf | missing - requires review |
-| Tesseract OCR | unpinned | Apache-2.0 | bundled-engine | https://github.com/tesseract-ocr/tesseract | missing - requires review |
-| Leptonica | unpinned | BSD-2-Clause | bundled-library | https://github.com/DanBloomberg/leptonica | missing - requires review |
-| ONNX Runtime | unpinned | MIT | bundled-engine | https://github.com/microsoft/onnxruntime | missing - requires review |
+| qpdf | 12.4.2 | Apache-2.0 | bundled-library | https://github.com/qpdf/qpdf | present |
+| Tesseract OCR | 5.5.5 | Apache-2.0 | bundled-engine | https://github.com/tesseract-ocr/tesseract | present |
+| Leptonica | 1.87.0 | BSD-2-Clause | bundled-library | https://github.com/DanBloomberg/leptonica | present |
+| ONNX Runtime | unpinned | MIT | bundled-engine | https://github.com/microsoft/onnxruntime | present |
 | SQLite | vendored-amalgamation | Public domain | bundled-library | https://www.sqlite.org/ | present |
 | zlib | 1.3.1 | Zlib | bundled-library | https://zlib.net/ | present |
 | Minizip-ng | 4.0.10 | Zlib | bundled-library | https://github.com/zlib-ng/minizip-ng | present |

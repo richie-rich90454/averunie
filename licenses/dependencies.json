@@ -58,35 +58,50 @@
     {
       "id": "qpdf",
       "name": "qpdf",
-      "version": "unpinned",
+      "version": "12.4.2",
       "declaredLicense": "Apache-2.0",
       "distributionRole": "bundled-library",
       "sourceUrl": "https://github.com/qpdf/qpdf",
       "category": "qpdf",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "qpdf/qpdf__LICENSE",
+        "qpdf/qpdf__copyright"
+      ]
     },
     {
       "id": "tesseract",
       "name": "Tesseract OCR",
-      "version": "unpinned",
+      "version": "5.5.5",
       "declaredLicense": "Apache-2.0",
       "distributionRole": "bundled-engine",
       "sourceUrl": "https://github.com/tesseract-ocr/tesseract",
       "category": "tesseract",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "tesseract/tesseract__LICENSE",
+        "tesseract/tesseract__COPYING",
+        "tesseract/tesseract__COPYING.0BSD",
+        "tesseract/tesseract__COPYING.GPLv2",
+        "tesseract/tesseract__copyright"
+      ]
     },
     {
       "id": "leptonica",
       "name": "Leptonica",
-      "version": "unpinned",
+      "version": "1.87.0",
       "declaredLicense": "BSD-2-Clause",
       "distributionRole": "bundled-library",
       "sourceUrl": "https://github.com/DanBloomberg/leptonica",
       "category": "leptonica",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "leptonica/leptonica__LICENSE",
+        "leptonica/leptonica__COPYING",
+        "leptonica/leptonica__COPYING.0BSD",
+        "leptonica/leptonica__COPYING.GPLv2",
+        "leptonica/leptonica__copyright"
+      ]
     },
     {
       "id": "onnxruntime",
@@ -96,8 +111,10 @@
       "distributionRole": "bundled-engine",
       "sourceUrl": "https://github.com/microsoft/onnxruntime",
       "category": "onnxruntime",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "onnxruntime/onnxruntime__LICENSE"
+      ]
     },
     {
       "id": "sqlite",
