@@ -1,6 +1,11 @@
 #include "DocumentAdapter.h"
 
+#include "formats/epub/EpubAdapter.h"
 #include "formats/images/ImageAdapter.h"
+#include "formats/office/DocxAdapter.h"
+#include "formats/office/OdfAdapter.h"
+#include "formats/office/PptxAdapter.h"
+#include "formats/office/XlsxAdapter.h"
 #include "formats/pdf/PdfAdapter.h"
 #include "formats/text/TextAdapter.h"
 
@@ -61,6 +66,11 @@ std::unique_ptr<FormatRegistry> createDefaultFormatRegistry()
     registry->addAdapter(std::make_unique<PdfAdapter>());
     registry->addAdapter(std::make_unique<TextAdapter>());
     registry->addAdapter(std::make_unique<ImageAdapter>());
+    registry->addAdapter(std::make_unique<DocxAdapter>());
+    registry->addAdapter(std::make_unique<XlsxAdapter>());
+    registry->addAdapter(std::make_unique<PptxAdapter>());
+    registry->addAdapter(std::make_unique<OdfAdapter>());
+    registry->addAdapter(std::make_unique<EpubAdapter>());
     return registry;
 }
 

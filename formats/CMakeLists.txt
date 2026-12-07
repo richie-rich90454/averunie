@@ -3,6 +3,13 @@ add_library(averunie_formats STATIC
     pdf/PdfAdapter.cpp
     text/TextAdapter.cpp
     images/ImageAdapter.cpp
+    archive/ZipArchive.cpp
+    office/OfficePackage.cpp
+    office/DocxAdapter.cpp
+    office/XlsxAdapter.cpp
+    office/PptxAdapter.cpp
+    office/OdfAdapter.cpp
+    epub/EpubAdapter.cpp
 )
 
 target_include_directories(averunie_formats PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
