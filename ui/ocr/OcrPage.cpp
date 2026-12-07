@@ -2,6 +2,7 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QGridLayout>
@@ -17,6 +18,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QStringList>
 #include <QSplitter>
 #include <QThread>
 #include <QVBoxLayout>
@@ -25,6 +27,7 @@
 #include <utility>
 
 #include "processing/ocr/OcrEngine.h"
+#include "processing/ocr/SearchablePdfWriter.h"
 
 #ifdef AVERUNIE_HAVE_QT_PDF
 #include <QPdfDocument>
@@ -82,6 +85,34 @@ private:
     bool m_cancelled = false;
 };
 
+/// Writes one searchable PDF off the GUI thread. The writer validates the file
+/// it produced, so the stored outcome carries both warnings and validation.
+class OcrPdfExportWorker : public QThread
+{
+public:
+    OcrPdfExportWorker(QString outputPath, QImage image, OcrPageResult page,
+                       SearchablePdfWriter::Options options, QObject *parent = nullptr)
+        : QThread(parent), m_outputPath(std::move(outputPath)), m_image(std::move(image)),
+          m_page(std::move(page)), m_options(std::move(options))
+    {
+    }
+
+    [[nodiscard]] Result<SearchablePdfResult> outcome() const { return m_outcome; }
+
+protected:
+    void run() override
+    {
+        m_outcome = SearchablePdfWriter::write(m_outputPath, m_image, m_page, m_options);
+    }
+
+private:
+    QString m_outputPath;
+    QImage m_image;
+    OcrPageResult m_page;
+    SearchablePdfWriter::Options m_options;
+    Result<SearchablePdfResult> m_outcome;
+};
+
 OcrPage::OcrPage(QWidget *parent) : QWidget(parent)
 {
     buildUi();
@@ -95,6 +126,11 @@ OcrPage::~OcrPage()
         m_worker->wait();
         delete m_worker;
         m_worker = nullptr;
+    }
+    if (m_exportWorker != nullptr) {
+        m_exportWorker->wait();
+        delete m_exportWorker;
+        m_exportWorker = nullptr;
     }
 }
 
@@ -221,12 +257,16 @@ void OcrPage::buildUi()
     m_statusLabel->setObjectName(QStringLiteral("subtle"));
     m_statusLabel->setWordWrap(true);
     m_exportButton = new QPushButton(QStringLiteral("Save text\u2026"), this);
+    m_exportPdfButton = new QPushButton(QStringLiteral("Export searchable PDF\u2026"), this);
+    m_exportPdfButton->setAccessibleName(QStringLiteral("Export searchable PDF"));
     m_cancelButton = new QPushButton(QStringLiteral("Cancel"), this);
     m_runButton = new QPushButton(QStringLiteral("Run OCR"), this);
     m_runButton->setObjectName(QStringLiteral("primaryButton"));
     m_cancelButton->setEnabled(false);
     m_exportButton->setEnabled(false);
+    m_exportPdfButton->setEnabled(false);
     footer->addWidget(m_statusLabel, 1);
+    footer->addWidget(m_exportPdfButton);
     footer->addWidget(m_exportButton);
     footer->addWidget(m_cancelButton);
     footer->addWidget(m_runButton);
@@ -235,6 +275,7 @@ void OcrPage::buildUi()
     connect(m_runButton, &QPushButton::clicked, this, &OcrPage::startRecognition);
     connect(m_cancelButton, &QPushButton::clicked, this, &OcrPage::cancelRecognition);
     connect(m_exportButton, &QPushButton::clicked, this, &OcrPage::exportText);
+    connect(m_exportPdfButton, &QPushButton::clicked, this, &OcrPage::exportSearchablePdf);
     connect(m_pageSpin, &QSpinBox::valueChanged, this,
             [this](int value) { displayPage(value - 1); });
     connect(m_textEdit, &QPlainTextEdit::textChanged, this, [this] {
@@ -293,6 +334,12 @@ void OcrPage::setDocument(const Document &document)
         m_worker = nullptr;
         setRunning(false);
     }
+    if (m_exportWorker != nullptr) {
+        m_exportWorker->wait();
+        delete m_exportWorker;
+        m_exportWorker = nullptr;
+        setExporting(false);
+    }
 
     m_document = document;
     m_hasDocument = true;
@@ -300,6 +347,8 @@ void OcrPage::setDocument(const Document &document)
     m_currentImage = {};
     m_results.clear();
     m_results.resize(qMax(0, document.pageCount()));
+    m_resultImages.clear();
+    m_resultImages.resize(qMax(0, document.pageCount()));
 
 #ifdef AVERUNIE_HAVE_QT_PDF
     delete m_pdfDocument;
@@ -338,6 +387,11 @@ void OcrPage::clear()
         delete m_worker;
         m_worker = nullptr;
     }
+    if (m_exportWorker != nullptr) {
+        m_exportWorker->wait();
+        delete m_exportWorker;
+        m_exportWorker = nullptr;
+    }
 #ifdef AVERUNIE_HAVE_QT_PDF
     delete m_pdfDocument;
     m_pdfDocument = nullptr;
@@ -346,7 +400,9 @@ void OcrPage::clear()
     m_hasDocument = false;
     m_activePage = -1;
     m_results.clear();
+    m_resultImages.clear();
     m_currentImage = {};
+    setExporting(false);
     m_preview->setPixmap(QPixmap());
     m_preview->setText(QStringLiteral("Open a document to preview its pages."));
     m_textEdit->clear();
@@ -418,17 +474,23 @@ void OcrPage::updateSummary()
 
 void OcrPage::updateRunButton()
 {
-    const bool canRun = m_engineAvailable && m_hasDocument && !m_running
+    const bool idle = !m_running && !m_exporting;
+    const bool canRun = m_engineAvailable && m_hasDocument && idle
         && m_activePage >= 0 && !m_currentImage.isNull();
     m_runButton->setEnabled(canRun);
     m_cancelButton->setEnabled(m_running);
+
+    const bool canExportPdf = m_engineAvailable && idle && hasPageResult(m_activePage)
+        && m_activePage >= 0 && m_activePage < m_resultImages.size()
+        && !m_resultImages[m_activePage].isNull();
+    m_exportPdfButton->setEnabled(canExportPdf);
 }
 
 void OcrPage::setRunning(bool running)
 {
     m_running = running;
 
-    const bool controlsEnabled = !running && m_engineAvailable;
+    const bool controlsEnabled = !running && !m_exporting && m_engineAvailable;
     m_languageCombo->setEnabled(controlsEnabled);
     m_engineCombo->setEnabled(controlsEnabled);
     m_modeCombo->setEnabled(controlsEnabled);
@@ -445,7 +507,8 @@ void OcrPage::setRunning(bool running)
 
 void OcrPage::startRecognition()
 {
-    if (m_running || !m_engineAvailable || m_currentImage.isNull() || m_activePage < 0) {
+    if (m_running || m_exporting || !m_engineAvailable || m_currentImage.isNull()
+        || m_activePage < 0) {
         return;
     }
 
@@ -482,6 +545,9 @@ void OcrPage::finishRecognition()
     } else if (m_worker->succeeded()) {
         if (page >= 0 && page < m_results.size()) {
             m_results[page] = m_worker->result();
+            if (page < m_resultImages.size()) {
+                m_resultImages[page] = m_currentImage;
+            }
             if (page == m_activePage) {
                 const QSignalBlocker blocker(m_textEdit);
                 m_textEdit->setPlainText(m_results[page].text);
@@ -535,6 +601,148 @@ void OcrPage::exportText()
     }
     m_statusLabel->setText(
         QStringLiteral("Saved text to %1.").arg(QFileInfo(path).fileName()));
+}
+
+void OcrPage::exportSearchablePdf()
+{
+    if (m_running || m_exporting || !m_engineAvailable || m_activePage < 0
+        || !hasPageResult(m_activePage) || m_activePage >= m_resultImages.size()
+        || m_resultImages[m_activePage].isNull()) {
+        return;
+    }
+
+    QString baseName = m_document.displayName;
+    if (baseName.isEmpty()) {
+        baseName = QFileInfo(m_document.sourcePath).completeBaseName();
+    }
+    if (baseName.isEmpty()) {
+        baseName = QStringLiteral("ocr");
+    }
+    const QString suggested = QStringLiteral("%1-page-%2-searchable.pdf")
+                                  .arg(baseName)
+                                  .arg(m_activePage + 1);
+
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Export searchable PDF"), suggested,
+        QStringLiteral("PDF files (*.pdf);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    const QString targetPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    const QString sourcePath =
+        QDir::cleanPath(QFileInfo(m_document.sourcePath).absoluteFilePath());
+#ifdef Q_OS_WIN
+    const bool sameAsSource = targetPath.compare(sourcePath, Qt::CaseInsensitive) == 0;
+#else
+    const bool sameAsSource = targetPath == sourcePath;
+#endif
+    if (!m_document.sourcePath.isEmpty() && sameAsSource) {
+        QMessageBox::warning(this, QStringLiteral("Choose another file"),
+                             QStringLiteral("The searchable PDF cannot overwrite the source "
+                                            "document."));
+        return;
+    }
+
+    SearchablePdfWriter::Options options;
+    options.title = QStringLiteral("%1 page %2").arg(baseName).arg(m_activePage + 1);
+
+    m_exportWorker = new OcrPdfExportWorker(path, m_resultImages[m_activePage],
+                                           m_results[m_activePage], options, this);
+    connect(m_exportWorker, &QThread::finished, this, &OcrPage::finishPdfExport);
+
+    setExporting(true);
+    m_statusLabel->setText(
+        QStringLiteral("Exporting searchable PDF for page %1\u2026").arg(m_activePage + 1));
+    m_exportWorker->start();
+}
+
+void OcrPage::finishPdfExport()
+{
+    if (m_exportWorker == nullptr) {
+        return;
+    }
+    m_exportWorker->wait();
+
+    const Result<SearchablePdfResult> outcome = m_exportWorker->outcome();
+    m_exportWorker->deleteLater();
+    m_exportWorker = nullptr;
+    setExporting(false);
+
+    if (!outcome) {
+        m_statusLabel->setText(outcome.error().toString());
+        QMessageBox::warning(this, QStringLiteral("Searchable PDF export failed"),
+                             outcome.error().toString());
+        return;
+    }
+
+    const SearchablePdfResult &result = *outcome;
+    QStringList details;
+    for (const SearchablePdfWarning &warning : result.warnings) {
+        QString label;
+        switch (warning.code) {
+        case SearchablePdfWarningCode::UnmappedText:
+            label = QStringLiteral("Unmapped text");
+            break;
+        case SearchablePdfWarningCode::UnicodeFontUnavailable:
+            label = QStringLiteral("Unicode font unavailable");
+            break;
+        case SearchablePdfWarningCode::ValidationFailed:
+            label = QStringLiteral("Validation failed");
+            break;
+        case SearchablePdfWarningCode::ValidationSkipped:
+            label = QStringLiteral("Validation skipped");
+            break;
+        }
+        QString line = label + QStringLiteral(": ") + warning.message;
+        if (!warning.detail.isEmpty()) {
+            line += QStringLiteral(" (") + warning.detail + QLatin1Char(')');
+        }
+        details.append(line);
+    }
+    if (result.validation.performed && result.validation.opened) {
+        if (!result.validation.pageCountMatches) {
+            details.append(QStringLiteral("Validation: expected 1 page but the PDF has %1.")
+                               .arg(result.validation.actualPageCount));
+        }
+        if (!result.validation.textExtractionMatches) {
+            details.append(QStringLiteral("Validation: extracted text did not contain: %1")
+                               .arg(result.validation.missingSamples.join(
+                                   QStringLiteral(", "))));
+        }
+    }
+    if (result.placedWords == 0) {
+        details.append(QStringLiteral(
+            "No words were placed, so the PDF has no searchable text layer."));
+    }
+
+    QString summary = QStringLiteral("Exported searchable PDF to %1: %2 word(s) placed")
+                          .arg(QFileInfo(result.path).fileName())
+                          .arg(result.placedWords);
+    if (result.unmappedWords > 0) {
+        summary += QStringLiteral(", %1 skipped").arg(result.unmappedWords);
+    }
+    summary += QLatin1Char('.');
+    m_statusLabel->setText(summary);
+
+    if (!details.isEmpty()) {
+        QMessageBox box(this);
+        box.setIcon(QMessageBox::Warning);
+        box.setWindowTitle(QStringLiteral("Searchable PDF exported with warnings"));
+        box.setText(summary);
+        box.setInformativeText(
+            QStringLiteral("Some content could not be represented. Review the details for "
+                           "each warning."));
+        box.setDetailedText(details.join(QLatin1Char('\n')));
+        box.setStandardButtons(QMessageBox::Ok);
+        box.exec();
+    }
+}
+
+void OcrPage::setExporting(bool exporting)
+{
+    m_exporting = exporting;
+    updateRunButton();
 }
 
 QImage OcrPage::pageImage(int pageIndex) const

@@ -20,6 +20,7 @@ class QPdfDocument;
 namespace averunie {
 
 class OcrWorkerThread;
+class OcrPdfExportWorker;
 
 /// OCR workspace: page image on the left, editable recognized text on the
 /// right, with engine, language, mode, and preprocessing controls. Recognition
@@ -46,6 +47,9 @@ private:
     void cancelRecognition();
     void finishRecognition();
     void exportText();
+    void exportSearchablePdf();
+    void finishPdfExport();
+    void setExporting(bool exporting);
 
     [[nodiscard]] QImage pageImage(int pageIndex) const;
     [[nodiscard]] OcrOptions currentOptions() const;
@@ -55,9 +59,11 @@ private:
     bool m_hasDocument = false;
     bool m_engineAvailable = false;
     bool m_running = false;
+    bool m_exporting = false;
     int m_activePage = -1;
     QString m_unavailableReason;
     QVector<OcrPageResult> m_results;
+    QVector<QImage> m_resultImages;
     QImage m_currentImage;
 
     QComboBox *m_languageCombo = nullptr;
@@ -76,7 +82,9 @@ private:
     QPushButton *m_runButton = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_exportButton = nullptr;
+    QPushButton *m_exportPdfButton = nullptr;
     OcrWorkerThread *m_worker = nullptr;
+    OcrPdfExportWorker *m_exportWorker = nullptr;
 
 #ifdef AVERUNIE_HAVE_QT_PDF
     QPdfDocument *m_pdfDocument = nullptr;
