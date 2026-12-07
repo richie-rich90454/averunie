@@ -2,6 +2,8 @@ add_library(averunie_core STATIC
     logging/Logger.cpp
     services/SettingsService.cpp
     services/BookmarkService.cpp
+    services/CollectionService.cpp
+    services/SearchService.cpp
 )
 
 target_include_directories(averunie_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

@@ -70,6 +70,15 @@ averunie_add_test(averunie_export_formats_test unit/ExportFormatsTest.cpp MAIN o
     LIBRARIES averunie_processing averunie_formats Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_reader_search_test unit/ReaderSearchTest.cpp MAIN own
     LIBRARIES averunie_reader Qt6::Core)
+averunie_add_test(averunie_batch_operations_test unit/BatchOperationsTest.cpp MAIN own
+    LIBRARIES averunie_batch averunie_processing averunie_formats averunie_pdf
+              Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_collection_service_test unit/CollectionServiceTest.cpp MAIN own
+    LIBRARIES averunie_core averunie_storage Qt6::Core)
+averunie_add_test(averunie_ocr_correction_test unit/OcrCorrectionTest.cpp
+    LIBRARIES averunie_processing Qt6::Core)
+averunie_add_test(averunie_search_service_test unit/SearchServiceTest.cpp MAIN own
+    LIBRARIES averunie_core averunie_storage Qt6::Core Qt6::Gui)
 
 if(AVERUNIE_BUILD_FUZZERS)
     add_subdirectory(fuzz)
