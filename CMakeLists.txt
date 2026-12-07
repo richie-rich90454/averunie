@@ -46,8 +46,8 @@ unset(_averunie_dep_prefix)
 
 include(AverunieDependencies)
 
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
-qt_standard_project_setup(REQUIRES 6.5)
+find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets)
+qt_standard_project_setup(REQUIRES 6.12)
 
 find_package(Qt6 QUIET COMPONENTS Pdf PdfWidgets PrintSupport Svg Test)
 if(Qt6Pdf_FOUND)
