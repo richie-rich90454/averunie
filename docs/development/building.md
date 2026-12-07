@@ -20,6 +20,8 @@ Svg, Test (optional, detected at configure time).
 
 On Windows, run the commands from an **x64 Native Tools Command Prompt for VS
 2022** (or after calling `vcvars64.bat`) so that `cl` and `ninja` are on `PATH`.
+`tools/build/vs-environment.ps1` and `tools/build/build-windows.ps1` wrap the same
+steps for PowerShell users.
 
 ## Dependency locations
 
@@ -31,8 +33,10 @@ assumes developer-specific absolute paths. It searches, in order:
   - `.deps/Qt/<version>/msvc2022_64/lib/cmake/Qt6` (Windows)
   - `.deps/Qt/<version>/gcc_64/lib/cmake/Qt6` (Linux)
   - `.deps/Qt/<version>/macos/lib/cmake/Qt6` (macOS)
-- Additional prefix: `.deps/prefix` is appended to `CMAKE_PREFIX_PATH` when it
-  exists.
+- Additional prefixes, appended to `CMAKE_PREFIX_PATH` when they exist:
+  - `.deps/prefix`
+  - `.deps/vcpkg/installed/x64-windows-static-md`
+  - `.deps/vcpkg/installed/x64-windows`
 
 So the recommended layout is:
 
@@ -42,23 +46,36 @@ averunie/
     Qt/
       6.12.1/
         msvc2022_64/
+    vcpkg/
+      installed/
+        x64-windows-static-md/
     prefix/
+  third_party/
+    sqlite/
+    zlib/
+    minizip-ng/
 ```
 
-Optional native dependencies are discovered with `find_path`/`find_library` from
-the configured prefix or the system:
+Optional native dependencies are discovered from those prefixes or from the
+system with `find_package`, `find_path`, and `find_library`:
 
 | Dependency | Found by | Effect when missing |
 |---|---|---|
-| qpdf | `qpdf/QPDF.hh`, `qpdf` library | PDF page operations and structural compression are disabled |
-| Tesseract + Leptonica | `tesseract/baseapi.h`, `tesseract`, `leptonica` | OCR is disabled |
+| qpdf | `qpdf` CMake package, or `qpdf/QPDF.hh` and the `qpdf` library | PDF page operations, structural compression, and PDF inspection are disabled |
+| Tesseract + Leptonica | `Tesseract`/`Leptonica` CMake packages, or `tesseract/baseapi.h`, `tesseract`, `leptonica` | OCR is disabled |
 | ONNX Runtime | `onnxruntime_cxx_api.h`, `onnxruntime` | Neural OCR provider is absent (the provider is unavailable without a model pack anyway) |
-| Minizip-ng | `minizip-ng/mz.h`, `minizip-ng` or `minizip` | ZIP package extraction falls back to Qt |
 | Ghostscript | Runtime executable path only | Maximum compression is unavailable |
 
-SQLite is vendored as the public-domain amalgamation under `third_party/sqlite`
-and is compiled into the build, so no system SQLite is needed. The downloaded
-archives are kept under `third_party/downloads`.
+Vendored dependencies are built from source in this tree, so no system copies
+are needed:
+
+- SQLite: the public-domain amalgamation under `third_party/sqlite`, built as
+  `averunie_sqlite` with FTS5 and JSON1 enabled.
+- zlib: `third_party/zlib`, built statically and pinned for Minizip-ng.
+- Minizip-ng: `third_party/minizip-ng`, built against the vendored zlib. It
+  provides the ZIP backend for Office, OpenDocument, and EPUB packages.
+  Downloaded archives, when a dependency has to be fetched, are kept under
+  `third_party/downloads`.
 
 ## Configure and build
 
@@ -69,6 +86,7 @@ Presets are defined in `CMakePresets.json`:
 | `windows-release` | Windows x64 release, tests off |
 | `windows-debug` | Windows x64 debug, tests off |
 | `windows-tests` | Windows x64 debug with tests on |
+| `windows-sanitized` | Windows x64 AddressSanitizer build with tests on |
 | `linux-release`, `linux-debug` | Linux with GCC |
 | `macos-release`, `macos-debug` | macOS with Apple Clang |
 
@@ -91,32 +109,50 @@ is `averunie-cli`, and the worker is `AverunieWorker`.
 
 ### Build options
 
-Defined in the top-level `CMakeLists.txt`:
+Defined in the top-level `CMakeLists.txt` and the test tree:
 
 - `AVERUNIE_BUILD_TESTS` (default on)
 - `AVERUNIE_BUILD_CLI` (default on)
 - `AVERUNIE_BUILD_WORKER` (default on)
+- `AVERUNIE_BUILD_BENCHMARKS` (default off)
+- `AVERUNIE_BUILD_FUZZERS` (default off, declared in `tests/fuzz`)
 
-The Windows presets turn tests off except `windows-tests`.
+The Windows presets turn tests off except `windows-tests` and
+`windows-sanitized`.
 
-## Current state of the CMake tree
+## Targets
 
-The top-level `CMakeLists.txt` adds `core`, `document`, `formats`, `services`,
-`processing`, `storage`, `ui`, `app`, and, conditionally, `cli`, `workers`, and
-`tests`. In this checkout, `CMakeLists.txt` files exist only for `app`, `cli`,
-`core`, `document`, `formats`, `services`, `storage`, and `ui`. Until the
-remaining module CMake files land, a full configure stops at the first missing
-subdirectory. The presets above are the intended workflow and describe how the
-project is meant to build once the tree is complete.
+The top-level `CMakeLists.txt` adds the modules in this order: `core`,
+`document`, `formats`, `services`, `processing`, `pdf`, `batch`, `reader`,
+`storage`, `ui`, `app`, then `cli`, `workers`, and `tests` when their options are
+enabled. Every module has its own `CMakeLists.txt` in this checkout.
 
-`ui/CMakeLists.txt` links `averunie_processing`, `averunie_pdf`, and
-`averunie_batch`; those targets must be provided by their module CMake files.
+| Target | Type | Source tree |
+|---|---|---|
+| `averunie_sqlite` | static library | `third_party/sqlite` |
+| `averunie_build_options` | interface | `cmake/CompilerOptions.cmake` |
+| `averunie_storage` | static library | `storage/` |
+| `averunie_core` | static library | `core/` |
+| `averunie_document` | static library | `document/` |
+| `averunie_formats` | static library | `formats/` |
+| `averunie_processing` | static library | `processing/` |
+| `averunie_pdf` | static library | `pdf/` |
+| `averunie_batch` | static library | `batch/` |
+| `averunie_reader` | static library | `reader/` |
+| `averunie_services` | static library | `services/` |
+| `averunie_ui` | static library | `ui/` |
+| `averunie` | executable (`Averunie`) | `app/` |
+| `averunie_cli` | executable (`averunie-cli`) | `cli/` |
+| `averunie_worker_protocol` | static library | `workers/protocol` |
+| `averunie_worker_execution` | static library | `workers/execution` |
+| `averunie_worker_process` | static library | `workers/process` |
+| `AverunieWorker` | executable | `workers/main.cpp` |
 
 ## Running tests
 
-The project uses GoogleTest. Test sources are in `tests/unit`:
-`AccessibilityEngineTest`, `BatchQueueTest`, `ExportTest`, `OcrPreprocessorTest`,
-`OfficeAdapterTest`, `PdfToolsTest`, and `WorkerProtocolTest`.
+The project uses GoogleTest. `tests/CMakeLists.txt` registers the unit suites,
+the regression suite, and, when their dependencies are present, the GUI tests,
+fuzz targets, and benchmarks.
 
 ```powershell
 cmake --preset windows-tests
@@ -124,10 +160,21 @@ cmake --build --preset windows-tests
 ctest --preset windows-tests
 ```
 
-Test presets also exist for `linux-debug` and `macos-debug`. `ctest` runs only
-targets registered by CMake; there is no `tests/CMakeLists.txt` in this checkout
-yet, so the test sources must be wired into the build before `ctest` can run
-them.
+Test presets also exist for `linux-debug` and `macos-debug`.
+
+- `tests/unit`: GoogleTest suites for accessibility, contrast, remediation,
+  export, OCR preprocessing and correction, Office adapters, PDF tools,
+  metadata, forms and signatures, annotations, attachments, page cache,
+  structure checks, batch queue and operations, collections, bookmarks,
+  database, settings, search, reader search, speech, language packs,
+  LibreOffice conversion, searchable PDF writing, and the worker protocol.
+- `tests/regression`: malformed-document regression cases.
+- `tests/gui`: Qt Test smoke tests for the main window, themes, high contrast,
+  and the accessibility page (built only when Qt Test is found).
+- `tests/fuzz`: optional corpus-driven fuzzing. With Clang it builds libFuzzer
+  targets; with MSVC it builds a deterministic corpus driver.
+- `tests/performance`: optional benchmarks, enabled with
+  `AVERUNIE_BUILD_BENCHMARKS` (see `performance.md`).
 
 ## Platform notes
 
@@ -139,6 +186,7 @@ them.
 - The compiler options include `/W4`, `/permissive-`, `/utf-8`, `/EHsc`, and
   `/MP`.
 - Release builds use `/O2 /Gy /Gw`.
+- The manifest, version resource, and icon live in `app/resources/`.
 
 ### Linux
 

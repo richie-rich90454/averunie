@@ -11,27 +11,53 @@ From the top of the dependency graph to the bottom:
 
 ```text
 app/          Entry point and application bootstrap
-ui/           Qt Widgets presentation: shell, pages, workspace, theme
-services/     Application-level coordination (DocumentService)
+ui/           Qt Widgets presentation: shell, workspaces, components, theme
+services/     Application-level coordination (DocumentService, worker service)
 formats/      Format adapters that produce the canonical document model
 document/     Format detection
-processing/   OCR, accessibility, export engines
-pdf/          PDF operations, compression, validation
-batch/        Batch queue, scheduler, recovery, reporting
+processing/   Accessibility, contrast, remediation, OCR, export engines
+pdf/          PDF operations, compression, inspection, validation, viewer helpers
+batch/        Batch queue, scheduler, recovery, reporting, operation catalog
+reader/       Reader search and speech
 workers/      Out-of-process worker: protocol, process, execution
 storage/      SQLite database and filesystem locations
-core/         Domain model, settings service, errors, logging
+core/         Domain model, settings, bookmarks, collections, search
+cli/          Headless command-line interface
+tests/        Unit, regression, GUI, fuzz, and performance tests
 ```
 
-The intended direction of dependencies is downward: `ui` depends on `services`,
-`processing`, `pdf`, and `batch`; `services` depends on `formats` and `storage`;
-`formats` depends on `document` and `core`; `core` depends on `storage`. Engines
-are widget-free and independently testable.
+Dependencies point downward. `ui` depends on `services`, `reader`,
+`processing`, `pdf`, and `batch`; `services` depends on `formats`, `storage`,
+and the worker libraries; `formats` depends on `document` and `core`; `core`
+depends on `storage`. Engines are widget-free and independently testable.
 
-The realized tree is smaller than the specification. Directories such as
-`reader/`, `document/model/`, `document/geometry/`, and `document/normalization/`
-described in PLAN.md do not exist yet; the document model currently lives in
-`core/domain/`.
+The top-level `CMakeLists.txt` adds the modules in this order: `core`,
+`document`, `formats`, `services`, `processing`, `pdf`, `batch`, `reader`,
+`storage`, `ui`, `app`, then `cli`, `workers`, and `tests` when their options are
+enabled.
+
+## CMake targets
+
+| Target | Type | Source tree | Links |
+|---|---|---|---|
+| `averunie_sqlite` | static library | `third_party/sqlite` | SQLite amalgamation with FTS5 and JSON1 |
+| `averunie_build_options` | interface | `cmake/CompilerOptions.cmake` | Shared warnings and definitions |
+| `averunie_storage` | static library | `storage/` | `averunie_sqlite`, Qt Core |
+| `averunie_core` | static library | `core/` | `averunie_storage`, Qt Core |
+| `averunie_document` | static library | `document/` | Qt Core |
+| `averunie_formats` | static library | `formats/` | `averunie_core`, `averunie_document`, Qt Core/Gui, optionally Qt Pdf, Qt Svg, qpdf, Minizip |
+| `averunie_processing` | static library | `processing/` | `averunie_core`, Qt Core/Gui, optionally Tesseract, ONNX Runtime, Qt Pdf |
+| `averunie_pdf` | static library | `pdf/` | `averunie_core`, Qt Core/Gui, optionally qpdf, Qt Pdf |
+| `averunie_batch` | static library | `batch/` | `averunie_processing`, `averunie_formats`, `averunie_pdf`, Qt Core/Gui |
+| `averunie_reader` | static library | `reader/` | `averunie_core`, Qt Core, Windows SAPI |
+| `averunie_services` | static library | `services/` | `averunie_core`, `averunie_formats`, worker process/protocol, Qt Core |
+| `averunie_ui` | static library | `ui/` | `averunie_services`, `averunie_reader`, `averunie_processing`, `averunie_pdf`, `averunie_batch`, Qt Widgets, optionally Qt Pdf/PdfWidgets and PrintSupport |
+| `averunie` | executable | `app/` | `averunie_ui`, Qt Widgets (GUI executable `Averunie`) |
+| `averunie_cli` | executable | `cli/` | `averunie_formats`, `averunie_processing`, `averunie_pdf`, `averunie_batch` (output name `averunie-cli`) |
+| `averunie_worker_protocol` | static library | `workers/protocol` | `averunie_core`, Qt Core |
+| `averunie_worker_execution` | static library | `workers/execution` | protocol, `averunie_processing`, `averunie_formats`, `averunie_pdf` |
+| `averunie_worker_process` | static library | `workers/process` | protocol, Qt Core |
+| `AverunieWorker` | executable | `workers/main.cpp` | execution, process, protocol |
 
 ## Application bootstrap
 
@@ -40,8 +66,8 @@ described in PLAN.md do not exist yet; the document model currently lives in
   path, and delegates to `averunie::Application`.
 - `app/bootstrap/Application.{h,cpp}` initializes paths and logging, opens the
   database (renaming a corrupt one aside instead of refusing to start), creates
-  `SettingsService`, `FormatRegistry`, `DocumentService`, `ThemeManager`, and
-  `MainWindow`, and shuts them down in reverse order.
+  `SettingsService`, `BookmarkService`, `FormatRegistry`, `DocumentService`,
+  `ThemeManager`, and `MainWindow`, and shuts them down in reverse order.
 - `app/bootstrap/ApplicationOptions.h` carries the portable flag, the explicit
   data directory, and the document to open on startup.
 
@@ -50,35 +76,46 @@ described in PLAN.md do not exist yet; the document model currently lives in
 `ui/shell/MainWindow.{h,cpp}` is the shell. It owns:
 
 - A `QListWidget` navigation rail and a `QStackedWidget` of pages.
-- Menus and a toolbar for open, print, close, theme, and log-folder actions.
-- Document lifecycle: opening files and folders, drag and drop, password prompts,
-  dispatching the loaded `Document` to the workspace, reader, accessibility, and
-  OCR pages, and persisting window geometry.
+- Menus and a toolbar for open, print, close, theme, search, and log-folder
+  actions, with shortcuts centralized in `ShortcutCatalog`.
+- The search dock (`SearchResultsPanel`) backed by `SearchService`.
+- Document lifecycle: opening files and folders, drag and drop, password
+  prompts, dispatching the loaded `Document` to the workspace, reader,
+  accessibility, and OCR pages, indexing the document for search in a
+  background thread, and persisting window geometry.
 
-The pages are:
+The workspaces are:
 
 | Class | File | Responsibility |
 |---|---|---|
-| `HomePage` | `ui/home/HomePage.cpp` | Open actions, recent documents, collections list |
-| `DocumentWorkspace` | `ui/workspace/DocumentWorkspace.cpp` | PDF viewer with thumbnails, search, zoom, page navigation, print; text and image preview; inspector tabs for details and text |
-| `ReaderPage` | `ui/reader/ReaderPage.cpp` | Reflowable HTML reading view with typography and theme controls |
-| `AccessibilityPage` | `ui/accessibility/AccessibilityPage.cpp` | Runs the accessibility engine and shows filterable findings with evidence, explanation, and remediation text |
-| `OcrPage` | `ui/ocr/OcrPage.cpp` | Page image preview, editable recognized text, engine/language/mode/preprocessing controls, worker-thread execution, text export |
-| `PdfToolsPage` | `ui/pdf/PdfToolsPage.cpp` | Page operations and compression tabs with a worker thread and a report view |
-| `BatchPage` | `ui/batch/BatchPage.cpp` | Queue table, concurrency control, start/pause/cancel/retry/remove |
-| `SettingsPage` | `ui/settings/SettingsPage.cpp` | Preferences for theme, reader, OCR, compression, batch concurrency, cache budget, and external tool paths |
+| `HomePage` | `ui/home/HomePage.cpp` | Open actions, recent documents, collection management, batch and PDF tools shortcuts |
+| `DocumentWorkspace` | `ui/workspace/DocumentWorkspace.cpp` | PDF viewer with thumbnails, search, zoom, page navigation, layouts, print; text and image preview; inspector tabs |
+| `ReaderPage` | `ui/reader/ReaderPage.cpp` | Reflowable reading view with typography, themes, search, bookmarks/notes, and speech |
+| `AccessibilityPage` | `ui/accessibility/AccessibilityPage.cpp` | Runs the accessibility and contrast engines, shows filterable findings, launches remediation |
+| `OcrPage` | `ui/ocr/OcrPage.cpp` | Page image preview, editable recognized text, engine/language/mode/preprocessing controls, worker-thread execution, text and searchable-PDF export |
+| `PdfToolsPage` | `ui/pdf/PdfToolsPage.cpp` | Page operations and compression tabs with previews, worker thread, and report view |
+| `BatchPage` | `ui/batch/BatchPage.cpp` | Queue table, catalog operation selector, concurrency control, start/pause/cancel/retry/remove, report and queue save/load |
+| `SettingsPage` | `ui/settings/SettingsPage.cpp` | Preferences for theme, reader, OCR, compression, batch concurrency, cache budget, external tools, and diagnostics |
 
-`ui/theme/ThemeManager` owns the Noto Sans interface font, the light and dark
-palettes, and the stylesheet. Stylesheets and fonts are embedded through
-`resources/resources.qrc` and `ui/CMakeLists.txt`.
+`ui/theme/ThemeManager` owns the Noto Sans interface font, the light, dark, and
+high-contrast palettes, and the stylesheet. Stylesheets and fonts are embedded
+through `qt_add_resources` in `ui/CMakeLists.txt`.
+
+`DocumentWorkspace` embeds the inspector components `BookmarkPanel`,
+`OutlinePanel`, `FormsPanel`, `SignaturesPanel`, `AnnotationsPanel`,
+`AttachmentsPanel`, and the `PdfSpreadView` two-page layout. `PagePreviewDialog`
+shows the resulting page sequence before a PDF operation runs.
 
 ## Application services (`services/`)
 
-`DocumentService` coordinates opening documents. It validates the path, delegates
-loading to the `FormatRegistry`, stores the current `Document`, records the file
-in the recent-documents table, and emits `documentOpened`, `documentClosed`, and
-`recentDocumentsChanged`. It is deliberately widget-free so the GUI, CLI, and
-worker can share the same loading behavior.
+- `DocumentService` coordinates opening documents. It delegates loading to the
+  `FormatRegistry`, stores the current `Document`, records the file in the
+  recent-documents table, and emits `documentOpened`, `documentClosed`, and
+  `recentDocumentsChanged`. It is widget-free so the GUI, CLI, and worker share
+  the same loading behavior.
+- `ProcessingWorkerService` owns the `AverunieWorker` child process, forwards
+  protocol responses as Qt signals, and shuts the process down on destruction so
+  no worker is orphaned.
 
 ## Canonical document model (`core/domain/DocumentModel.h`)
 
@@ -117,6 +154,11 @@ Two fields make the model honest about its origins:
 size and rotation) next to source coordinates. `ImageData` stores a
 `sourceReference` rather than raw bytes.
 
+`core/errors/Result.h` defines `Result<T>` and `Status` as `std::expected` with a
+structured `Error` and an `ErrorCode` (`General`, `PasswordRequired`,
+`UnsupportedFormat`, `FileNotFound`, `PermissionDenied`, `InvalidDocument`,
+`ResourceLimit`, `ExternalToolUnavailable`).
+
 ## Format adapters (`formats/`)
 
 `DocumentAdapter` is the interface every format implements: `id()`,
@@ -126,28 +168,47 @@ images, write-back, accessibility inspection, and rendering, with free-form
 notes. Adapters never modify their input.
 
 `FormatRegistry` owns the adapters and dispatches by detected format.
-`createDefaultFormatRegistry()` currently registers `PdfAdapter`,
-`TextAdapter`, and `ImageAdapter`. The Office and EPUB adapters exist as source
-files under `formats/office/` and `formats/epub/` but are not registered or
-compiled by `formats/CMakeLists.txt` in this checkout.
+`createDefaultFormatRegistry()` registers `PdfAdapter`, `TextAdapter`,
+`ImageAdapter`, `DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`, and
+`EpubAdapter`. `OfficeRenderAdapter` and `LibreOfficeConverter` are compiled but
+not registered; LibreOffice rendering is an explicit library operation.
+
+Office and EPUB parsing share `OfficePackage`, a ZIP-backed part reader with
+relationship resolution, and `SecureXmlReader`, which enforces size, depth, and
+entity limits. `ZipArchive` uses Minizip-ng when available and otherwise falls
+back to Qt's private `QZipReader` only when its header is installed; it enforces
+entry-count and expansion limits and rejects unsafe entry paths.
 
 `document/detection/FormatDetector` maps extension and magic bytes to a
 `DocumentFormat` enum and provides the file dialog filter.
 
 ## Processing engines (`processing/`)
 
+- `processing/accessibility/AccessibilityEngine` evaluates eight deterministic
+  rules over the canonical model: `document/title`, `document/language`,
+  `headings/sequence`, `headings/empty`, `images/alt-text`, `tables/headers`,
+  `links/labels`, and `pages/text`.
+- `processing/accessibility/ContrastAnalyzer` implements WCAG 2.2 relative
+  luminance, compositing, contrast ratio, large-text thresholds, image color
+  estimation, and the `contrast.text` document rule.
+- `processing/accessibility/RemediationEngine` builds reviewable proposals,
+  previews them on a copy, applies selected ones, and returns an undo log.
 - `processing/ocr/OcrEngine` owns interchangeable `OcrProvider` backends.
   Tesseract is compiled in when found; the ONNX provider is compiled in when the
   runtime is found but reports itself unavailable until a model pack is
   configured. `ImagePreprocessor` performs grayscale conversion, global and
   adaptive thresholding, median denoise, contrast stretching, skew estimation,
-  deskewing, and resolution normalization with pure `QImage` operations.
-- `processing/accessibility/AccessibilityEngine` evaluates eight deterministic
-  rules over the canonical model. See
-  [docs/accessibility/rules.md](../accessibility/rules.md).
+  deskewing, and resolution normalization. `OcrCorrection` keeps the original
+  recognition, word edits, review flags, and a change log. `LanguagePacks`
+  discovers and imports offline Tesseract traineddata files.
+  `SearchablePdfWriter` writes a page image with an invisible text layer.
 - `processing/export/DocumentExporter` writes plain text, Markdown, accessible
-  HTML, CSV, JSON, or an accessibility report and returns an `ExportResult` that
-  records what was preserved, what was unsupported, and the validation outcome.
+  HTML, CSV, JSON, accessibility report, PDF, EPUB, or DOCX and returns an
+  `ExportResult` that records what was preserved, what was unsupported, and the
+  validation outcome.
+
+See [docs/accessibility/rules.md](../accessibility/rules.md) for the rule
+details.
 
 ## PDF subsystem (`pdf/`)
 
@@ -161,9 +222,22 @@ compiled by `formats/CMakeLists.txt` in this checkout.
   images; image options require Ghostscript.
 - `pdf/validation/PdfValidator` checks that output exists, opens (when Qt PDF is
   available), and has the expected page count and page sizes.
+- `pdf/viewer/PageCache` is a thread-safe, byte-bounded LRU cache, and
+  `PageRenderRequest` derives stable cache keys. Both are covered by tests and
+  are not yet wired into the viewer.
+- `pdf/metadata/` reads and writes the PDF information dictionary and XMP through
+  qpdf. `pdf/navigation/DocumentOutline` reads the outline through Qt PDF.
+- `pdf/forms/PdfFormInspector` inspects AcroForms and writes simple text and
+  checkbox values. `pdf/security/SignatureInspector`,
+  `pdf/annotations/PdfAnnotationInspector`,
+  `pdf/attachments/PdfAttachmentInspector`, and
+  `pdf/attachments/PageLabels` inspect what a PDF contains.
+- `pdf/accessibility/PdfStructureTree` reads a bounded tagged-PDF structure tree
+  through qpdf, and `PdfStructureReport` evaluates it against ten structure
+  checks.
 
-Without qpdf, these operations fail with `ExternalToolUnavailable` instead of
-pretending to succeed.
+Without qpdf, structural operations fail with `ExternalToolUnavailable` instead
+of pretending to succeed.
 
 ## Batch subsystem (`batch/`)
 
@@ -173,28 +247,42 @@ pretending to succeed.
   limit, pause/resume/cancel, per-item cancellation through `std::stop_source`,
   and an optional retry policy. A processor callback does the actual work and
   reports partial outputs for cleanup.
+- `BatchOperationCatalog` declares the eight operations available in the build:
+  `extract-text`, `export-html`, `export-markdown`, `export-json`,
+  `accessibility-report`, `compress-pdf`, `ocr-to-text`, and `searchable-pdf`.
+  Availability is decided by asking the compiled-in engines.
+- `BatchOperationProcessor` builds the scheduler processor for a catalog
+  operation, writes to a temporary file, validates it, and renames it onto a
+  collision-free output name.
 - `BatchRecovery` writes an atomic journal and, on restart, removes the declared
   partial outputs of interrupted items and returns them for retry.
-- `BatchReport` summarizes results.
+- `BatchReport` summarizes results as Markdown or JSON.
 
-The GUI owns a queue and scheduler, but `MainWindow` never calls
-`setProcessor`, so the Start button stays disabled until a processor is
-installed by future wiring.
+The GUI `BatchPage` installs the catalog processor when a run starts, so batch
+jobs can be started from the window. The CLI `batch` command runs a JSON job
+configuration with its own operation set (`text`, `export`, `accessibility`,
+`compress`, `split`, `extract`, `rotate`, `ocr`).
+
+## Reader (`reader/`)
+
+`ReaderSearch` performs bounded literal, whole-word, and regular-expression
+search over reader text. `SpeechService` wraps a platform `SpeechProvider`
+(Windows SAPI; unavailable elsewhere), and `SpeechController` splits text into
+sentence chunks and speaks them with pause, resume, next, and previous. No voice
+is ever downloaded.
 
 ## Worker model (`workers/`)
 
-Processing is designed to run out of process so a crash or memory spike cannot
-take down the GUI.
+Processing can run out of process so a crash or memory spike cannot take down
+the GUI.
 
 ```text
 Averunie GUI
    |  QProcess
 AverunieWorker
-   +-- PDF processing
-   +-- OCR
-   +-- Image processing
-   +-- Office parsing
-   +-- Batch operations
+   +-- text-export
+   +-- accessibility-check
+   +-- pdf-compress
 ```
 
 - `workers/protocol/MessageProtocol.{h,cpp}` defines protocol version 1: an
@@ -202,27 +290,27 @@ AverunieWorker
   default 64 MiB frame limit. `Request` carries job id, operation, input and
   output paths, parameters, and protocol version. `Response` carries job id,
   status (`Ok`, `Progress`, `Error`), progress, result, and error details.
-  `FrameReader` incrementally parses a byte stream. Large binary content is never
-  embedded in JSON.
+  `FrameReader` incrementally parses a byte stream. Large binary content is
+  never embedded in JSON.
 - `workers/process/WorkerProcess` owns one child process, launches it from an
   explicit program and argument list (never a shell), queues requests, enforces
   startup and job timeouts, and shuts the child down gracefully or forcefully.
-- `workers/execution/WorkerServer` dispatches requests to registered handlers and
-  writes responses; diagnostics go to a separate stream.
-- `workers/main.cpp` registers only `echo` and `capabilities`, which reports
-  which optional features were compiled in.
+- `workers/execution/WorkerServer` dispatches requests to registered handlers
+  and writes responses; diagnostics go to a separate stream. It registers
+  `text-export`, `accessibility-check`, and `pdf-compress` in addition to the
+  handlers `AverunieWorker` registers itself (`echo`, `capabilities`).
 
 ## Storage (`storage/`)
 
 `storage/database/Database` wraps the native SQLite C API. The public-domain
 amalgamation is vendored under `third_party/sqlite`. The connection uses WAL
 mode, foreign keys, and `synchronous=NORMAL`, with a schema version tracked in
-`PRAGMA user_version` (currently version 1). Tables cover recent documents,
-settings, jobs, bookmarks, collections, collection membership, and reading
-positions. The database stores small structured records only; original documents
-stay on the filesystem and are referenced by path. It supports backup and
-integrity checking, and `Application` renames a corrupt database aside rather
-than failing to start.
+`PRAGMA user_version`. Tables cover recent documents, settings, jobs,
+bookmarks, collections, collection membership, and reading positions. The
+database stores small structured records only; original documents stay on the
+filesystem and are referenced by path. It supports backup and integrity
+checking, and `Application` renames a corrupt database aside rather than failing
+to start.
 
 `storage/filesystem/AppPaths` resolves the application, data, cache, log, model,
 temporary, database, and license directories. Portable mode places them beside
@@ -231,12 +319,15 @@ the executable; an explicit data directory always wins.
 ## Threading
 
 - The GUI runs on the Qt main thread.
-- OCR runs on a `QThread` (`OcrWorkerThread` inside `ui/ocr/OcrPage.cpp`).
-- PDF tools run on a `std::thread` owned by `PdfToolsPage`.
+- OCR runs on a worker thread owned by `OcrPage`, and searchable-PDF export on
+  another.
+- PDF tools run on a `std::thread` owned by `PdfToolsPage`; previews render
+  thumbnails on a worker thread.
 - Batch items run on a `QThreadPool` managed by `BatchScheduler`.
+- Search indexing runs on a background `std::jthread` in `MainWindow`.
 - Heavy processing can run in the separate `AverunieWorker` process.
 - Cancellation is cooperative: `std::atomic<bool>` in PDF operations and
-  compression, `std::stop_token` in batch scheduling, and an atomic flag in OCR.
+  compression, `std::stop_token` in batch scheduling, and worker signals in OCR.
   qpdf's final write cannot be interrupted; a running Ghostscript process is
   terminated.
 
@@ -247,12 +338,10 @@ documents:
 
 - Pages are rendered lazily by `QPdfView`; thumbnails are rendered one at a time
   through a zero-delay timer rather than all at once.
-- `Document` is a value type, and image blocks keep a source reference instead of
-  raw bytes, so the model does not duplicate page images.
-- OCR normalizes oversized images to a maximum dimension before recognition.
-- The cache-budget setting exists in `SettingsService`
-  (`performance/cacheBudgetMb`).
-
-The LRU page, thumbnail, OCR, and structure caches described in PLAN.md are
-design targets; the current code relies on Qt PDF's own page handling and
-incremental thumbnail rendering rather than a separate Averunie cache layer.
+- `Document` is a value type, and image blocks keep a source reference instead
+  of raw bytes, so the model does not duplicate page images.
+- OCR normalizes oversized images to a maximum dimension before recognition,
+  and `SearchablePdfWriter` enforces page, pixel, and byte budgets.
+- `PageCache` provides a byte-bounded LRU cache with a configurable budget; the
+  `performance/cacheBudgetMb` preference is stored, but the viewer does not use
+  the cache yet.

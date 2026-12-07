@@ -1,15 +1,13 @@
 # Averunie
 
-Averunie is a native desktop application for reading, inspecting, repairing, and
-transforming documents without sending them anywhere. It is written in C++23 with
-Qt 6 Widgets, builds with CMake and Ninja, and targets Windows first, with Linux
-and macOS builds described by the same build system.
+Averunie is a native desktop application for reading, inspecting, remediating,
+and transforming documents without sending them anywhere. It is written in
+C++23 with Qt 6 Widgets, builds with CMake and Ninja, and targets Windows first;
+Linux and macOS builds are described by the same build system.
 
-The long-term goal is to bring document accessibility inspection, reading, OCR,
-PDF processing, conversion, and batch work into one offline application. The
-project is under active construction: this README describes what the source tree
-does today, not the full product vision. The vision and design specification live
-in [PLAN.md](PLAN.md).
+The project is under active construction. This README describes what the source
+tree does today, not the full product vision. The design specification lives in
+[PLAN.md](PLAN.md).
 
 ## Local-first and offline
 
@@ -22,45 +20,68 @@ Averunie is designed to run entirely on the local computer:
 - Portable mode (`--portable`) keeps application data beside the executable;
   otherwise standard per-user application locations are used, and `--data-dir`
   overrides both.
-- Original documents are never modified in place. Operations write to a separate
-  output and refuse to overwrite their input.
+- Original documents are never modified in place. Operations write to a
+  separate output and refuse to overwrite their input.
+
+## Capabilities
+
+Everything in the "Built in" column works in a normal build. The "Requires"
+column names the optional engine or library that must be present.
+
+| Area | Built in | Requires |
+|---|---|---|
+| Document formats | Structure and text extraction for PDF, images, and text-based formats; structural extraction for Office Open XML, OpenDocument, and EPUB | Qt PDF for PDF reading and rendering; a ZIP backend for Office/EPUB (the vendored Minizip-ng provides one) |
+| PDF workspace | Multi-page viewer, thumbnail strip, in-document search, zoom, page navigation, continuous / single-page / two-page spread layouts, printing, outline, bookmarks | Qt PDF; Qt PrintSupport for printing |
+| PDF inspection | Inspector tabs for details and text, outline, forms, signatures, annotations, and attachments; page-label reading exists as a library only | qpdf for forms, signatures, annotations, attachments, and page labels |
+| PDF tools | Merge, split, extract, reorder, rotate, delete, duplicate, insert blank, reverse, crop, and compression with a preview of the resulting page sequence | qpdf; Ghostscript for image-optimizing presets |
+| Accessibility | Eight document-model rules with a filterable findings workspace, WCAG 2.2 contrast analysis, and reviewable remediation proposals applied to an in-memory copy | Nothing (contrast and remediation are built in) |
+| PDF structure report | Tagged-structure checks with bounded tree reading (library, covered by tests, not yet exposed in the UI) | qpdf |
+| OCR | Page preview, preprocessing, recognition on a worker thread, per-word correction with review flags, text export, and single-page searchable PDF export | Tesseract and language data |
+| Office / EPUB | DOCX, XLSX, PPTX, ODT, ODS, ODP, and EPUB structural extraction (headings, paragraphs, tables, images as references, metadata) | ZIP backend |
+| Reader | Reflowable reading view with typography controls, four themes, search (literal, whole word, regular expression), bookmarks and reader notes, and text-to-speech | Windows SAPI for speech; other platforms report speech unavailable |
+| Full-text search | SQLite FTS5 index of opened documents, a global search dock, and per-document search in the PDF viewer and reader | Nothing |
+| Collections | Create, rename, delete, and browse saved collections of documents | Nothing |
+| Batch | Queue of the eight catalog operations with concurrency, pause/resume/cancel, retry, recovery journal, and Markdown/JSON reports | qpdf, OCR, Qt PDF, or Ghostscript depending on the chosen operation |
+| Export | Plain text, Markdown, accessible HTML, CSV, JSON, accessibility report, PDF, EPUB, and DOCX from the canonical model | Nothing |
+| CLI | `inspect`, `text`, `export`, `accessibility check`, `pdf compress/split/extract/merge/rotate`, `ocr`, and `batch` | qpdf, OCR, or Ghostscript for the matching subcommands |
+| Processing worker | `AverunieWorker` with a framed JSON protocol and the operations `echo`, `capabilities`, `text-export`, `accessibility-check`, and `pdf-compress` | Nothing |
+
+Capabilities that depend on optional native libraries are reported as
+unavailable at runtime rather than pretended to work. The interface does not
+offer a control for a feature it cannot perform.
+
+### Deliberately deferred
+
+These are not implemented and are not claimed anywhere in the application:
+
+- True redaction (removing content, not covering it).
+- PDF annotation authoring (annotations can be inspected, not created or
+  edited).
+- Signature trust verification (signatures are inspected structurally; the
+  certificate chain and cryptographic validity are not checked).
+- ONNX model packs (the ONNX OCR provider exists but reports itself
+  unavailable without a model pack).
+- Office layout rendering without LibreOffice (structural extraction only; the
+  optional LibreOffice render adapter is a library that is not wired into the
+  registry or UI).
+- XFA form processing, PDF encryption editing, and PDF metadata editing in the UI
+  (the metadata editor is a library).
+- PDF/UA conformance certification. Automated checks are advisory only.
 
 ## Supported document formats
 
-Format detection combines the file extension with magic-byte sniffing. What an
-opened file can actually do depends on the adapter compiled into the build.
+Format detection combines the file extension with magic-byte sniffing.
 
-| Format | Opens today | What is extracted |
+| Format | Opens | What is extracted |
 |---|---|---|
-| PDF | Yes, when built with Qt PDF | Structure, metadata, text, page rendering |
+| PDF | Yes, with Qt PDF | Metadata, text, page rendering, outline |
 | PNG, JPEG, TIFF, BMP | Yes | Page images (multi-page TIFF becomes multiple pages) |
 | TXT, LOG, Markdown, HTML, CSV, TSV, XML, JSON, YAML | Yes | Text and structure; CSV/TSV keep table cells |
-| DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB | Not in the default build | Adapter source exists but is not registered or compiled into the application |
-| SVG, RTF | Detected only | No adapter is available yet |
+| DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB | Yes, with a ZIP backend | Structure, text, image references, metadata |
+| SVG, RTF | Detected only | No adapter is available |
 
-The full matrix, including what is planned versus implemented, is in
+The full matrix, including per-format limits, is in
 [docs/formats/support-matrix.md](docs/formats/support-matrix.md).
-
-## Feature status
-
-| Area | Status |
-|---|---|
-| Qt Widgets shell, navigation rail, home page | Implemented |
-| Recent documents | Implemented (stored in SQLite) |
-| Collections | Storage and list exist; there is no UI to create collections yet |
-| Document workspace | PDF viewer with thumbnails, search, zoom, page navigation, printing (needs Qt PDF, and printing needs Qt PrintSupport); plain text and image preview for other formats |
-| Reflowable reader | Implemented: font, size, line height, margin, and four reading themes. No bookmarks, table of contents, or search in the reader yet |
-| Accessibility inspection | 8 explicit rules implemented; findings only, no remediation |
-| OCR workspace | Implemented for single pages, but only when Tesseract is available. The ONNX provider reports itself unavailable because no model pack is installed. Text can be exported as `.txt`; searchable PDF output is not implemented |
-| PDF tools | Page operations and compression implemented, but only when qpdf is available. Maximum compression requires a user-installed Ghostscript. There is no operation preview |
-| Batch workspace | Queue, scheduler, retry, and recovery libraries are implemented. The GUI does not install a processor, so batch jobs cannot be started from the window yet |
-| Processing worker | Framed JSON protocol, process management, and a dispatcher exist. Only `echo` and `capabilities` operations are registered |
-| CLI | `inspect` and `text` commands only |
-| Tests | GoogleTest sources live under `tests/unit`; CMake test wiring is not present in this checkout |
-
-Capabilities that depend on optional native libraries are reported as unavailable
-at runtime rather than pretended to work. The application does not show a control
-for a feature it cannot perform.
 
 ## Build prerequisites
 
@@ -68,10 +89,14 @@ for a feature it cannot perform.
 - MSVC 2022 (v143 toolset)
 - CMake 3.28 or newer
 - Ninja
-- Qt 6: 6.5 is the minimum the build accepts; Qt 6.12.1 LTS is the targeted baseline
-- Optional native dependencies: qpdf, Tesseract and Leptonica, ONNX Runtime,
-  Minizip-ng
-- Optional at runtime: Ghostscript, for maximum PDF compression
+- Qt 6: 6.5 is the minimum the build accepts; Qt 6.12.1 LTS is the targeted
+  baseline
+- Optional native dependencies: qpdf, Tesseract and Leptonica, ONNX Runtime
+- Optional at runtime: Ghostscript (maximum PDF compression), LibreOffice
+  (office layout rendering, not wired in)
+
+SQLite, zlib, and Minizip-ng are vendored under `third_party/`, so no system
+copies are needed.
 
 ## Build
 
@@ -80,36 +105,44 @@ cmake --preset windows-release
 cmake --build --preset windows-release
 ```
 
-Qt is discovered from `Qt6_DIR`, from the `QT_ROOT` environment variable, or from a
-project-local `.deps/Qt/<version>/msvc2022_64` tree; `.deps/prefix` is also added to
-the search path. Full instructions, presets, and platform notes are in
+Qt is discovered from `Qt6_DIR`, from the `QT_ROOT` environment variable, or from
+a project-local `.deps/Qt/<version>/msvc2022_64` tree; `.deps/prefix` is also
+added to the search path. Full instructions, presets, and platform notes are in
 [docs/development/building.md](docs/development/building.md).
+
+Build outputs go to `build/<preset>/`: `Averunie`, `averunie-cli`, and
+`AverunieWorker`.
 
 ## Command-line usage
 
-The CLI is a separate executable, `averunie-cli`:
-
-```text
-averunie-cli inspect <document> [--json]
-averunie-cli text <document> [output]
-```
-
-- `inspect` prints format, page count, metadata, and text statistics, either as
-  human-readable text or as JSON.
-- `text` prints the extracted plain text, or writes it to `output`.
-
-Exit codes: `0` success, `1` usage error, `2` document error, `3` unsupported
-format.
-
-The desktop application accepts:
+The GUI is `Averunie`:
 
 ```text
 Averunie [--portable] [--data-dir <directory>] [document]
 ```
 
+The headless CLI is `averunie-cli`:
+
+```text
+averunie-cli inspect <file> [--json]
+averunie-cli text <file> [--output path] [--json]
+averunie-cli export <file> --format txt|md|html|csv|json|pdf|epub|docx --output path [--json]
+averunie-cli accessibility check <file> [--json]
+averunie-cli pdf compress <input> <output> --preset lossless|balanced|small|maximum [--json]
+averunie-cli pdf split <input> <output-folder> [--pages-per-file N] [--json]
+averunie-cli pdf extract <input> <output> --pages 1-3,7 [--json]
+averunie-cli pdf merge <input...> <output> [--json]
+averunie-cli pdf rotate <input> <output> --pages 1-3 [--degrees 90] [--json]
+averunie-cli ocr <input> <output> --language eng [--json]
+averunie-cli batch --config batch.json [--json]
+```
+
+Exit codes: `0` success, `1` usage error, `2` processing failure, `3`
+unsupported or engine unavailable, `130` interrupted.
+
 ## Testing
 
-The project uses GoogleTest for unit tests and defines CTest presets:
+The project uses GoogleTest and defines CTest presets:
 
 ```powershell
 cmake --preset windows-tests
@@ -117,8 +150,30 @@ cmake --build --preset windows-tests
 ctest --preset windows-tests
 ```
 
-Test sources are in `tests/unit`. See [docs/development/building.md](docs/development/building.md)
-for the current state of the test tree.
+The test tree covers the unit suites in `tests/unit`, a malformed-document
+regression suite in `tests/regression`, Qt GUI smoke tests in `tests/gui` (when
+Qt Test is available), optional fuzzing in `tests/fuzz`, and optional
+benchmarks in `tests/performance`. See
+[docs/development/building.md](docs/development/building.md).
+
+## Project layout
+
+```text
+app/          Entry point and application bootstrap
+ui/           Qt Widgets shell, workspaces, components, theme
+services/     DocumentService and ProcessingWorkerService
+formats/      Format adapters (PDF, text, images, Office, EPUB)
+document/     Format detection
+processing/   Accessibility, contrast, remediation, OCR, export
+pdf/          Page operations, compression, inspection, validation, viewer helpers
+batch/        Queue, scheduler, recovery, reporting, operation catalog
+reader/       Reader search and speech
+workers/      Worker protocol, process management, request execution
+storage/      SQLite database and filesystem locations
+core/         Domain model, settings, bookmarks, collections, search
+cli/          Headless command-line interface
+tests/        Unit, regression, GUI, fuzz, and performance tests
+```
 
 ## License
 

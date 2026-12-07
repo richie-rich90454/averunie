@@ -124,6 +124,8 @@ English spelling: *color* (not colour), *behavior*, *recognize*, *normalize*,
 
 - New non-trivial logic (a branch, a loop, a parser, money, security, or a new
   module) gets a unit test.
-- Tests live in `tests/unit` and use GoogleTest.
+- Unit tests live in `tests/unit` and use GoogleTest. Malformed-input cases go
+  in `tests/regression`, widget smoke tests in `tests/gui` (Qt Test), and
+  optional fuzzing or benchmarks in `tests/fuzz` and `tests/performance`.
 - Every accessibility rule needs positive, negative, and edge-case coverage.
 - Prefer deterministic tests that do not depend on the developer's machine.

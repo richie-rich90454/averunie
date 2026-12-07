@@ -9,56 +9,92 @@ version in `CMakeLists.txt` is `0.1.0`.
 
 ### Added
 
-- CMake build with presets for Windows, Linux, and macOS, C++23, and Ninja.
-- Qt 6 Widgets application shell with a navigation rail, menu bar, toolbar,
-  status bar, light and dark themes, and Noto Sans interface fonts.
-- Home page with open actions, recent documents, and collections list.
-- SQLite-backed application storage using the native C API (vendored
-  amalgamation) with WAL mode, foreign keys, schema migration, integrity check,
-  backup, recent documents, settings, jobs, bookmarks, reading positions, and
-  collections.
+- CMake build (C++23, Ninja) with Windows, Linux, and macOS presets, plus a
+  Windows AddressSanitizer preset.
+- Layered static-library targets for `core`, `document`, `formats`,
+  `processing`, `pdf`, `batch`, `reader`, `services`, `storage`, and `ui`, with
+  the CLI, worker libraries, and the three executables.
+- Qt 6 Widgets shell with a navigation rail, menus, toolbar, status bar,
+  Offline and Portable indicators, light, dark, and high-contrast themes, and
+  embedded Noto Sans interface fonts.
+- Home workspace with open actions, recent documents, collection management,
+  and batch and PDF tools entry points.
+- SQLite-backed storage through the native C API (WAL, foreign keys, schema
+  migration, integrity check, backup) for recent documents, settings, jobs,
+  bookmarks, reading positions, collections, and the full-text search index.
 - Portable and per-user data layouts resolved by `AppPaths`.
 - Canonical document model with pages, blocks, text spans, tables, images,
   links, lists, metadata, outline, form fields, annotations, provenance, and
   confidence.
 - Format detection by extension and magic bytes.
-- Format adapters for PDF (through Qt PDF), text-based formats, and images, plus
-  source adapters for Office Open XML, OpenDocument, and EPUB that are not yet
-  part of the default registry.
-- Document workspace with a PDF viewer (thumbnails, search, zoom, page
-  navigation, and printing), and text and image previews for other formats.
-- Reflowable reader with adjustable font, size, line height, margin, and four
-  reading themes.
-- Accessibility engine with the rules `document/title`, `document/language`,
-  `headings/sequence`, `headings/empty`, `images/alt-text`, `tables/headers`,
-  `links/labels`, and `pages/text`, shown in a filterable findings workspace.
-- OCR workspace with page preview, editable text, engine and language selection,
-  preprocessing toggles, a worker thread, and text export. Tesseract is the only
-  working provider; the ONNX provider is unavailable without a model pack.
-- PDF page operations (merge, split, extract, reorder, rotate, delete, duplicate,
-  insert blank, reverse, crop) and compression with honest size reporting, backed
-  by qpdf and, optionally, a user-installed Ghostscript.
-- PDF output validation for existence, openability, page count, and page sizes.
-- Batch queue with duplicate detection, JSON persistence, ordering, retry, and a
-  thread-pool scheduler with pause, resume, cancel, and per-item cancellation.
-- Batch recovery journal.
+- Registered adapters for PDF (Qt PDF), text-based formats, images, DOCX, XLSX,
+  PPTX, OpenDocument, and EPUB, with shared ZIP and hardened XML readers.
+- Document workspace with a PDF viewer (continuous, single-page, and two-page
+  spread layouts, thumbnails, search, zoom, page navigation, printing) and
+  inspector tabs for details, text, outline, forms, signatures, annotations,
+  attachments, and bookmarks.
+- PDF forms inspection with simple text and checkbox value writing, structural
+  signature inspection, annotation inspection, attachment extraction, and page
+  label reading.
+- Reflowable reader with typography controls, four themes, bounded literal,
+  whole-word, and regular-expression search, bookmarks and notes, saved reading
+  position, and text-to-speech through Windows SAPI.
+- Accessibility engine with eight document-model rules, WCAG 2.2 contrast
+  analysis, image contrast estimation, and a findings workspace with filtering
+  and page navigation.
+- Remediation engine with reviewable before/after proposals, in-memory preview,
+  selective application, and an undo log.
+- Tagged-PDF structure reader and report with ten structure checks (library,
+  covered by tests, not exposed in the UI).
+- OCR workspace with page preview, preprocessing, Tesseract recognition on a
+  worker thread, per-word correction with review flags and a change log,
+  language pack discovery, text export, and single-page searchable PDF export.
+- Export of the canonical model to plain text, Markdown, accessible HTML, CSV,
+  JSON, accessibility report, PDF, EPUB, and DOCX, with preservation and
+  validation reporting.
+- PDF page operations (merge, split, extract, reorder, rotate, delete,
+  duplicate, insert blank, reverse, crop), compression through qpdf or
+  Ghostscript, a preview of the resulting page sequence, and output validation.
+- Batch subsystem with queue, thread-pool scheduler, eight-operation catalog,
+  processor, recovery journal, and Markdown/JSON reports, driven from the Batch
+  workspace and saveable as JSON.
 - Worker executable with a versioned framed JSON protocol, process management,
-  and a request dispatcher.
-- Document export to plain text, Markdown, accessible HTML, CSV, JSON, and
-  accessibility reports.
-- Command-line interface with `inspect` and `text` commands.
-- GoogleTest unit test sources for accessibility, batch queue, export, OCR
-  preprocessing, Office adapters, PDF tools, and the worker protocol.
+  and handlers for `echo`, `capabilities`, `text-export`,
+  `accessibility-check`, and `pdf-compress`.
+- Command-line interface with `inspect`, `text`, `export`,
+  `accessibility check`, `pdf compress|split|extract|merge|rotate`, `ocr`, and
+  `batch`, JSON output, and defined exit codes.
+- Full-text search service over opened documents with a global search dock.
+- Windows manifest, version resource, and application icon, plus packaging
+  scripts for Windows, Linux, and macOS.
+- Test tree with GoogleTest unit suites, malformed-document regression tests,
+  Qt Test GUI smoke tests, optional fuzzing, and optional benchmarks.
+
+### Changed
+
+- Office, OpenDocument, and EPUB adapters are part of the default format
+  registry instead of being source-only.
+- The Batch workspace is driven by the operation catalog and installs the
+  scheduler processor when a run starts.
+- Text recognition can export a searchable PDF in addition to plain text, and
+  multi-page searchable PDFs are produced by the batch operation.
+- Accessibility inspection now includes contrast analysis and in-memory
+  remediation, not findings alone.
 
 ### Known limitations
 
-- Office, OpenDocument, and EPUB adapters are not wired into the default build or
-  registry yet.
-- The GUI does not install a batch processor, so batch processing cannot be
-  started from the window.
-- The worker registers only `echo` and `capabilities`.
-- The CLI does not expose PDF, OCR, accessibility, or batch commands.
-- OCR exports text only; searchable PDF output is not implemented.
-- Accessibility findings do not include remediation actions.
-- PDF metadata editing, encryption, forms, annotation authoring, and redaction
-  are not implemented.
+- True redaction, PDF annotation authoring, signature trust verification, ONNX
+  model packs, Office layout rendering without LibreOffice, XFA form
+  processing, PDF encryption editing, and PDF metadata editing in the UI are not
+  implemented.
+- Automated accessibility checks are advisory. They do not certify PDF/UA,
+  WCAG, or Section 508 conformance.
+- The tagged-PDF structure report is a library and is not shown in the
+  Accessibility workspace.
+- The CLI `ocr` command writes text output only; searchable PDF output is not
+  available from the CLI.
+- The ONNX OCR provider reports itself unavailable until a model pack is
+  installed.
+- Ghostscript and LibreOffice are never bundled; they are optional external
+  programs.
+- Windows is the only platform developed and tested directly.
