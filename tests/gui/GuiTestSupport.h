@@ -38,6 +38,15 @@ inline void prepareGuiTestEnvironment()
     if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
         qputenv("QT_QPA_PLATFORM", "offscreen");
     }
+    // QtTest's plain logger sends results to OutputDebugString instead of the
+    // process output when Windows has no console, so redirected/CI runs look
+    // silent even though the tests executed. Force console logging unless the
+    // caller already chose a Qt logging destination.
+    if (qEnvironmentVariableIsEmpty("QT_ASSUME_STDERR_HAS_CONSOLE")
+        && qEnvironmentVariableIsEmpty("QT_FORCE_STDERR_LOGGING")
+        && qEnvironmentVariableIsEmpty("QT_LOGGING_TO_CONSOLE")) {
+        qputenv("QT_ASSUME_STDERR_HAS_CONSOLE", "1");
+    }
 }
 
 inline void configureGuiTestApplication()

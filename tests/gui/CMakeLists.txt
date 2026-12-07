@@ -19,3 +19,11 @@ endif()
 
 set_target_properties(averunie_gui_main_window_test averunie_gui_theme_manager_test averunie_gui_accessibility_smoke_test
     PROPERTIES WIN32_EXECUTABLE FALSE)
+
+# CTest starts the executables without the Qt runtime on PATH, so point each
+# test at the directory holding the Qt DLLs it was linked against.
+foreach(_averunie_gui_test IN ITEMS
+        averunie_gui_main_window_test averunie_gui_theme_manager_test averunie_gui_accessibility_smoke_test)
+    set_tests_properties(${_averunie_gui_test} PROPERTIES
+        ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+endforeach()
