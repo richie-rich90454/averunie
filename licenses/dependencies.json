@@ -3,7 +3,7 @@
     "name": "Averunie",
     "version": "0.1.0",
     "declaredLicense": "GPL-3.0-or-later",
-    "sourceUrl": "https://github.com/averunie/averunie",
+    "sourceUrl": "https://github.com/richie-rich90454/averunie",
     "licenseTextStatus": "present",
     "licenseFiles": [
       "application/LICENSE"
@@ -16,7 +16,7 @@
       "version": "0.1.0",
       "declaredLicense": "GPL-3.0-or-later",
       "distributionRole": "application",
-      "sourceUrl": "https://github.com/averunie/averunie",
+      "sourceUrl": "https://github.com/richie-rich90454/averunie",
       "category": "application",
       "licenseTextStatus": "present",
       "licenseFiles": [
@@ -31,8 +31,13 @@
       "distributionRole": "bundled-runtime",
       "sourceUrl": "https://www.qt.io/",
       "category": "qt",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "qt/qt6-base__LICENSE.GPL-2.0-only.txt",
+        "qt/qt6-base__LICENSE.GPL-3.0-only.txt",
+        "qt/qt6-base__LICENSE.LGPL-3.0-only.txt",
+        "qt/qt6-base__LICENSE.GFDL-1.3-no-invariants-only.txt"
+      ]
     },
     {
       "id": "qt6-pdf",
@@ -42,8 +47,13 @@
       "distributionRole": "bundled-runtime",
       "sourceUrl": "https://www.qt.io/",
       "category": "qt",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "qt/qt6-pdf__LICENSE.GPL-2.0-only.txt",
+        "qt/qt6-pdf__LICENSE.GPL-3.0-only.txt",
+        "qt/qt6-pdf__LICENSE.LGPL-3.0-only.txt",
+        "qt/qt6-pdf__LICENSE.GFDL-1.3-no-invariants-only.txt"
+      ]
     },
     {
       "id": "qpdf",
@@ -97,19 +107,39 @@
       "distributionRole": "bundled-library",
       "sourceUrl": "https://www.sqlite.org/",
       "category": "other",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "other/sqlite__LICENSE.txt"
+      ]
+    },
+    {
+      "id": "zlib",
+      "name": "zlib",
+      "version": "1.3.1",
+      "declaredLicense": "Zlib",
+      "distributionRole": "bundled-library",
+      "sourceUrl": "https://zlib.net/",
+      "category": "other",
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "other/zlib__LICENSE",
+        "other/zlib__LICENSE_1_0.txt",
+        "other/zlib__README"
+      ]
     },
     {
       "id": "minizip-ng",
       "name": "Minizip-ng",
-      "version": "unpinned",
+      "version": "4.0.10",
       "declaredLicense": "Zlib",
       "distributionRole": "bundled-library",
       "sourceUrl": "https://github.com/zlib-ng/minizip-ng",
       "category": "other",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "other/minizip-ng__LICENSE",
+        "other/minizip-ng__license_zstd.zip"
+      ]
     },
     {
       "id": "noto-sans",
@@ -119,8 +149,10 @@
       "distributionRole": "bundled-font",
       "sourceUrl": "https://fonts.google.com/noto",
       "category": "fonts",
-      "licenseTextStatus": "missing - requires review",
-      "licenseFiles": []
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "fonts/noto-sans__OFL.txt"
+      ]
     },
     {
       "id": "ghostscript",
