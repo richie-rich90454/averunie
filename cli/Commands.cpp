@@ -390,6 +390,15 @@ std::optional<ExportFormat> exportFormatFromName(const QString &name)
     if (key == QStringLiteral("json")) {
         return ExportFormat::Json;
     }
+    if (key == QStringLiteral("pdf")) {
+        return ExportFormat::Pdf;
+    }
+    if (key == QStringLiteral("epub")) {
+        return ExportFormat::Epub;
+    }
+    if (key == QStringLiteral("docx")) {
+        return ExportFormat::Docx;
+    }
     if (key == QStringLiteral("accessibility") || key == QStringLiteral("a11y")) {
         return ExportFormat::AccessibilityReport;
     }
@@ -2061,7 +2070,7 @@ QString helpText()
     lines << QStringLiteral("  inspect <file> [--json]");
     lines << QStringLiteral("  text <file> [--output path] [--json]");
     lines << QStringLiteral(
-        "  export <file> --format txt|md|html|csv|json --output path [--json]");
+        "  export <file> --format txt|md|html|csv|json|pdf|epub|docx --output path [--json]");
     lines << QStringLiteral("  accessibility check <file> [--json]");
     lines << QStringLiteral(
         "  pdf compress <input> <output> --preset lossless|balanced|small|maximum "
