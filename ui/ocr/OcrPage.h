@@ -4,11 +4,13 @@
 #include <QWidget>
 
 #include "core/domain/DocumentModel.h"
+#include "processing/ocr/OcrCorrection.h"
 #include "processing/ocr/OcrTypes.h"
 
 class QCheckBox;
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
@@ -19,6 +21,7 @@ class QPdfDocument;
 
 namespace averunie {
 
+class OcrImageLabel;
 class OcrWorkerThread;
 class OcrPdfExportWorker;
 
@@ -51,6 +54,24 @@ private:
     void finishPdfExport();
     void setExporting(bool exporting);
 
+    void ensureCorrection(int pageIndex);
+    [[nodiscard]] bool hasPageCorrection(int pageIndex) const;
+    void syncResultFromCorrection(int pageIndex);
+    void refreshCorrectionView();
+    void setActiveWord(int index, bool moveCursor);
+    void updateWordActions();
+    void applyWordEdit();
+    void splitActiveWord();
+    void mergeActiveWord();
+    void deleteActiveWord();
+    void toggleActiveWordReviewed();
+    void goToLowConfidence(int direction);
+    void beginRegionReprocess();
+    void handleRegionSelected(const QRectF &region);
+    void syncCorrectionFromTextEdit();
+    [[nodiscard]] int wordIndexForCursor(int position) const;
+    [[nodiscard]] int tokenStartPosition(int wordIndex) const;
+
     [[nodiscard]] QImage pageImage(int pageIndex) const;
     [[nodiscard]] OcrOptions currentOptions() const;
     [[nodiscard]] bool hasPageResult(int pageIndex) const;
@@ -60,10 +81,14 @@ private:
     bool m_engineAvailable = false;
     bool m_running = false;
     bool m_exporting = false;
+    bool m_updatingText = false;
+    bool m_selectingRegion = false;
     int m_activePage = -1;
+    int m_activeWord = -1;
     QString m_unavailableReason;
     QVector<OcrPageResult> m_results;
     QVector<QImage> m_resultImages;
+    QVector<OcrCorrection> m_corrections;
     QImage m_currentImage;
 
     QComboBox *m_languageCombo = nullptr;
@@ -75,14 +100,24 @@ private:
     QCheckBox *m_deskewCheck = nullptr;
     QCheckBox *m_denoiseCheck = nullptr;
     QCheckBox *m_contrastCheck = nullptr;
-    QLabel *m_preview = nullptr;
+    OcrImageLabel *m_preview = nullptr;
     QPlainTextEdit *m_textEdit = nullptr;
+    QLineEdit *m_wordEdit = nullptr;
     QLabel *m_confidenceLabel = nullptr;
+    QLabel *m_wordStatus = nullptr;
     QLabel *m_statusLabel = nullptr;
     QPushButton *m_runButton = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_exportButton = nullptr;
     QPushButton *m_exportPdfButton = nullptr;
+    QPushButton *m_applyWordButton = nullptr;
+    QPushButton *m_splitWordButton = nullptr;
+    QPushButton *m_mergeWordButton = nullptr;
+    QPushButton *m_deleteWordButton = nullptr;
+    QPushButton *m_reviewButton = nullptr;
+    QPushButton *m_reprocessButton = nullptr;
+    QPushButton *m_prevLowButton = nullptr;
+    QPushButton *m_nextLowButton = nullptr;
     OcrWorkerThread *m_worker = nullptr;
     OcrPdfExportWorker *m_exportWorker = nullptr;
 

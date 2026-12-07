@@ -9,21 +9,29 @@
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QImageReader>
+#include <QKeySequence>
 #include <QLabel>
+#include <QLineEdit>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QScrollArea>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStringList>
 #include <QSplitter>
+#include <QTextCursor>
 #include <QThread>
 #include <QVBoxLayout>
 
 #include <atomic>
+#include <cmath>
+#include <functional>
 #include <utility>
 
 #include "processing/ocr/OcrEngine.h"
@@ -35,14 +43,182 @@
 
 namespace averunie {
 
+/// Page image with word overlays. Confidence colors are derived from the
+/// widget palette, so they stay readable in light, dark and high-contrast
+/// themes. When selection is enabled it turns into a rubber-band region picker.
+class OcrImageLabel : public QLabel
+{
+public:
+    explicit OcrImageLabel(QWidget *parent = nullptr) : QLabel(parent)
+    {
+        setMouseTracking(true);
+    }
+
+    void setWords(const QVector<OcrCorrectedWord> &words)
+    {
+        m_words = words;
+        update();
+    }
+
+    void setActiveWord(int index)
+    {
+        if (m_activeWord == index) {
+            return;
+        }
+        m_activeWord = index;
+        update();
+    }
+
+    void setSelectionEnabled(bool enabled)
+    {
+        m_selectionEnabled = enabled;
+        m_dragging = false;
+        setCursor(enabled ? Qt::CrossCursor : Qt::ArrowCursor);
+        update();
+    }
+
+    std::function<void(const QRectF &)> onRegionSelected;
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        QLabel::paintEvent(event);
+        const QRect area = displayedPixmapRect();
+        if (area.isEmpty()) {
+            return;
+        }
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing, true);
+
+        for (int i = 0; i < m_words.size(); ++i) {
+            const OcrCorrectedWord &word = m_words[i];
+            if (word.boundingBox.isNull()) {
+                continue;
+            }
+            const QRectF rect(area.x() + word.boundingBox.x() * area.width(),
+                              area.y() + word.boundingBox.y() * area.height(),
+                              word.boundingBox.width() * area.width(),
+                              word.boundingBox.height() * area.height());
+            if (rect.isEmpty()) {
+                continue;
+            }
+            const bool active = i == m_activeWord;
+            const QColor color = active ? palette().color(QPalette::Highlight)
+                                       : confidenceColor(word.confidence);
+            QColor fill = color;
+            fill.setAlpha(active ? 80 : 36);
+            painter.fillRect(rect, fill);
+            QPen pen(color, active ? 2.0 : 1.0);
+            if (word.reviewed) {
+                pen.setStyle(Qt::DashLine);
+            }
+            painter.setPen(pen);
+            painter.drawRect(rect);
+        }
+
+        if (m_dragging) {
+            const QRect rubber = QRect(m_dragStart, m_dragEnd).normalized();
+            const QColor color = palette().color(QPalette::Highlight);
+            painter.setPen(QPen(color, 1.0, Qt::DashLine));
+            QColor fill = color;
+            fill.setAlpha(40);
+            painter.fillRect(rubber, fill);
+            painter.drawRect(rubber);
+        }
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (m_selectionEnabled && event->button() == Qt::LeftButton) {
+            m_dragging = true;
+            m_dragStart = event->position().toPoint();
+            m_dragEnd = m_dragStart;
+            update();
+            return;
+        }
+        QLabel::mousePressEvent(event);
+    }
+
+    void mouseMoveEvent(QMouseEvent *event) override
+    {
+        if (m_dragging) {
+            m_dragEnd = event->position().toPoint();
+            update();
+            return;
+        }
+        QLabel::mouseMoveEvent(event);
+    }
+
+    void mouseReleaseEvent(QMouseEvent *event) override
+    {
+        if (m_dragging && event->button() == Qt::LeftButton) {
+            m_dragging = false;
+            const QRect rubber = QRect(m_dragStart, event->position().toPoint()).normalized();
+            update();
+
+            const QRect area = displayedPixmapRect();
+            const QRect clipped = rubber.intersected(area);
+            if (!area.isEmpty() && clipped.width() >= 4 && clipped.height() >= 4) {
+                const QRectF normalized(
+                    static_cast<double>(clipped.x() - area.x()) / area.width(),
+                    static_cast<double>(clipped.y() - area.y()) / area.height(),
+                    static_cast<double>(clipped.width()) / area.width(),
+                    static_cast<double>(clipped.height()) / area.height());
+                if (onRegionSelected) {
+                    onRegionSelected(normalized);
+                }
+            }
+            return;
+        }
+        QLabel::mouseReleaseEvent(event);
+    }
+
+private:
+    [[nodiscard]] QRect displayedPixmapRect() const
+    {
+        const QPixmap pixmap = this->pixmap();
+        if (pixmap.isNull()) {
+            return {};
+        }
+        const QRect content = contentsRect();
+        const QSize size = pixmap.deviceIndependentSize().toSize();
+        const int x = content.x() + (content.width() - size.width()) / 2;
+        const int y = content.y() + (content.height() - size.height()) / 2;
+        return QRect(QPoint(x, y), size);
+    }
+
+    [[nodiscard]] QColor confidenceColor(double confidence) const
+    {
+        const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        if (confidence >= 0.8) {
+            return dark ? QColor(110, 200, 130) : QColor(40, 130, 70);
+        }
+        if (confidence >= 0.5) {
+            return dark ? QColor(230, 190, 90) : QColor(170, 120, 20);
+        }
+        return dark ? QColor(240, 120, 110) : QColor(180, 60, 50);
+    }
+
+    QVector<OcrCorrectedWord> m_words;
+    int m_activeWord = -1;
+    bool m_selectionEnabled = false;
+    bool m_dragging = false;
+    QPoint m_dragStart;
+    QPoint m_dragEnd;
+};
+
 /// Runs one recognition request off the GUI thread. QThread keeps the worker
 /// simple: no signals are needed from it, only its stored outcome.
 class OcrWorkerThread : public QThread
 {
 public:
-    OcrWorkerThread(QImage image, OcrOptions options, QObject *parent = nullptr)
-        : QThread(parent), m_image(std::move(image)), m_options(std::move(options))
+    OcrWorkerThread(QImage image, OcrOptions options, QRectF region = {},
+                    QObject *parent = nullptr)
+        : QThread(parent), m_image(std::move(image)), m_options(std::move(options)),
+          m_region(std::move(region))
     {
+        m_regionMode = m_region.width() > 0.0 && m_region.height() > 0.0;
     }
 
     void requestCancel() { m_cancel.store(true, std::memory_order_relaxed); }
@@ -51,6 +227,8 @@ public:
     [[nodiscard]] bool wasCancelled() const { return m_cancelled; }
     [[nodiscard]] OcrPageResult result() const { return m_result; }
     [[nodiscard]] QString errorMessage() const { return m_error; }
+    [[nodiscard]] bool isRegionReprocess() const { return m_regionMode; }
+    [[nodiscard]] QRectF region() const { return m_region; }
 
 protected:
     void run() override
@@ -60,8 +238,27 @@ protected:
             return;
         }
 
+        QImage input = m_image;
+        if (m_regionMode && !input.isNull()) {
+            const int left = qBound(0, static_cast<int>(std::floor(m_region.left()
+                                                                  * input.width())),
+                                    input.width() - 1);
+            const int top = qBound(0, static_cast<int>(std::floor(m_region.top()
+                                                                 * input.height())),
+                                   input.height() - 1);
+            const int right = qBound(left + 1,
+                                     static_cast<int>(std::ceil(m_region.right()
+                                                               * input.width())),
+                                     input.width());
+            const int bottom = qBound(top + 1,
+                                      static_cast<int>(std::ceil(m_region.bottom()
+                                                                * input.height())),
+                                      input.height());
+            input = input.copy(QRect(left, top, right - left, bottom - top));
+        }
+
         OcrEngine engine;
-        auto outcome = engine.recognize(m_image, m_options);
+        auto outcome = engine.recognize(input, m_options);
 
         if (m_cancel.load(std::memory_order_relaxed)) {
             m_cancelled = true;
@@ -78,6 +275,8 @@ protected:
 private:
     QImage m_image;
     OcrOptions m_options;
+    QRectF m_region;
+    bool m_regionMode = false;
     std::atomic_bool m_cancel{false};
     OcrPageResult m_result;
     QString m_error;
@@ -225,10 +424,13 @@ void OcrPage::buildUi()
     auto *previewScroll = new QScrollArea(splitter);
     previewScroll->setWidgetResizable(true);
     previewScroll->setFrameShape(QFrame::NoFrame);
-    m_preview = new QLabel(previewScroll);
+    m_preview = new OcrImageLabel(previewScroll);
     m_preview->setAlignment(Qt::AlignCenter);
     m_preview->setWordWrap(true);
     m_preview->setText(QStringLiteral("Open a document to preview its pages."));
+    m_preview->onRegionSelected = [this](const QRectF &region) {
+        handleRegionSelected(region);
+    };
     previewScroll->setWidget(m_preview);
 
     auto *textPanel = new QWidget(splitter);
@@ -239,10 +441,42 @@ void OcrPage::buildUi()
     m_textEdit->setLineWrapMode(QPlainTextEdit::NoWrap);
     m_textEdit->setPlaceholderText(
         QStringLiteral("Recognized text appears here and can be corrected before export."));
+
+    auto *wordRow = new QHBoxLayout();
+    m_wordEdit = new QLineEdit(textPanel);
+    m_wordEdit->setPlaceholderText(QStringLiteral("Selected word"));
+    m_wordEdit->setAccessibleName(QStringLiteral("Selected word"));
+    m_applyWordButton = new QPushButton(QStringLiteral("Apply"), textPanel);
+    m_splitWordButton = new QPushButton(QStringLiteral("Split"), textPanel);
+    m_mergeWordButton = new QPushButton(QStringLiteral("Merge"), textPanel);
+    m_deleteWordButton = new QPushButton(QStringLiteral("Delete"), textPanel);
+    m_reviewButton = new QPushButton(QStringLiteral("Reviewed"), textPanel);
+    m_reviewButton->setCheckable(true);
+    wordRow->addWidget(m_wordEdit, 1);
+    wordRow->addWidget(m_applyWordButton);
+    wordRow->addWidget(m_splitWordButton);
+    wordRow->addWidget(m_mergeWordButton);
+    wordRow->addWidget(m_deleteWordButton);
+    wordRow->addWidget(m_reviewButton);
+
+    auto *navRow = new QHBoxLayout();
+    m_wordStatus = new QLabel(textPanel);
+    m_wordStatus->setObjectName(QStringLiteral("subtle"));
+    m_wordStatus->setWordWrap(true);
+    m_prevLowButton = new QPushButton(QStringLiteral("Previous low confidence"), textPanel);
+    m_nextLowButton = new QPushButton(QStringLiteral("Next low confidence"), textPanel);
+    m_reprocessButton = new QPushButton(QStringLiteral("Reprocess region"), textPanel);
+    navRow->addWidget(m_wordStatus, 1);
+    navRow->addWidget(m_prevLowButton);
+    navRow->addWidget(m_nextLowButton);
+    navRow->addWidget(m_reprocessButton);
+
     m_confidenceLabel = new QLabel(QStringLiteral("No OCR result for this page."), textPanel);
     m_confidenceLabel->setObjectName(QStringLiteral("subtle"));
     m_confidenceLabel->setWordWrap(true);
     textLayout->addWidget(m_textEdit, 1);
+    textLayout->addLayout(wordRow);
+    textLayout->addLayout(navRow);
     textLayout->addWidget(m_confidenceLabel);
 
     splitter->addWidget(previewScroll);
@@ -279,8 +513,31 @@ void OcrPage::buildUi()
     connect(m_pageSpin, &QSpinBox::valueChanged, this,
             [this](int value) { displayPage(value - 1); });
     connect(m_textEdit, &QPlainTextEdit::textChanged, this, [this] {
+        syncCorrectionFromTextEdit();
         m_exportButton->setEnabled(!m_textEdit->toPlainText().isEmpty());
     });
+    connect(m_textEdit, &QPlainTextEdit::cursorPositionChanged, this, [this] {
+        setActiveWord(wordIndexForCursor(m_textEdit->textCursor().position()), false);
+    });
+    connect(m_wordEdit, &QLineEdit::returnPressed, this, &OcrPage::applyWordEdit);
+    connect(m_applyWordButton, &QPushButton::clicked, this, &OcrPage::applyWordEdit);
+    connect(m_splitWordButton, &QPushButton::clicked, this, &OcrPage::splitActiveWord);
+    connect(m_mergeWordButton, &QPushButton::clicked, this, &OcrPage::mergeActiveWord);
+    connect(m_deleteWordButton, &QPushButton::clicked, this, &OcrPage::deleteActiveWord);
+    connect(m_reviewButton, &QPushButton::clicked, this, &OcrPage::toggleActiveWordReviewed);
+    connect(m_prevLowButton, &QPushButton::clicked, this,
+            [this] { goToLowConfidence(-1); });
+    connect(m_nextLowButton, &QPushButton::clicked, this,
+            [this] { goToLowConfidence(1); });
+    connect(m_reprocessButton, &QPushButton::clicked, this, &OcrPage::beginRegionReprocess);
+
+    auto *nextShortcut = new QShortcut(QKeySequence(QStringLiteral("Alt+Down")), this);
+    connect(nextShortcut, &QShortcut::activated, this, [this] { goToLowConfidence(1); });
+    auto *previousShortcut = new QShortcut(QKeySequence(QStringLiteral("Alt+Up")), this);
+    connect(previousShortcut, &QShortcut::activated, this,
+            [this] { goToLowConfidence(-1); });
+
+    updateWordActions();
 }
 
 void OcrPage::refreshEngineState()
@@ -322,6 +579,7 @@ void OcrPage::refreshEngineState()
             QStringLiteral("Recognized text appears here and can be corrected before export."));
     }
     updateRunButton();
+    updateWordActions();
 }
 
 void OcrPage::setDocument(const Document &document)
@@ -344,11 +602,14 @@ void OcrPage::setDocument(const Document &document)
     m_document = document;
     m_hasDocument = true;
     m_activePage = -1;
+    m_activeWord = -1;
     m_currentImage = {};
     m_results.clear();
     m_results.resize(qMax(0, document.pageCount()));
     m_resultImages.clear();
     m_resultImages.resize(qMax(0, document.pageCount()));
+    m_corrections.clear();
+    m_corrections.resize(qMax(0, document.pageCount()));
 
 #ifdef AVERUNIE_HAVE_QT_PDF
     delete m_pdfDocument;
@@ -374,7 +635,11 @@ void OcrPage::setDocument(const Document &document)
         m_preview->setPixmap(QPixmap());
         m_preview->setText(QStringLiteral("This document has no pages."));
         m_textEdit->clear();
+        m_preview->setWords({});
+        m_activeWord = -1;
+        m_wordEdit->clear();
         m_confidenceLabel->setText(QStringLiteral("No OCR result for this page."));
+        updateWordActions();
         updateRunButton();
     }
 }
@@ -399,17 +664,25 @@ void OcrPage::clear()
     m_document = {};
     m_hasDocument = false;
     m_activePage = -1;
+    m_activeWord = -1;
     m_results.clear();
     m_resultImages.clear();
+    m_corrections.clear();
     m_currentImage = {};
+    m_selectingRegion = false;
+    m_preview->setSelectionEnabled(false);
     setExporting(false);
     m_preview->setPixmap(QPixmap());
     m_preview->setText(QStringLiteral("Open a document to preview its pages."));
+    m_preview->setWords({});
     m_textEdit->clear();
+    m_wordEdit->clear();
     m_confidenceLabel->setText(QStringLiteral("No OCR result for this page."));
+    m_wordStatus->clear();
     m_pageSpin->setMaximum(1);
     m_pageSpin->setValue(1);
     m_pageSpin->setEnabled(false);
+    updateWordActions();
     setRunning(false);
 }
 
@@ -422,10 +695,15 @@ void OcrPage::displayPage(int pageIndex)
     // Keep corrections the user made before navigating away.
     if (m_activePage >= 0 && m_activePage < m_results.size()
         && !m_results[m_activePage].engineName.isEmpty()) {
-        m_results[m_activePage].text = m_textEdit->toPlainText();
+        if (hasPageCorrection(m_activePage) && !m_updatingText) {
+            syncCorrectionFromTextEdit();
+        } else {
+            m_results[m_activePage].text = m_textEdit->toPlainText();
+        }
     }
 
     m_activePage = pageIndex;
+    m_activeWord = -1;
     {
         const QSignalBlocker blocker(m_pageSpin);
         m_pageSpin->setValue(pageIndex + 1);
@@ -443,6 +721,10 @@ void OcrPage::displayPage(int pageIndex)
         m_preview->setText(QString());
     }
 
+    if (hasPageResult(pageIndex)) {
+        ensureCorrection(pageIndex);
+    }
+
     {
         const QSignalBlocker blocker(m_textEdit);
         if (hasPageResult(pageIndex)) {
@@ -450,22 +732,46 @@ void OcrPage::displayPage(int pageIndex)
         } else {
             m_textEdit->clear();
         }
+        m_textEdit->moveCursor(QTextCursor::Start);
     }
+
+    if (hasPageCorrection(pageIndex)) {
+        m_preview->setWords(m_corrections[pageIndex].words());
+    } else {
+        m_preview->setWords({});
+    }
+    m_preview->setActiveWord(-1);
+    m_wordEdit->clear();
 
     updateSummary();
     updateRunButton();
+    updateWordActions();
 }
 
 void OcrPage::updateSummary()
 {
     if (hasPageResult(m_activePage)) {
         const OcrPageResult &result = m_results[m_activePage];
-        m_confidenceLabel->setText(
+        QString summary =
             QStringLiteral("Mean confidence %1% \u00b7 %2 lines \u00b7 %3 words \u00b7 %4")
                 .arg(QString::number(result.meanConfidence * 100.0, 'f', 1))
                 .arg(result.lines.size())
                 .arg(result.words.size())
-                .arg(result.engineName));
+                .arg(result.engineName);
+        if (hasPageCorrection(m_activePage)) {
+            const OcrCorrection &correction = m_corrections[m_activePage];
+            int reviewed = 0;
+            for (const OcrCorrectedWord &word : correction.words()) {
+                if (word.reviewed) {
+                    ++reviewed;
+                }
+            }
+            summary += QStringLiteral(" \u00b7 %1 low confidence \u00b7 %2/%3 reviewed")
+                           .arg(correction.lowConfidenceWordIndices().size())
+                           .arg(reviewed)
+                           .arg(correction.words().size());
+        }
+        m_confidenceLabel->setText(summary);
     } else {
         m_confidenceLabel->setText(QStringLiteral("No OCR result for this page."));
     }
@@ -501,8 +807,13 @@ void OcrPage::setRunning(bool running)
     m_contrastCheck->setEnabled(controlsEnabled);
     m_pageSpin->setEnabled(!running && m_hasDocument && m_document.pageCount() > 1);
     m_textEdit->setReadOnly(running);
+    if (running) {
+        m_selectingRegion = false;
+        m_preview->setSelectionEnabled(false);
+    }
 
     updateRunButton();
+    updateWordActions();
 }
 
 void OcrPage::startRecognition()
@@ -512,7 +823,7 @@ void OcrPage::startRecognition()
         return;
     }
 
-    m_worker = new OcrWorkerThread(m_currentImage, currentOptions(), this);
+    m_worker = new OcrWorkerThread(m_currentImage, currentOptions(), {}, this);
     connect(m_worker, &QThread::finished, this, &OcrPage::finishRecognition);
 
     setRunning(true);
@@ -540,22 +851,45 @@ void OcrPage::finishRecognition()
     m_worker->wait();
 
     const int page = m_activePage;
+    const bool regionMode = m_worker->isRegionReprocess();
     if (m_worker->wasCancelled()) {
         m_statusLabel->setText(QStringLiteral("OCR cancelled."));
     } else if (m_worker->succeeded()) {
-        if (page >= 0 && page < m_results.size()) {
+        if (regionMode) {
+            if (hasPageCorrection(page)) {
+                const int added = m_corrections[page].applyRegionResult(
+                    m_worker->region(), m_worker->result());
+                refreshCorrectionView();
+                m_statusLabel->setText(
+                    added > 0
+                        ? QStringLiteral("Reprocessed region on page %1: %2 word(s).")
+                              .arg(page + 1)
+                              .arg(added)
+                        : QStringLiteral("No text was recognized in the selected region; "
+                                         "existing text was kept."));
+            }
+        } else if (page >= 0 && page < m_results.size()) {
             m_results[page] = m_worker->result();
             if (page < m_resultImages.size()) {
                 m_resultImages[page] = m_currentImage;
             }
+            if (page < m_corrections.size()) {
+                m_corrections[page] = OcrCorrection(m_results[page]);
+            }
             if (page == m_activePage) {
+                m_activeWord = -1;
                 const QSignalBlocker blocker(m_textEdit);
                 m_textEdit->setPlainText(m_results[page].text);
+                if (hasPageCorrection(page)) {
+                    m_preview->setWords(m_corrections[page].words());
+                }
+                m_preview->setActiveWord(-1);
+                m_wordEdit->clear();
                 updateSummary();
             }
+            m_statusLabel->setText(
+                QStringLiteral("OCR finished on page %1.").arg(page + 1));
         }
-        m_statusLabel->setText(
-            QStringLiteral("OCR finished on page %1.").arg(page + 1));
     } else {
         m_statusLabel->setText(m_worker->errorMessage());
     }
@@ -817,6 +1151,353 @@ bool OcrPage::hasPageResult(int pageIndex) const
 {
     return pageIndex >= 0 && pageIndex < m_results.size()
         && !m_results[pageIndex].engineName.isEmpty();
+}
+
+void OcrPage::ensureCorrection(int pageIndex)
+{
+    if (pageIndex < 0 || pageIndex >= m_corrections.size()) {
+        return;
+    }
+    if (!m_corrections[pageIndex].hasOriginal() && hasPageResult(pageIndex)) {
+        m_corrections[pageIndex] = OcrCorrection(m_results[pageIndex]);
+    }
+}
+
+bool OcrPage::hasPageCorrection(int pageIndex) const
+{
+    return pageIndex >= 0 && pageIndex < m_corrections.size()
+        && m_corrections[pageIndex].hasOriginal();
+}
+
+void OcrPage::syncResultFromCorrection(int pageIndex)
+{
+    if (!hasPageCorrection(pageIndex) || pageIndex >= m_results.size()) {
+        return;
+    }
+    const OcrCorrection &correction = m_corrections[pageIndex];
+    OcrPageResult &result = m_results[pageIndex];
+    result.words.clear();
+    double confidenceSum = 0.0;
+    for (const OcrCorrectedWord &word : correction.words()) {
+        OcrWord converted;
+        converted.text = word.text;
+        converted.boundingBox = word.boundingBox;
+        converted.confidence = word.confidence;
+        result.words.append(converted);
+        confidenceSum += word.confidence;
+    }
+    result.text = correction.text();
+    result.meanConfidence = result.words.isEmpty()
+        ? 0.0
+        : confidenceSum / static_cast<double>(result.words.size());
+}
+
+void OcrPage::refreshCorrectionView()
+{
+    const int page = m_activePage;
+    if (!hasPageCorrection(page)) {
+        updateWordActions();
+        return;
+    }
+
+    const OcrCorrection &correction = m_corrections[page];
+    syncResultFromCorrection(page);
+
+    if (m_activeWord >= correction.words().size()) {
+        m_activeWord = static_cast<int>(correction.words().size()) - 1;
+    }
+
+    m_updatingText = true;
+    {
+        const QSignalBlocker blocker(m_textEdit);
+        m_textEdit->setPlainText(correction.text());
+        if (m_activeWord >= 0) {
+            QTextCursor cursor = m_textEdit->textCursor();
+            cursor.setPosition(tokenStartPosition(m_activeWord));
+            m_textEdit->setTextCursor(cursor);
+        } else {
+            m_textEdit->moveCursor(QTextCursor::Start);
+        }
+    }
+    m_updatingText = false;
+
+    m_preview->setWords(correction.words());
+    m_preview->setActiveWord(m_activeWord);
+    m_wordEdit->setText(m_activeWord >= 0 ? correction.words()[m_activeWord].text : QString());
+
+    updateSummary();
+    updateWordActions();
+}
+
+void OcrPage::setActiveWord(int index, bool moveCursor)
+{
+    if (!hasPageCorrection(m_activePage)) {
+        return;
+    }
+    const int count = static_cast<int>(m_corrections[m_activePage].words().size());
+    if (index >= count) {
+        index = count - 1;
+    }
+    if (index < 0) {
+        index = -1;
+    }
+    if (m_activeWord == index && !moveCursor) {
+        return;
+    }
+
+    m_activeWord = index;
+    m_preview->setActiveWord(index);
+    if (index >= 0) {
+        m_wordEdit->setText(m_corrections[m_activePage].words()[index].text);
+        if (moveCursor) {
+            const QSignalBlocker blocker(m_textEdit);
+            QTextCursor cursor = m_textEdit->textCursor();
+            cursor.setPosition(tokenStartPosition(index));
+            m_textEdit->setTextCursor(cursor);
+        }
+    } else {
+        m_wordEdit->clear();
+    }
+    updateWordActions();
+}
+
+void OcrPage::updateWordActions()
+{
+    const bool hasCorrection = hasPageCorrection(m_activePage);
+    const bool idle = !m_running && !m_exporting;
+    const bool hasWords = hasCorrection && !m_corrections[m_activePage].words().isEmpty();
+    const bool wordSelected = hasWords && m_activeWord >= 0
+        && m_activeWord < m_corrections[m_activePage].words().size();
+
+    m_wordEdit->setEnabled(wordSelected && idle);
+    m_applyWordButton->setEnabled(wordSelected && idle);
+    m_splitWordButton->setEnabled(wordSelected && idle);
+    m_mergeWordButton->setEnabled(wordSelected && idle
+        && m_activeWord + 1 < m_corrections[m_activePage].words().size());
+    m_deleteWordButton->setEnabled(wordSelected && idle);
+    m_reviewButton->setEnabled(wordSelected && idle);
+    m_reviewButton->setChecked(
+        wordSelected && m_corrections[m_activePage].words()[m_activeWord].reviewed);
+
+    const QVector<int> low = hasCorrection
+        ? m_corrections[m_activePage].lowConfidenceWordIndices()
+        : QVector<int>();
+    m_prevLowButton->setEnabled(hasCorrection && idle && !low.isEmpty());
+    m_nextLowButton->setEnabled(hasCorrection && idle && !low.isEmpty());
+    m_reprocessButton->setEnabled(
+        hasCorrection && idle && m_engineAvailable && !m_currentImage.isNull());
+
+    if (wordSelected) {
+        const OcrCorrectedWord &word = m_corrections[m_activePage].words()[m_activeWord];
+        m_wordStatus->setText(
+            QStringLiteral("Word %1 of %2 \u00b7 confidence %3% \u00b7 %4")
+                .arg(m_activeWord + 1)
+                .arg(m_corrections[m_activePage].words().size())
+                .arg(QString::number(word.confidence * 100.0, 'f', 0))
+                .arg(word.reviewed ? QStringLiteral("reviewed")
+                                   : QStringLiteral("not reviewed")));
+    } else if (hasCorrection) {
+        m_wordStatus->setText(
+            QStringLiteral("Place the cursor in the text to select a word."));
+    } else {
+        m_wordStatus->clear();
+    }
+}
+
+void OcrPage::applyWordEdit()
+{
+    if (!hasPageCorrection(m_activePage) || m_activeWord < 0) {
+        return;
+    }
+    syncCorrectionFromTextEdit();
+    m_corrections[m_activePage].replaceWord(m_activeWord, m_wordEdit->text());
+    refreshCorrectionView();
+}
+
+void OcrPage::splitActiveWord()
+{
+    if (!hasPageCorrection(m_activePage) || m_activeWord < 0) {
+        return;
+    }
+    syncCorrectionFromTextEdit();
+    if (m_activeWord < 0
+        || m_activeWord >= m_corrections[m_activePage].words().size()) {
+        return;
+    }
+    const QString word = m_corrections[m_activePage].words()[m_activeWord].text;
+    int offset = m_wordEdit->cursorPosition();
+    if (offset <= 0 || offset >= word.size()) {
+        offset = word.size() / 2;
+    }
+    if (!m_corrections[m_activePage].splitWord(m_activeWord, offset)) {
+        m_statusLabel->setText(
+            QStringLiteral("This word cannot be split at that position."));
+        return;
+    }
+    refreshCorrectionView();
+}
+
+void OcrPage::mergeActiveWord()
+{
+    if (!hasPageCorrection(m_activePage) || m_activeWord < 0) {
+        return;
+    }
+    syncCorrectionFromTextEdit();
+    m_corrections[m_activePage].mergeWithNext(m_activeWord);
+    refreshCorrectionView();
+}
+
+void OcrPage::deleteActiveWord()
+{
+    if (!hasPageCorrection(m_activePage) || m_activeWord < 0) {
+        return;
+    }
+    syncCorrectionFromTextEdit();
+    m_corrections[m_activePage].deleteWord(m_activeWord);
+    if (m_activeWord >= m_corrections[m_activePage].words().size()) {
+        m_activeWord = static_cast<int>(m_corrections[m_activePage].words().size()) - 1;
+    }
+    refreshCorrectionView();
+}
+
+void OcrPage::toggleActiveWordReviewed()
+{
+    if (!hasPageCorrection(m_activePage) || m_activeWord < 0) {
+        return;
+    }
+    const bool reviewed =
+        m_corrections[m_activePage].words()[m_activeWord].reviewed;
+    m_corrections[m_activePage].setReviewed(m_activeWord, !reviewed);
+    refreshCorrectionView();
+}
+
+void OcrPage::goToLowConfidence(int direction)
+{
+    if (!hasPageCorrection(m_activePage)) {
+        return;
+    }
+    const QVector<int> low = m_corrections[m_activePage].lowConfidenceWordIndices();
+    if (low.isEmpty()) {
+        m_statusLabel->setText(
+            QStringLiteral("No low-confidence words on this page."));
+        return;
+    }
+
+    int target = direction >= 0 ? low.first() : low.last();
+    if (direction >= 0) {
+        for (int index : low) {
+            if (index > m_activeWord) {
+                target = index;
+                break;
+            }
+        }
+    } else {
+        for (int i = low.size() - 1; i >= 0; --i) {
+            if (low[i] < m_activeWord) {
+                target = low[i];
+                break;
+            }
+        }
+    }
+    setActiveWord(target, true);
+    m_textEdit->setFocus();
+}
+
+void OcrPage::beginRegionReprocess()
+{
+    if (!m_reprocessButton->isEnabled()) {
+        return;
+    }
+    m_selectingRegion = true;
+    m_preview->setSelectionEnabled(true);
+    m_statusLabel->setText(
+        QStringLiteral("Drag a rectangle over the page image to run OCR on it again."));
+}
+
+void OcrPage::handleRegionSelected(const QRectF &region)
+{
+    m_selectingRegion = false;
+    m_preview->setSelectionEnabled(false);
+    if (m_running || m_exporting || !m_engineAvailable
+        || !hasPageCorrection(m_activePage)) {
+        return;
+    }
+    syncCorrectionFromTextEdit();
+
+    m_worker = new OcrWorkerThread(m_currentImage, currentOptions(), region, this);
+    connect(m_worker, &QThread::finished, this, &OcrPage::finishRecognition);
+
+    setRunning(true);
+    m_statusLabel->setText(
+        QStringLiteral("Reprocessing the selected region on page %1\u2026")
+            .arg(m_activePage + 1));
+    m_worker->start();
+}
+
+void OcrPage::syncCorrectionFromTextEdit()
+{
+    if (m_updatingText || !hasPageCorrection(m_activePage)) {
+        return;
+    }
+    OcrCorrection &correction = m_corrections[m_activePage];
+    const QString text = m_textEdit->toPlainText();
+    if (text == correction.text()) {
+        return;
+    }
+    correction.setText(text);
+    syncResultFromCorrection(m_activePage);
+    m_preview->setWords(correction.words());
+    if (m_activeWord >= correction.words().size()) {
+        m_activeWord = static_cast<int>(correction.words().size()) - 1;
+    }
+    m_preview->setActiveWord(m_activeWord);
+    updateSummary();
+}
+
+int OcrPage::wordIndexForCursor(int position) const
+{
+    const QString text = m_textEdit->toPlainText();
+    int index = 0;
+    int i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && text[i].isSpace()) {
+            ++i;
+        }
+        const int start = i;
+        while (i < text.size() && !text[i].isSpace()) {
+            ++i;
+        }
+        if (i > start) {
+            if (position >= start && position <= i) {
+                return index;
+            }
+            ++index;
+        }
+    }
+    return index > 0 ? index - 1 : -1;
+}
+
+int OcrPage::tokenStartPosition(int wordIndex) const
+{
+    const QString text = m_textEdit->toPlainText();
+    int index = 0;
+    int i = 0;
+    while (i < text.size()) {
+        while (i < text.size() && text[i].isSpace()) {
+            ++i;
+        }
+        const int start = i;
+        while (i < text.size() && !text[i].isSpace()) {
+            ++i;
+        }
+        if (i > start) {
+            if (index == wordIndex) {
+                return start;
+            }
+            ++index;
+        }
+    }
+    return text.size();
 }
 
 } // namespace averunie
