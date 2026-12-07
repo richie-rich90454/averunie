@@ -27,15 +27,29 @@ version in `CMakeLists.txt` is `0.1.0`.
   links, lists, metadata, outline, form fields, annotations, provenance, and
   confidence.
 - Format detection by extension and magic bytes.
-- Registered adapters for PDF (Qt PDF), text-based formats, images, DOCX, XLSX,
-  PPTX, OpenDocument, and EPUB, with shared ZIP and hardened XML readers.
+- Registered adapters for PDF (Qt PDF), text-based formats, images (including
+  SVG when Qt Svg is available), DOCX, XLSX, PPTX, OpenDocument, and EPUB, with
+  shared ZIP and hardened XML readers.
 - Document workspace with a PDF viewer (continuous, single-page, and two-page
   spread layouts, thumbnails, search, zoom, page navigation, printing) and
-  inspector tabs for details, text, outline, forms, signatures, annotations,
-  attachments, and bookmarks.
+  inspector tabs for details, text, outline, structure, forms, signatures,
+  annotations, attachments, and bookmarks.
+- Multi-document tab bar with per-document reading positions and session
+  restore of the open documents on the next launch.
+- PDF annotation authoring (highlight, underline, strikeout, text note, free
+  text) from a text selection or drawn rectangle, written as real PDF
+  annotations to a new output with a signed-document guard.
+- Verified true-redaction engine: content, images, covered vector paint,
+  annotations, form widgets, outline entries, and optional metadata are removed
+  from a region and the output is re-analyzed before success is reported
+  (library, covered by tests, not yet in the UI or CLI).
+- Print pipeline for PDF pages and text with page ranges, bounded page cache,
+  and cancellation, used by both the document workspace and the reader.
+- Page labels read from the PDF are shown beside the page number, and the
+  tagged-PDF structure report is shown in the Document workspace's Structure
+  tab.
 - PDF forms inspection with simple text and checkbox value writing, structural
-  signature inspection, annotation inspection, attachment extraction, and page
-  label reading.
+  signature inspection, and annotation inspection and attachment extraction.
 - Reflowable reader with typography controls, four themes, bounded literal,
   whole-word, and regular-expression search, bookmarks and notes, saved reading
   position, and text-to-speech through Windows SAPI.
@@ -44,8 +58,8 @@ version in `CMakeLists.txt` is `0.1.0`.
   and page navigation.
 - Remediation engine with reviewable before/after proposals, in-memory preview,
   selective application, and an undo log.
-- Tagged-PDF structure reader and report with ten structure checks (library,
-  covered by tests, not exposed in the UI).
+- Tagged-PDF structure reader and report with ten structure checks, shown in
+  the Document workspace's Structure inspector tab.
 - OCR workspace with page preview, preprocessing, Tesseract recognition on a
   worker thread, per-word correction with review flags and a change log,
   language pack discovery, text export, and single-page searchable PDF export.
@@ -65,10 +79,13 @@ version in `CMakeLists.txt` is `0.1.0`.
   `accessibility check`, `pdf compress|split|extract|merge|rotate`, `ocr`, and
   `batch`, JSON output, and defined exit codes.
 - Full-text search service over opened documents with a global search dock.
+- Local crash diagnostics: a redacted text report and a Windows minidump,
+  retained up to ten sets, never sent off the machine.
 - Windows manifest, version resource, and application icon, plus packaging
   scripts for Windows, Linux, and macOS.
 - Test tree with GoogleTest unit suites, malformed-document regression tests,
-  Qt Test GUI smoke tests, optional fuzzing, and optional benchmarks.
+  engine integration tests, Qt Test GUI smoke tests, optional fuzzing, and
+  optional benchmarks.
 
 ### Changed
 
@@ -78,18 +95,22 @@ version in `CMakeLists.txt` is `0.1.0`.
   scheduler processor when a run starts.
 - Text recognition can export a searchable PDF in addition to plain text, and
   multi-page searchable PDFs are produced by the batch operation.
+- Printing goes through the print pipeline, honors page ranges for PDF input,
+  and is cancellable; the reader can print too.
+- The reader adds focus mode, a table of contents, a reading ruler, and
+  full-screen mode.
 - Accessibility inspection now includes contrast analysis and in-memory
   remediation, not findings alone.
 
 ### Known limitations
 
-- True redaction, PDF annotation authoring, signature trust verification, ONNX
-  model packs, Office layout rendering without LibreOffice, XFA form
-  processing, PDF encryption editing, and PDF metadata editing in the UI are not
-  implemented.
+- Signature trust verification, ONNX model packs, Office layout rendering
+  without LibreOffice, XFA form processing, PDF encryption editing, and PDF
+  metadata editing in the UI are not implemented.
+- The verified redaction engine is not exposed in the GUI or CLI yet.
 - Automated accessibility checks are advisory. They do not certify PDF/UA,
   WCAG, or Section 508 conformance.
-- The tagged-PDF structure report is a library and is not shown in the
+- The tagged-PDF structure report is shown in the Document workspace, not the
   Accessibility workspace.
 - The CLI `ocr` command writes text output only; searchable PDF output is not
   available from the CLI.

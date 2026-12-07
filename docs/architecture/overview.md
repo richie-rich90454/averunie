@@ -16,12 +16,12 @@ services/     Application-level coordination (DocumentService, worker service)
 formats/      Format adapters that produce the canonical document model
 document/     Format detection
 processing/   Accessibility, contrast, remediation, OCR, export engines
-pdf/          PDF operations, compression, inspection, validation, viewer helpers
+pdf/          PDF operations, compression, inspection, redaction, annotation writing, printing, validation, viewer helpers
 batch/        Batch queue, scheduler, recovery, reporting, operation catalog
 reader/       Reader search and speech
 workers/      Out-of-process worker: protocol, process, execution
 storage/      SQLite database and filesystem locations
-core/         Domain model, settings, bookmarks, collections, search
+core/         Domain model, settings, bookmarks, collections, search, sessions, crash handling
 cli/          Headless command-line interface
 tests/        Unit, regression, GUI, fuzz, and performance tests
 ```
@@ -64,10 +64,11 @@ enabled.
 - `app/main/main.cpp` creates the `QApplication`, sets the organization and
   application names, parses `--portable`, `--data-dir`, and an optional document
   path, and delegates to `averunie::Application`.
-- `app/bootstrap/Application.{h,cpp}` initializes paths and logging, opens the
-  database (renaming a corrupt one aside instead of refusing to start), creates
-  `SettingsService`, `BookmarkService`, `FormatRegistry`, `DocumentService`,
-  `ThemeManager`, and `MainWindow`, and shuts them down in reverse order.
+- `app/bootstrap/Application.{h,cpp}` initializes paths and logging, installs
+  and later removes the local `CrashHandler`, opens the database (renaming a
+  corrupt one aside instead of refusing to start), creates `SettingsService`,
+  `BookmarkService`, `FormatRegistry`, `DocumentService`, `ThemeManager`, and
+  `MainWindow`, and shuts them down in reverse order.
 - `app/bootstrap/ApplicationOptions.h` carries the portable flag, the explicit
   data directory, and the document to open on startup.
 
@@ -76,6 +77,8 @@ enabled.
 `ui/shell/MainWindow.{h,cpp}` is the shell. It owns:
 
 - A `QListWidget` navigation rail and a `QStackedWidget` of pages.
+- A `QTabBar` of open documents. Only the active tab keeps loaded pages; the
+  others hold their path and reading position and reload on demand.
 - Menus and a toolbar for open, print, close, theme, search, and log-folder
   actions, with shortcuts centralized in `ShortcutCatalog`.
 - The search dock (`SearchResultsPanel`) backed by `SearchService`.
@@ -83,14 +86,17 @@ enabled.
   prompts, dispatching the loaded `Document` to the workspace, reader,
   accessibility, and OCR pages, indexing the document for search in a
   background thread, and persisting window geometry.
+- Session persistence through `SessionService`: the ordered open documents,
+  the active document, and each reading position are saved on shutdown and
+  restored on the next launch; missing files are dropped.
 
 The workspaces are:
 
 | Class | File | Responsibility |
 |---|---|---|
 | `HomePage` | `ui/home/HomePage.cpp` | Open actions, recent documents, collection management, batch and PDF tools shortcuts |
-| `DocumentWorkspace` | `ui/workspace/DocumentWorkspace.cpp` | PDF viewer with thumbnails, search, zoom, page navigation, layouts, print; text and image preview; inspector tabs |
-| `ReaderPage` | `ui/reader/ReaderPage.cpp` | Reflowable reading view with typography, themes, search, bookmarks/notes, and speech |
+| `DocumentWorkspace` | `ui/workspace/DocumentWorkspace.cpp` | PDF viewer with thumbnails, search, zoom, page navigation, layouts, page labels, print pipeline, annotation authoring; text and image preview; inspector tabs for details, text, outline, structure, forms, signatures, annotations, attachments, and bookmarks |
+| `ReaderPage` | `ui/reader/ReaderPage.cpp` | Reflowable reading view with typography, themes, focus mode, search, table of contents, bookmarks/notes, speech, and printing |
 | `AccessibilityPage` | `ui/accessibility/AccessibilityPage.cpp` | Runs the accessibility and contrast engines, shows filterable findings, launches remediation |
 | `OcrPage` | `ui/ocr/OcrPage.cpp` | Page image preview, editable recognized text, engine/language/mode/preprocessing controls, worker-thread execution, text and searchable-PDF export |
 | `PdfToolsPage` | `ui/pdf/PdfToolsPage.cpp` | Page operations and compression tabs with previews, worker thread, and report view |
@@ -116,6 +122,13 @@ shows the resulting page sequence before a PDF operation runs.
 - `ProcessingWorkerService` owns the `AverunieWorker` child process, forwards
   protocol responses as Qt signals, and shuts the process down on destruction so
   no worker is orphaned.
+
+`core/services` also holds `SessionService` (open-document session as one atomic
+JSON setting), `BookmarkService`, `CollectionService`, `SearchService`,
+`SettingsService`, and `SettingsBackup`. `core/crash/CrashHandler` installs the
+platform crash hooks and writes a redacted local text report plus a Windows
+minidump, retaining at most ten artifact sets and never sending anything off the
+machine.
 
 ## Canonical document model (`core/domain/DocumentModel.h`)
 
@@ -170,8 +183,9 @@ notes. Adapters never modify their input.
 `FormatRegistry` owns the adapters and dispatches by detected format.
 `createDefaultFormatRegistry()` registers `PdfAdapter`, `TextAdapter`,
 `ImageAdapter`, `DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`, and
-`EpubAdapter`. `OfficeRenderAdapter` and `LibreOfficeConverter` are compiled but
-not registered; LibreOffice rendering is an explicit library operation.
+`EpubAdapter`. `ImageAdapter` also accepts SVG when Qt Svg is part of the build.
+`OfficeRenderAdapter` and `LibreOfficeConverter` are compiled but not
+registered; LibreOffice rendering is an explicit library operation.
 
 Office and EPUB parsing share `OfficePackage`, a ZIP-backed part reader with
 relationship resolution, and `SecureXmlReader`, which enforces size, depth, and
@@ -231,10 +245,25 @@ details.
   checkbox values. `pdf/security/SignatureInspector`,
   `pdf/annotations/PdfAnnotationInspector`,
   `pdf/attachments/PdfAttachmentInspector`, and
-  `pdf/attachments/PageLabels` inspect what a PDF contains.
+  `pdf/attachments/PageLabels` inspect what a PDF contains. The document
+  workspace reads page labels in the background and shows them beside the page
+  number.
+- `pdf/annotations/PdfAnnotationWriter` authors real annotations (highlight,
+  underline, strikeout, text note, free text, square, circle, ink) with
+  dictionary entries and appearance streams. The workspace exposes the markup
+  and note tools; signed documents are refused unless invalidation is allowed.
+- `pdf/redaction/PdfRedactor` removes text, images, fully covered vector paint,
+  annotations, form widgets, outline entries, and optionally metadata from a
+  region, then reopens and re-analyzes the output and fails (deleting the
+  output) if anything removed is still present. It is a library covered by
+  tests and is not yet exposed in the UI or CLI.
+- `pdf/printing/PrintPipeline` renders PDF pages one at a time through a
+  bounded cache, or lays out text with `QTextDocument`, onto a `QPrinter`,
+  honoring page ranges and supporting cancellation. Both the document
+  workspace and the reader print through it.
 - `pdf/accessibility/PdfStructureTree` reads a bounded tagged-PDF structure tree
   through qpdf, and `PdfStructureReport` evaluates it against ten structure
-  checks.
+  checks. The Document workspace's Structure tab shows the report.
 
 Without qpdf, structural operations fail with `ExternalToolUnavailable` instead
 of pretending to succeed.
@@ -324,6 +353,10 @@ the executable; an explicit data directory always wins.
 - PDF tools run on a `std::thread` owned by `PdfToolsPage`; previews render
   thumbnails on a worker thread.
 - Batch items run on a `QThreadPool` managed by `BatchScheduler`.
+- Printing runs on a worker thread with a `std::stop_token`, checked between
+  pages.
+- Page-label reading runs on a `std::jthread` with a bounded wait and generation
+  counter so a stale result is discarded.
 - Search indexing runs on a background `std::jthread` in `MainWindow`.
 - Heavy processing can run in the separate `AverunieWorker` process.
 - Cancellation is cooperative: `std::atomic<bool>` in PDF operations and

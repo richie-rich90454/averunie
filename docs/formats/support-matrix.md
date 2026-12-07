@@ -15,7 +15,8 @@ format is recognized but no adapter exists.
 `ImageAdapter`, `DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`, and
 `EpubAdapter`. The Office and EPUB adapters need a ZIP backend; the vendored
 Minizip-ng provides one in this tree, with Qt's private `QZipReader` as a
-fallback only when its header is installed.
+fallback only when its header is installed. SVG support in `ImageAdapter`
+requires Qt Svg.
 
 | Format | Extensions | Adapter | Structural extraction | Text extraction | Image references | Rendering |
 |---|---|---|---|---|---|---|
@@ -24,6 +25,7 @@ fallback only when its header is installed.
 | JPEG | `.jpg`, `.jpeg`, `.jpe` | `ImageAdapter` | Image page | No | Yes | Yes |
 | TIFF | `.tif`, `.tiff` | `ImageAdapter` | Image pages | No | Yes | Yes |
 | BMP | `.bmp` | `ImageAdapter` | Image page | No | Yes | Yes |
+| SVG | `.svg` | `ImageAdapter` (Qt Svg) | Image page | No | Yes | Yes, with Qt Svg |
 | Plain text | `.txt`, `.log` | `TextAdapter` | Paragraphs | Yes | No | Text preview |
 | Markdown | `.md`, `.markdown` | `TextAdapter` | Headings and paragraphs | Yes | No | Text preview / reflow |
 | HTML | `.html`, `.htm`, `.xhtml` | `TextAdapter` | Headings and paragraphs | Yes | No | Text preview / reflow |
@@ -56,13 +58,13 @@ The Office, OpenDocument, and EPUB adapters advertise
   operations) requires qpdf.
 - Qt PDF supplies page rendering; layout fidelity is whatever Qt PDF provides.
 
-### Images (PNG, JPEG, TIFF, BMP)
+### Images (PNG, JPEG, TIFF, BMP, SVG)
 
 - Opened with `QImageReader`. Multi-page TIFF becomes multiple pages.
+- SVG is handled by the same adapter only when Qt Svg is linked; otherwise the
+  format is detected but reports no support.
 - No text is extracted. OCR can recognize the page image when an OCR engine and
   language data are available.
-- SVG is detected but has no adapter, even though Qt Svg may be linked for other
-  uses.
 
 ### Text-based formats
 
@@ -128,10 +130,12 @@ entities are never resolved.
 ## What is not supported
 
 - No format supports write-back or in-place editing through an adapter. PDF
-  page operations and compression write new PDF files; they never edit the
-  source.
+  page operations, compression, annotation writing, and redaction write new PDF
+  files; they never edit the source.
 - No Office or EPUB format is rendered to page images without LibreOffice.
-- SVG and RTF cannot be opened.
-- True redaction, PDF annotation authoring, encryption editing, and form
-  authoring beyond simple text/checkbox values are not implemented.
+- RTF cannot be opened.
+- PDF encryption editing, form authoring beyond simple text/checkbox values, and
+  PDF metadata editing in the UI are not implemented.
+- The verified true-redaction engine is a library and is not exposed in the GUI
+  or CLI.
 - No adapter certifies accessibility or PDF/UA conformance.

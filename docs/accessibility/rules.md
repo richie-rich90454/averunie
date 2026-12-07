@@ -162,9 +162,9 @@ two dominant colors are too close to be a reliable text/background pair.
 ## PDF structure rules (`PdfStructureAnalyzer`)
 
 These rules read the tagged-PDF structure tree through qpdf and evaluate ten
-checks. They are exercised by tests and the `PdfStructureReport` library; the
-Accessibility workspace currently shows the document-model and contrast
-findings, not the structure report.
+checks. They are exercised by tests and the `PdfStructureReport` library, and
+the Document workspace's Structure inspector tab shows the report. The
+Accessibility workspace shows the document-model and contrast findings.
 
 | Rule id | Check | Severity |
 |---|---|---|
