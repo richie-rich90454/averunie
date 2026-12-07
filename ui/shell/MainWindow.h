@@ -11,6 +11,7 @@ namespace averunie {
 
 class AccessibilityPage;
 class BatchPage;
+class BookmarkService;
 class DocumentService;
 class DocumentWorkspace;
 class HomePage;
@@ -41,7 +42,8 @@ public:
     };
 
     MainWindow(DocumentService *documentService, SettingsService *settings,
-               ThemeManager *themeManager, QWidget *parent = nullptr);
+               ThemeManager *themeManager, BookmarkService *bookmarkService,
+               QWidget *parent = nullptr);
 
     void openDocument(const QString &path);
     void openDocuments(const QStringList &paths);
@@ -61,6 +63,7 @@ private:
     void createMenus();
     void createToolBar();
     void createStatusBar();
+    void configureBatch();
     void refreshHome();
     void restoreWindowState();
     void saveWindowState();

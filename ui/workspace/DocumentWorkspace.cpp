@@ -1,5 +1,9 @@
 #include "DocumentWorkspace.h"
 
+#include "pdf/navigation/DocumentOutline.h"
+#include "ui/components/BookmarkPanel.h"
+#include "ui/components/OutlinePanel.h"
+
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -53,7 +57,8 @@ QLabel *makeSubtleLabel(QWidget *parent)
 
 } // namespace
 
-DocumentWorkspace::DocumentWorkspace(QWidget *parent) : QWidget(parent)
+DocumentWorkspace::DocumentWorkspace(BookmarkService *bookmarkService, QWidget *parent)
+    : QWidget(parent), m_bookmarkService(bookmarkService)
 {
     buildUi();
 }
@@ -158,6 +163,9 @@ void DocumentWorkspace::buildUi()
                     QSignalBlocker blocker(m_thumbnailList);
                     m_thumbnailList->setCurrentRow(page);
                 }
+                if (m_bookmarkPanel != nullptr) {
+                    m_bookmarkPanel->setCurrentPage(page);
+                }
                 emit pageChanged(page, pageCount());
             });
     m_viewerStack->addWidget(m_pdfView);
@@ -165,6 +173,21 @@ void DocumentWorkspace::buildUi()
 
     m_inspector = new QTabWidget(splitter);
     m_inspector->setMinimumWidth(250);
+
+    m_detailsView = new QTextBrowser(m_inspector);
+    m_detailsView->setFrameShape(QFrame::NoFrame);
+    m_textInspector = new QTextBrowser(m_inspector);
+    m_textInspector->setFrameShape(QFrame::NoFrame);
+    m_outlinePanel = new OutlinePanel(m_inspector);
+    m_inspector->addTab(m_detailsView, QStringLiteral("Details"));
+    m_inspector->addTab(m_textInspector, QStringLiteral("Text"));
+    m_inspector->addTab(m_outlinePanel, QStringLiteral("Outline"));
+    if (m_bookmarkService != nullptr) {
+        m_bookmarkPanel = new BookmarkPanel(m_bookmarkService, m_inspector);
+        m_inspector->addTab(m_bookmarkPanel, QStringLiteral("Bookmarks"));
+        connect(m_bookmarkPanel, &BookmarkPanel::navigateToPage, this, &DocumentWorkspace::goToPage);
+    }
+    connect(m_outlinePanel, &OutlinePanel::navigateToPage, this, &DocumentWorkspace::goToPage);
 
     splitter->addWidget(m_thumbnailList);
     splitter->addWidget(m_viewerStack);
@@ -303,42 +326,45 @@ void DocumentWorkspace::displayGeneric(const Document &document)
 
 void DocumentWorkspace::refreshDetails(const Document &document)
 {
-    while (m_inspector->count() > 0) {
-        QWidget *page = m_inspector->widget(0);
-        m_inspector->removeTab(0);
-        page->deleteLater();
+    const QList<QPair<QString, QString>> rows = {
+        {QStringLiteral("File"), QFileInfo(document.sourcePath).fileName()},
+        {QStringLiteral("Format"), document.format},
+        {QStringLiteral("Pages"), QString::number(document.pageCount())},
+        {QStringLiteral("Title"), document.metadata.title},
+        {QStringLiteral("Author"), document.metadata.author},
+        {QStringLiteral("Subject"), document.metadata.subject},
+        {QStringLiteral("Keywords"), document.metadata.keywords},
+        {QStringLiteral("Language"), document.metadata.language},
+        {QStringLiteral("Creator"), document.metadata.creator},
+        {QStringLiteral("Producer"), document.metadata.producer},
+        {QStringLiteral("Created"), document.metadata.created.isValid()
+            ? document.metadata.created.toString(Qt::TextDate) : QString()},
+        {QStringLiteral("Modified"), document.metadata.modified.isValid()
+            ? document.metadata.modified.toString(Qt::TextDate) : QString()},
+        {QStringLiteral("Location"), document.sourcePath},
+    };
+    QString html = QStringLiteral("<table cellspacing='0' cellpadding='4'>");
+    for (const auto &[label, value] : rows) {
+        html += QStringLiteral("<tr><td style='color:#76767C; padding-right:12px;'>%1</td>"
+                               "<td>%2</td></tr>")
+                    .arg(label.toHtmlEscaped(),
+                         (value.isEmpty() ? QStringLiteral("\u2014") : value).toHtmlEscaped());
+    }
+    html += QStringLiteral("</table>");
+    m_detailsView->setHtml(html);
+    m_textInspector->setPlainText(document.plainText());
+
+    if (document.format == QStringLiteral("pdf")) {
+        const OutlineExtraction extraction = DocumentOutline::extract(document.sourcePath);
+        m_outlinePanel->setOutline(extraction.items, extraction.unavailableReason);
+    } else {
+        m_outlinePanel->setOutline({}, QStringLiteral("An outline is only available for PDF documents."));
     }
 
-    auto *details = new QWidget(m_inspector);
-    auto *form = new QFormLayout(details);
-    form->setContentsMargins(12, 12, 12, 12);
-    form->setLabelAlignment(Qt::AlignLeft);
-    auto addRow = [form, details](const QString &label, const QString &value) {
-        auto *valueLabel = new QLabel(value.isEmpty() ? QStringLiteral("\u2014") : value, details);
-        valueLabel->setWordWrap(true);
-        valueLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        form->addRow(label, valueLabel);
-    };
-    addRow(QStringLiteral("File"), QFileInfo(document.sourcePath).fileName());
-    addRow(QStringLiteral("Format"), document.format);
-    addRow(QStringLiteral("Pages"), QString::number(document.pageCount()));
-    addRow(QStringLiteral("Title"), document.metadata.title);
-    addRow(QStringLiteral("Author"), document.metadata.author);
-    addRow(QStringLiteral("Subject"), document.metadata.subject);
-    addRow(QStringLiteral("Keywords"), document.metadata.keywords);
-    addRow(QStringLiteral("Language"), document.metadata.language);
-    addRow(QStringLiteral("Creator"), document.metadata.creator);
-    addRow(QStringLiteral("Producer"), document.metadata.producer);
-    addRow(QStringLiteral("Created"), document.metadata.created.isValid()
-        ? document.metadata.created.toString(Qt::TextDate) : QString());
-    addRow(QStringLiteral("Modified"), document.metadata.modified.isValid()
-        ? document.metadata.modified.toString(Qt::TextDate) : QString());
-    addRow(QStringLiteral("Location"), document.sourcePath);
-    m_inspector->addTab(details, QStringLiteral("Details"));
-
-    auto *textView = new QTextBrowser(m_inspector);
-    textView->setPlainText(document.plainText());
-    m_inspector->addTab(textView, QStringLiteral("Text"));
+    if (m_bookmarkPanel != nullptr) {
+        m_bookmarkPanel->setDocument(document.sourcePath);
+        m_bookmarkPanel->setCurrentPage(currentPage());
+    }
 }
 
 void DocumentWorkspace::clear()
@@ -354,10 +380,11 @@ void DocumentWorkspace::clear()
     m_searchField->clear();
     m_searchStatus->clear();
     m_viewerStack->setCurrentWidget(m_emptyView);
-    while (m_inspector->count() > 0) {
-        QWidget *page = m_inspector->widget(0);
-        m_inspector->removeTab(0);
-        page->deleteLater();
+    m_detailsView->clear();
+    m_textInspector->clear();
+    m_outlinePanel->clear();
+    if (m_bookmarkPanel != nullptr) {
+        m_bookmarkPanel->setDocument(QString());
     }
     emit documentCleared();
 }

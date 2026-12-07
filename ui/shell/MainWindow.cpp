@@ -1,10 +1,17 @@
 #include "MainWindow.h"
 
+#include "batch/queue/BatchQueue.h"
+#include "batch/scheduling/BatchScheduler.h"
+#include "core/domain/AccessibilityFinding.h"
 #include "core/domain/DocumentModel.h"
 #include "core/errors/Result.h"
+#include "core/services/BookmarkService.h"
 #include "core/services/SettingsService.h"
 #include "document/detection/FormatDetector.h"
 #include "formats/DocumentAdapter.h"
+#include "pdf/compression/PdfCompressor.h"
+#include "processing/accessibility/AccessibilityEngine.h"
+#include "processing/export/DocumentExporter.h"
 #include "services/DocumentService.h"
 #include "storage/filesystem/AppPaths.h"
 #include "ui/accessibility/AccessibilityPage.h"
@@ -47,7 +54,8 @@
 namespace averunie {
 
 MainWindow::MainWindow(DocumentService *documentService, SettingsService *settings,
-                       ThemeManager *themeManager, QWidget *parent)
+                       ThemeManager *themeManager, BookmarkService *bookmarkService,
+                       QWidget *parent)
     : QMainWindow(parent),
       m_documentService(documentService),
       m_settings(settings),
@@ -74,7 +82,7 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     setCentralWidget(central);
 
     m_homePage = new HomePage(m_pages);
-    m_workspace = new DocumentWorkspace(m_pages);
+    m_workspace = new DocumentWorkspace(bookmarkService, m_pages);
     m_readerPage = new ReaderPage(m_settings, m_pages);
     m_accessibilityPage = new AccessibilityPage(m_pages);
     m_ocrPage = new OcrPage(m_pages);
@@ -117,9 +125,133 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
                 m_workspace->goToPage(pageIndex);
             });
 
+    configureBatch();
     refreshHome();
     restoreWindowState();
     showSection(Section::Home);
+}
+
+void MainWindow::configureBatch()
+{
+    m_batchPage->setOperations({
+        {QStringLiteral("text"), QStringLiteral("Extract text")},
+        {QStringLiteral("html"), QStringLiteral("Export accessible HTML")},
+        {QStringLiteral("markdown"), QStringLiteral("Export Markdown")},
+        {QStringLiteral("json"), QStringLiteral("Export JSON")},
+        {QStringLiteral("accessibility"), QStringLiteral("Accessibility report")},
+        {QStringLiteral("compress"), QStringLiteral("Compress PDF")},
+    });
+
+    const QString defaultOutput = QDir(AppPaths::dataDirectory()).filePath(QStringLiteral("output"));
+    QDir().mkpath(defaultOutput);
+    m_batchPage->setOutputDirectory(defaultOutput);
+
+    m_batchPage->setProcessor(
+        [this](const BatchItem &item, BatchScheduler::ProgressCallback progress,
+               std::stop_token token) -> Result<QString> {
+            if (token.stop_requested()) {
+                return fail(QStringLiteral("The job was cancelled"));
+            }
+            progress(2);
+
+            auto registry = createDefaultFormatRegistry();
+            auto loaded = registry->load(item.inputPath);
+            if (!loaded) {
+                return std::unexpected(loaded.error());
+            }
+            const Document &document = *loaded;
+            progress(30);
+
+            const QFileInfo input(item.inputPath);
+            QString output = item.outputPath;
+            if (output.isEmpty()) {
+                output = QDir(input.absolutePath()).filePath(input.completeBaseName());
+            }
+            const QFileInfo outputInfo(output);
+            const QString base = outputInfo.absolutePath() + QLatin1Char('/')
+                + outputInfo.completeBaseName();
+
+            if (token.stop_requested()) {
+                return fail(QStringLiteral("The job was cancelled"));
+            }
+
+            if (item.operationId == QStringLiteral("compress")) {
+                CompressionRequest request;
+                request.inputPath = input.absoluteFilePath();
+                request.outputPath = base + QStringLiteral(".pdf");
+                if (QFileInfo(request.outputPath) == input) {
+                    request.outputPath = base + QStringLiteral("-compressed.pdf");
+                }
+                const QString presetName = m_settings->stringValue(
+                    SettingsService::kCompressionPreset, QStringLiteral("lossless"));
+                CompressionPreset preset = CompressionPreset::Lossless;
+                if (presetName == QStringLiteral("balanced")) {
+                    preset = CompressionPreset::Balanced;
+                } else if (presetName == QStringLiteral("small")) {
+                    preset = CompressionPreset::SmallFile;
+                } else if (presetName == QStringLiteral("maximum")) {
+                    preset = CompressionPreset::Maximum;
+                }
+                request.settings = CompressionSettings::forPreset(preset);
+                request.ghostscriptExecutable = m_settings->stringValue(
+                    SettingsService::kGhostscriptPath);
+
+                PdfCompressor compressor;
+                auto report = compressor.compress(request);
+                if (!report) {
+                    return std::unexpected(report.error());
+                }
+                progress(100);
+                return request.outputPath;
+            }
+
+            if (item.operationId == QStringLiteral("accessibility")) {
+                AccessibilityEngine engine;
+                const QVector<AccessibilityFinding> findings = engine.evaluate(document);
+                const QString reportPath = base + QStringLiteral(".accessibility.md");
+                QFile file(reportPath);
+                if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                    return fail(QStringLiteral("Could not write the accessibility report"),
+                                file.errorString());
+                }
+                QString text = QStringLiteral("# Accessibility report\n\nDocument: %1\n\n")
+                                   .arg(document.displayName);
+                text += QStringLiteral("| Rule | Status | Severity | Page | Evidence |\n")
+                    + QStringLiteral("| --- | --- | --- | --- | --- |\n");
+                for (const AccessibilityFinding &finding : findings) {
+                    text += QStringLiteral("| %1 | %2 | %3 | %4 | %5 |\n")
+                                 .arg(finding.ruleId, findingStatusName(finding.status),
+                                      findingSeverityName(finding.severity),
+                                      finding.pageIndex >= 0 ? QString::number(finding.pageIndex + 1)
+                                                             : QStringLiteral("document"),
+                                      QString(finding.evidence).replace(QLatin1Char('|'), QLatin1Char('/')));
+                }
+                text += QStringLiteral("\nThis automated report does not certify PDF/UA or any other ")
+                    + QStringLiteral("accessibility standard. Findings marked as needing review require ")
+                    + QStringLiteral("a person to decide.\n");
+                file.write(text.toUtf8());
+                progress(100);
+                return reportPath;
+            }
+
+            ExportFormat format = ExportFormat::PlainText;
+            if (item.operationId == QStringLiteral("html")) {
+                format = ExportFormat::AccessibleHtml;
+            } else if (item.operationId == QStringLiteral("markdown")) {
+                format = ExportFormat::Markdown;
+            } else if (item.operationId == QStringLiteral("json")) {
+                format = ExportFormat::Json;
+            }
+            const QString exportPath = base + QLatin1Char('.') + DocumentExporter::defaultExtension(format);
+            DocumentExporter exporter;
+            const ExportResult exportResult = exporter.exportDocument(document, format, exportPath);
+            if (!exportResult.succeeded()) {
+                return fail(QStringLiteral("Export failed"),
+                            exportResult.validation.failures.join(QStringLiteral("; ")));
+            }
+            progress(100);
+            return exportPath;
+        });
 }
 
 void MainWindow::createNavigation()

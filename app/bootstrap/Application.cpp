@@ -1,6 +1,7 @@
 #include "Application.h"
 
 #include "core/logging/Logger.h"
+#include "core/services/BookmarkService.h"
 #include "core/services/SettingsService.h"
 #include "formats/DocumentAdapter.h"
 #include "services/DocumentService.h"
@@ -36,6 +37,7 @@ bool Application::initialize()
     }
 
     m_settings = std::make_unique<SettingsService>(m_database.get());
+    m_bookmarkService = std::make_unique<BookmarkService>(m_database.get());
     m_formatRegistry = createDefaultFormatRegistry();
     m_documentService = std::make_unique<DocumentService>(m_formatRegistry.get(), m_database.get());
 
@@ -44,7 +46,7 @@ bool Application::initialize()
         m_settings->stringValue(SettingsService::kTheme, QStringLiteral("light"))));
 
     m_mainWindow = std::make_unique<MainWindow>(m_documentService.get(), m_settings.get(),
-                                                m_themeManager.get());
+                                                m_themeManager.get(), m_bookmarkService.get());
     m_mainWindow->show();
 
     if (!m_options.documentToOpen.isEmpty()) {
@@ -105,6 +107,7 @@ void Application::shutdown()
     m_mainWindow.reset();
     m_documentService.reset();
     m_formatRegistry.reset();
+    m_bookmarkService.reset();
     m_settings.reset();
     if (m_database != nullptr) {
         m_database->close();

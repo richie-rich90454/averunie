@@ -22,6 +22,10 @@ class QPdfView;
 
 namespace averunie {
 
+class BookmarkService;
+class BookmarkPanel;
+class OutlinePanel;
+
 /// The document canvas: a PDF viewer with thumbnails, search, zoom, and an
 /// inspector, plus a structural preview for non-PDF documents.
 class DocumentWorkspace : public QWidget
@@ -29,7 +33,8 @@ class DocumentWorkspace : public QWidget
     Q_OBJECT
 
 public:
-    explicit DocumentWorkspace(QWidget *parent = nullptr);
+    explicit DocumentWorkspace(BookmarkService *bookmarkService = nullptr,
+                               QWidget *parent = nullptr);
     ~DocumentWorkspace() override;
 
     void display(const Document &document);
@@ -80,9 +85,13 @@ private:
     QLineEdit *m_searchField = nullptr;
     QLabel *m_searchStatus = nullptr;
     QTextBrowser *m_textView = nullptr;
+    QTextBrowser *m_detailsView = nullptr;
+    QTextBrowser *m_textInspector = nullptr;
+    OutlinePanel *m_outlinePanel = nullptr;
+    BookmarkPanel *m_bookmarkPanel = nullptr;
+    BookmarkService *m_bookmarkService = nullptr;
     QLabel *m_imageView = nullptr;
     QWidget *m_emptyView = nullptr;
-    QToolButton *m_bookmarkButton = nullptr;
 
     int m_pendingThumbnail = 0;
     int m_thumbnailPageCount = 0;
