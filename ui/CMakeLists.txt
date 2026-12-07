@@ -1,6 +1,7 @@
 add_library(averunie_ui STATIC
     theme/ThemeManager.cpp
     shell/MainWindow.cpp
+    shell/ShortcutCatalog.cpp
     home/HomePage.cpp
     workspace/DocumentWorkspace.cpp
     settings/SettingsPage.cpp
@@ -25,6 +26,7 @@ qt_add_resources(averunie_ui "averunie_resources"
     FILES
         "${CMAKE_SOURCE_DIR}/resources/themes/light.qss"
         "${CMAKE_SOURCE_DIR}/resources/themes/dark.qss"
+        "${CMAKE_SOURCE_DIR}/resources/themes/highcontrast.qss"
         "${CMAKE_SOURCE_DIR}/resources/icons/averunie.svg"
         "${CMAKE_SOURCE_DIR}/resources/fonts/NotoSans-Regular.ttf"
         "${CMAKE_SOURCE_DIR}/resources/fonts/NotoSans-Medium.ttf"

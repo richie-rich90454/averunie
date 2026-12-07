@@ -2,6 +2,7 @@
     <qresource prefix="/">
         <file>themes/light.qss</file>
         <file>themes/dark.qss</file>
+        <file>themes/highcontrast.qss</file>
         <file>icons/averunie.svg</file>
         <file>fonts/NotoSans-Regular.ttf</file>
         <file>fonts/NotoSans-Medium.ttf</file>

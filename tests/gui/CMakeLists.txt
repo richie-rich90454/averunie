@@ -27,3 +27,11 @@ foreach(_averunie_gui_test IN ITEMS
     set_tests_properties(${_averunie_gui_test} PROPERTIES
         ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
 endforeach()
+
+qt_add_executable(averunie_gui_high_contrast_theme_test HighContrastThemeTest.cpp)
+target_link_libraries(averunie_gui_high_contrast_theme_test PRIVATE
+    averunie_ui Qt6::Widgets Qt6::Test)
+add_test(NAME averunie_gui_high_contrast_theme_test COMMAND averunie_gui_high_contrast_theme_test)
+set_target_properties(averunie_gui_high_contrast_theme_test PROPERTIES WIN32_EXECUTABLE FALSE)
+set_tests_properties(averunie_gui_high_contrast_theme_test PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")

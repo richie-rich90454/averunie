@@ -21,6 +21,7 @@
 #include "ui/pdf/PdfToolsPage.h"
 #include "ui/reader/ReaderPage.h"
 #include "ui/settings/SettingsPage.h"
+#include "ui/shell/ShortcutCatalog.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/workspace/DocumentWorkspace.h"
 
@@ -83,7 +84,7 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
 
     m_homePage = new HomePage(m_pages);
     m_workspace = new DocumentWorkspace(bookmarkService, m_pages);
-    m_readerPage = new ReaderPage(m_settings, m_pages);
+    m_readerPage = new ReaderPage(m_settings, m_pages, bookmarkService);
     m_accessibilityPage = new AccessibilityPage(m_pages);
     m_ocrPage = new OcrPage(m_pages);
     m_pdfToolsPage = new PdfToolsPage(m_pages);
@@ -298,6 +299,7 @@ void MainWindow::createMenus()
     QMenu *themeMenu = viewMenu->addMenu(QStringLiteral("Theme"));
     for (const auto &[label, theme] : {QPair<QString, Theme>{QStringLiteral("Light"), Theme::Light},
                                       {QStringLiteral("Dark"), Theme::Dark},
+                                      {QStringLiteral("High contrast"), Theme::HighContrast},
                                       {QStringLiteral("Follow system"), Theme::System}}) {
         QAction *action = themeMenu->addAction(label);
         action->setCheckable(true);
@@ -308,6 +310,40 @@ void MainWindow::createMenus()
             m_settingsPage->reload();
         });
     }
+
+    QMenu *goMenu = menuBar()->addMenu(QStringLiteral("Go"));
+    ShortcutCatalog catalog = ShortcutCatalog::defaultCatalog();
+    QAction *nextPageAction = goMenu->addAction(QStringLiteral("Next page"));
+    QAction *previousPageAction = goMenu->addAction(QStringLiteral("Previous page"));
+    goMenu->addSeparator();
+    QAction *zoomInAction = goMenu->addAction(QStringLiteral("Zoom in"));
+    QAction *zoomOutAction = goMenu->addAction(QStringLiteral("Zoom out"));
+    QAction *fitWidthAction = goMenu->addAction(QStringLiteral("Fit width"));
+    QAction *fitPageAction = goMenu->addAction(QStringLiteral("Fit page"));
+    goMenu->addSeparator();
+    QAction *ocrAction = goMenu->addAction(QStringLiteral("Text recognition workspace"));
+    QAction *batchAction = goMenu->addAction(QStringLiteral("Batch workspace"));
+    QAction *settingsAction = goMenu->addAction(QStringLiteral("Settings"));
+
+    catalog.registerAction(QStringLiteral("nextPage"), nextPageAction);
+    catalog.registerAction(QStringLiteral("previousPage"), previousPageAction);
+    catalog.registerAction(QStringLiteral("zoomIn"), zoomInAction);
+    catalog.registerAction(QStringLiteral("zoomOut"), zoomOutAction);
+    catalog.registerAction(QStringLiteral("fitWidth"), fitWidthAction);
+    catalog.registerAction(QStringLiteral("fitPage"), fitPageAction);
+    catalog.registerAction(QStringLiteral("startOcr"), ocrAction);
+    catalog.registerAction(QStringLiteral("startBatch"), batchAction);
+    catalog.registerAction(QStringLiteral("settings"), settingsAction);
+
+    connect(nextPageAction, &QAction::triggered, m_workspace, &DocumentWorkspace::nextPage);
+    connect(previousPageAction, &QAction::triggered, m_workspace, &DocumentWorkspace::previousPage);
+    connect(zoomInAction, &QAction::triggered, m_workspace, &DocumentWorkspace::zoomIn);
+    connect(zoomOutAction, &QAction::triggered, m_workspace, &DocumentWorkspace::zoomOut);
+    connect(fitWidthAction, &QAction::triggered, m_workspace, &DocumentWorkspace::fitWidth);
+    connect(fitPageAction, &QAction::triggered, m_workspace, &DocumentWorkspace::fitPage);
+    connect(ocrAction, &QAction::triggered, this, [this]() { showSection(Section::Ocr); });
+    connect(batchAction, &QAction::triggered, this, [this]() { showSection(Section::Batch); });
+    connect(settingsAction, &QAction::triggered, this, [this]() { showSection(Section::Settings); });
 
     QMenu *helpMenu = menuBar()->addMenu(QStringLiteral("Help"));
     QAction *aboutAction = helpMenu->addAction(QStringLiteral("About Averunie"));

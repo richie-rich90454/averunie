@@ -94,6 +94,7 @@ void SettingsPage::buildUi()
     m_themeCombo = new QComboBox(content);
     m_themeCombo->addItem(QStringLiteral("Light"), QStringLiteral("light"));
     m_themeCombo->addItem(QStringLiteral("Dark"), QStringLiteral("dark"));
+    m_themeCombo->addItem(QStringLiteral("High contrast"), QStringLiteral("contrast"));
     m_themeCombo->addItem(QStringLiteral("Follow system"), QStringLiteral("system"));
     appearance->addRow(QStringLiteral("Theme"), m_themeCombo);
 
