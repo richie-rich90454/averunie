@@ -9,6 +9,8 @@ add_library(averunie_ui STATIC
     ocr/OcrPage.cpp
     pdf/PdfToolsPage.cpp
     batch/BatchPage.cpp
+    components/BookmarkPanel.cpp
+    components/OutlinePanel.cpp
 )
 
 target_include_directories(averunie_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

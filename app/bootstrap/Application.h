@@ -10,6 +10,7 @@ class QApplication;
 
 namespace averunie {
 
+class BookmarkService;
 class Database;
 class DocumentService;
 class FormatRegistry;
@@ -38,6 +39,7 @@ private:
     ApplicationOptions m_options;
     std::unique_ptr<Database> m_database;
     std::unique_ptr<SettingsService> m_settings;
+    std::unique_ptr<BookmarkService> m_bookmarkService;
     std::unique_ptr<FormatRegistry> m_formatRegistry;
     std::unique_ptr<DocumentService> m_documentService;
     std::unique_ptr<ThemeManager> m_themeManager;
