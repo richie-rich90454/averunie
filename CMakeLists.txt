@@ -66,7 +66,7 @@ endif()
 # SQLite is used through its native C API. The public-domain amalgamation is
 # vendored so that the build never depends on a system SQLite installation.
 if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite/sqlite3.c")
-    message(FATAL_ERROR "The vendored SQLite amalgamation is missing. Run tools/deps/fetch-dependencies.ps1.")
+    message(FATAL_ERROR "The vendored SQLite amalgamation is missing from third_party/sqlite. Restore it from the official SQLite amalgamation release (see third_party/sqlite/LICENSE.txt).")
 endif()
 
 add_library(averunie_sqlite STATIC third_party/sqlite/sqlite3.c)
