@@ -3,15 +3,21 @@
 #include <QAbstractTableModel>
 #include <QComboBox>
 #include <QDir>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QItemSelectionModel>
+#include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QStandardItemModel>
 #include <QTableView>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -19,6 +25,9 @@
 #include <algorithm>
 #include <functional>
 #include <utility>
+
+#include "batch/operations/BatchOperationProcessor.h"
+#include "batch/reporting/BatchReport.h"
 
 namespace averunie {
 
@@ -82,8 +91,11 @@ public:
                 const QString suffix = QFileInfo(item.inputPath).suffix();
                 return suffix.isEmpty() ? QStringLiteral("Unknown") : suffix.toUpper();
             }
-            case OperationColumn:
-                return item.operationId;
+            case OperationColumn: {
+                const std::optional<BatchOperation> operation =
+                    BatchOperationCatalog::find(item.operationId);
+                return operation ? operation->displayName : item.operationId;
+            }
             case ProgressColumn:
                 return QStringLiteral("%1%").arg(item.progress);
             case StatusColumn:
@@ -146,8 +158,12 @@ BatchPage::BatchPage(QWidget *parent) : QWidget(parent)
     m_queue = new BatchQueue(this);
     m_scheduler = new BatchScheduler(m_queue, this);
     buildUi();
+    populateCatalog();
 
-    connect(m_queue, &BatchQueue::changed, this, [this] { m_progressTimer->start(); });
+    connect(m_queue, &BatchQueue::changed, this, [this] {
+        m_progressTimer->start();
+        updateItemDetails();
+    });
     connect(m_progressTimer, &QTimer::timeout, this, [this] {
         updateOverallProgress();
         updateActionState();
@@ -157,6 +173,7 @@ BatchPage::BatchPage(QWidget *parent) : QWidget(parent)
     connect(m_scheduler, &BatchScheduler::finished, this, [this](bool) {
         m_pauseButton->setText(tr("Pause"));
         updateOverallProgress();
+        updateItemDetails();
         updateActionState();
     });
 
@@ -176,8 +193,10 @@ void BatchPage::buildUi()
     auto *addFilesButton = new QPushButton(tr("Add files"), this);
     auto *addDirectoryButton = new QPushButton(tr("Add directory"), this);
     m_operationCombo = new QComboBox(this);
-    m_operationCombo->setEditable(true);
-    m_operationCombo->setMinimumWidth(150);
+    m_operationCombo->setAccessibleName(tr("Batch operation"));
+    m_operationCombo->setMinimumWidth(190);
+    m_operationInfoLabel = new QLabel(this);
+    m_operationInfoLabel->setObjectName(QStringLiteral("operationInfoLabel"));
     m_outputEdit = new QLineEdit(this);
     m_outputEdit->setPlaceholderText(tr("Output directory (optional)"));
     m_outputEdit->setAccessibleName(tr("Output directory"));
@@ -192,6 +211,7 @@ void BatchPage::buildUi()
     sourceRow->addSpacing(8);
     sourceRow->addWidget(new QLabel(tr("Operation"), this));
     sourceRow->addWidget(m_operationCombo);
+    sourceRow->addWidget(m_operationInfoLabel);
     sourceRow->addSpacing(8);
     sourceRow->addWidget(m_outputEdit, 1);
     sourceRow->addWidget(browseOutputButton);
@@ -204,6 +224,9 @@ void BatchPage::buildUi()
     m_cancelButton = new QPushButton(tr("Cancel"), this);
     m_retryButton = new QPushButton(tr("Retry failed"), this);
     m_removeButton = new QPushButton(tr("Remove"), this);
+    m_saveQueueButton = new QPushButton(tr("Save queue"), this);
+    m_loadQueueButton = new QPushButton(tr("Load queue"), this);
+    m_saveReportButton = new QPushButton(tr("Save report"), this);
     m_overallProgress = new QProgressBar(this);
     m_overallProgress->setRange(0, 100);
     m_overallProgress->setTextVisible(true);
@@ -214,6 +237,9 @@ void BatchPage::buildUi()
     controlRow->addWidget(m_cancelButton);
     controlRow->addWidget(m_retryButton);
     controlRow->addWidget(m_removeButton);
+    controlRow->addWidget(m_saveQueueButton);
+    controlRow->addWidget(m_loadQueueButton);
+    controlRow->addWidget(m_saveReportButton);
     controlRow->addSpacing(10);
     controlRow->addWidget(m_overallProgress, 1);
     controlRow->addWidget(m_overallLabel);
@@ -233,6 +259,15 @@ void BatchPage::buildUi()
     m_table->horizontalHeader()->setSectionResizeMode(BatchTableModel::OutputColumn,
                                                      QHeaderView::Stretch);
     layout->addWidget(m_table, 1);
+
+    m_detailsView = new QPlainTextEdit(this);
+    m_detailsView->setObjectName(QStringLiteral("itemDetailsView"));
+    m_detailsView->setAccessibleName(tr("Item details"));
+    m_detailsView->setReadOnly(true);
+    m_detailsView->setMaximumHeight(140);
+    m_detailsView->setPlaceholderText(
+        tr("Select an item to see its validation summary and error."));
+    layout->addWidget(m_detailsView);
 
     m_progressTimer = new QTimer(this);
     m_progressTimer->setSingleShot(true);
@@ -256,7 +291,10 @@ void BatchPage::buildUi()
     });
     connect(m_concurrencySpin, &QSpinBox::valueChanged, m_scheduler,
             &BatchScheduler::setConcurrency);
+    connect(m_operationCombo, &QComboBox::currentIndexChanged, this,
+            [this](int) { updateOperationDetails(); });
     connect(m_startButton, &QPushButton::clicked, this, [this] {
+        ensureProcessor();
         m_scheduler->start();
         m_pauseButton->setText(tr("Pause"));
         updateActionState();
@@ -295,10 +333,130 @@ void BatchPage::buildUi()
         }
         updateActionState();
     });
+    connect(m_saveQueueButton, &QPushButton::clicked, this, [this] {
+        const QString directory =
+            outputDirectory().isEmpty() ? QDir::homePath() : outputDirectory();
+        QString path = QFileDialog::getSaveFileName(
+            this, tr("Save queue"), QDir(directory).filePath(QStringLiteral("batch-queue.json")),
+            tr("Batch queue (*.json)"));
+        if (path.isEmpty()) {
+            return;
+        }
+        if (QFileInfo(path).suffix().isEmpty()) {
+            path += QStringLiteral(".json");
+        }
+        const Status status = m_queue->save(path);
+        if (!status) {
+            QMessageBox::warning(this, tr("Save queue"), status.error().toString());
+        }
+    });
+    connect(m_loadQueueButton, &QPushButton::clicked, this, [this] {
+        const QString directory =
+            outputDirectory().isEmpty() ? QDir::homePath() : outputDirectory();
+        const QString path = QFileDialog::getOpenFileName(
+            this, tr("Load queue"), directory, tr("Batch queue (*.json);;All files (*)"));
+        if (path.isEmpty()) {
+            return;
+        }
+        const Status status = m_queue->load(path);
+        if (!status) {
+            QMessageBox::warning(this, tr("Load queue"), status.error().toString());
+        }
+        updateOverallProgress();
+        updateActionState();
+    });
+    connect(m_saveReportButton, &QPushButton::clicked, this, [this] {
+        const QString directory =
+            outputDirectory().isEmpty() ? QDir::homePath() : outputDirectory();
+        QString selectedFilter = tr("Markdown (*.md)");
+        QString path = QFileDialog::getSaveFileName(
+            this, tr("Save batch report"),
+            QDir(directory).filePath(QStringLiteral("batch-report.md")),
+            tr("Markdown (*.md);;JSON (*.json)"), &selectedFilter);
+        if (path.isEmpty()) {
+            return;
+        }
+        if (QFileInfo(path).suffix().isEmpty()) {
+            path += selectedFilter.contains(QStringLiteral("JSON")) ? QStringLiteral(".json")
+                                                                    : QStringLiteral(".md");
+        }
+        if (!saveReport(path)) {
+            QMessageBox::warning(this, tr("Save report"),
+                                 tr("The report could not be written to %1.").arg(path));
+        }
+    });
+
+    connect(m_table->selectionModel(), &QItemSelectionModel::currentRowChanged, this,
+            [this](const QModelIndex &, const QModelIndex &) { updateItemDetails(); });
+}
+
+void BatchPage::populateCatalog()
+{
+    const QString previous = currentOperationId();
+    m_operations = BatchOperationCatalog::operations();
+    m_operationCombo->clear();
+
+    auto *model = qobject_cast<QStandardItemModel *>(m_operationCombo->model());
+    int firstAvailable = -1;
+    int restore = -1;
+    for (const BatchOperation &operation : m_operations) {
+        QString reason;
+        const bool available = BatchOperationCatalog::isAvailable(operation, &reason);
+        m_operationCombo->addItem(operation.displayName, operation.id);
+        const int index = m_operationCombo->count() - 1;
+
+        if (model != nullptr) {
+            if (QStandardItem *item = model->item(index)) {
+                item->setEnabled(available);
+                item->setToolTip(available
+                    ? operation.description
+                    : tr("%1 is unavailable: %2").arg(operation.displayName, reason));
+            }
+        }
+        if (available && firstAvailable < 0) {
+            firstAvailable = index;
+        }
+        if (operation.id == previous) {
+            restore = index;
+        }
+    }
+
+    if (restore >= 0) {
+        m_operationCombo->setCurrentIndex(restore);
+    } else if (firstAvailable >= 0) {
+        m_operationCombo->setCurrentIndex(firstAvailable);
+    }
+    updateOperationDetails();
+}
+
+void BatchPage::updateOperationDetails()
+{
+    const std::optional<BatchOperation> operation =
+        BatchOperationCatalog::find(currentOperationId());
+    if (!operation) {
+        m_operationInfoLabel->clear();
+        m_operationInfoLabel->setToolTip({});
+        m_operationCombo->setToolTip({});
+        updateActionState();
+        return;
+    }
+
+    QString reason;
+    const bool available = BatchOperationCatalog::isAvailable(*operation, &reason);
+    m_operationInfoLabel->setText(tr("Output: .%1 · %2")
+                                     .arg(operation->outputExtension,
+                                          batchInputKindName(operation->inputKind)));
+    const QString tooltip = available
+        ? operation->description
+        : tr("%1 is unavailable: %2").arg(operation->displayName, reason);
+    m_operationInfoLabel->setToolTip(tooltip);
+    m_operationCombo->setToolTip(tooltip);
+    updateActionState();
 }
 
 void BatchPage::setProcessor(Processor processor)
 {
+    m_processorOverride = static_cast<bool>(processor);
     m_scheduler->setProcessor(std::move(processor));
     updateActionState();
 }
@@ -311,13 +469,12 @@ void BatchPage::setOperations(const QList<QPair<QString, QString>> &operations)
         m_operationCombo->addItem(operation.second, operation.first);
     }
     if (!current.isEmpty()) {
-        const int index = m_operationCombo->findText(current);
+        const int index = m_operationCombo->findData(current);
         if (index >= 0) {
             m_operationCombo->setCurrentIndex(index);
-        } else {
-            m_operationCombo->setCurrentText(current);
         }
     }
+    updateOperationDetails();
 }
 
 void BatchPage::setOutputDirectory(const QString &path)
@@ -337,6 +494,21 @@ QString BatchPage::currentOperationId() const
 QString BatchPage::outputDirectory() const
 {
     return m_outputEdit->text().trimmed();
+}
+
+void BatchPage::ensureProcessor()
+{
+    if (m_processorOverride) {
+        return;
+    }
+    const QString output = outputDirectory();
+    m_scheduler->setProcessor(
+        [output](BatchItem &item, BatchScheduler::ProgressCallback progress,
+                 std::stop_token token) -> Result<QString> {
+            const BatchScheduler::Processor processor =
+                BatchOperationProcessor::create(item.operationId, output);
+            return processor(item, progress, token);
+        });
 }
 
 void BatchPage::addFiles(const QStringList &paths)
@@ -359,6 +531,23 @@ void BatchPage::addDirectory(const QString &path)
     updateActionState();
 }
 
+bool BatchPage::saveReport(const QString &path)
+{
+    const BatchReport report = BatchReport::aggregate(m_queue->items());
+    QByteArray bytes;
+    if (QFileInfo(path).suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0) {
+        bytes = QJsonDocument(report.toJson()).toJson(QJsonDocument::Indented);
+    } else {
+        bytes = report.toMarkdown().toUtf8();
+    }
+
+    QFile file(path);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+        return false;
+    }
+    return file.write(bytes) == bytes.size();
+}
+
 void BatchPage::updateOverallProgress()
 {
     const QVector<BatchItem> &items = m_queue->items();
@@ -374,6 +563,42 @@ void BatchPage::updateOverallProgress()
     m_overallLabel->setText(tr("%1 of %2 finished").arg(finished).arg(items.size()));
 }
 
+void BatchPage::updateItemDetails()
+{
+    if (m_detailsView == nullptr || m_table == nullptr || m_table->selectionModel() == nullptr) {
+        return;
+    }
+    const QModelIndex current = m_table->selectionModel()->currentIndex();
+    if (!current.isValid() || current.row() < 0 || current.row() >= m_queue->count()) {
+        m_detailsView->clear();
+        return;
+    }
+
+    const BatchItem &item = m_queue->items().at(current.row());
+    QString operation = item.operationId;
+    if (const std::optional<BatchOperation> found =
+            BatchOperationCatalog::find(item.operationId)) {
+        operation = found->displayName;
+    }
+
+    QStringList lines;
+    lines << tr("File: %1").arg(item.inputPath);
+    lines << tr("Operation: %1").arg(operation);
+    lines << tr("Status: %1").arg(batchStatusToString(item.status));
+    if (!item.outputPath.isEmpty()) {
+        lines << tr("Output: %1").arg(item.outputPath);
+    }
+    lines << tr("Validation: %1")
+                 .arg(item.validationSummary.isEmpty() ? tr("No validation summary")
+                                                       : item.validationSummary);
+    lines << tr("Error: %1")
+                 .arg(item.errorMessage.isEmpty() ? tr("No error") : item.errorMessage);
+    if (item.durationMs > 0) {
+        lines << tr("Duration: %1 ms").arg(item.durationMs);
+    }
+    m_detailsView->setPlainText(lines.join(QLatin1Char('\n')));
+}
+
 void BatchPage::updateActionState()
 {
     const QVector<BatchItem> &items = m_queue->items();
@@ -384,8 +609,18 @@ void BatchPage::updateActionState()
     const bool hasFailed = std::any_of(items.begin(), items.end(), [](const BatchItem &item) {
         return item.status == BatchStatus::Failed;
     });
+    const bool operationsRunnable =
+        std::all_of(items.begin(), items.end(), [](const BatchItem &item) {
+            if (item.status != BatchStatus::Queued) {
+                return true;
+            }
+            const std::optional<BatchOperation> operation =
+                BatchOperationCatalog::find(item.operationId);
+            return operation && BatchOperationCatalog::isAvailable(*operation);
+        });
 
-    m_startButton->setEnabled(m_scheduler->hasProcessor() && !running && hasQueued);
+    m_startButton->setEnabled((m_processorOverride || operationsRunnable) && !running
+                              && hasQueued);
     m_pauseButton->setEnabled(running);
     m_cancelButton->setEnabled(running);
     m_retryButton->setEnabled(hasFailed);

@@ -3,14 +3,17 @@
 #include <QList>
 #include <QPair>
 #include <QStringList>
+#include <QVector>
 #include <QWidget>
 
+#include "batch/operations/BatchOperationCatalog.h"
 #include "batch/queue/BatchQueue.h"
 #include "batch/scheduling/BatchScheduler.h"
 
 class QComboBox;
 class QLabel;
 class QLineEdit;
+class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
 class QSpinBox;
@@ -23,8 +26,9 @@ class BatchTableModel;
 
 /// Batch workspace: queue, scheduling controls, and live per-item progress.
 ///
-/// The page owns the queue and the scheduler but knows nothing about PDF, OCR,
-/// or any other processing backend: the caller installs a processor callback.
+/// The operation list comes from BatchOperationCatalog and the default
+/// processor is built from it when a run starts. A caller may still install
+/// its own processor (tests, embedders) and that override is used instead.
 class BatchPage : public QWidget
 {
     Q_OBJECT
@@ -36,18 +40,28 @@ public:
     ~BatchPage() override;
 
     void setProcessor(Processor processor);
+    /// Legacy override kept for callers that supply their own operation ids.
+    /// Without it the page shows the real catalog.
     void setOperations(const QList<QPair<QString, QString>> &operations);
     void setOutputDirectory(const QString &path);
     void addFiles(const QStringList &paths);
     void addDirectory(const QString &path);
+
+    /// Writes the current queue as a BatchReport. The suffix selects the
+    /// format: `.json` writes JSON, anything else writes Markdown.
+    bool saveReport(const QString &path);
 
     [[nodiscard]] BatchQueue *queue() const { return m_queue; }
     [[nodiscard]] BatchScheduler *scheduler() const { return m_scheduler; }
 
 private:
     void buildUi();
+    void populateCatalog();
+    void updateOperationDetails();
     void updateOverallProgress();
     void updateActionState();
+    void updateItemDetails();
+    void ensureProcessor();
     [[nodiscard]] QString currentOperationId() const;
     [[nodiscard]] QString outputDirectory() const;
 
@@ -55,17 +69,25 @@ private:
     BatchScheduler *m_scheduler = nullptr;
     BatchTableModel *m_model = nullptr;
 
+    QVector<BatchOperation> m_operations;
+    bool m_processorOverride = false;
+
     QTableView *m_table = nullptr;
     QComboBox *m_operationCombo = nullptr;
+    QLabel *m_operationInfoLabel = nullptr;
     QLineEdit *m_outputEdit = nullptr;
     QSpinBox *m_concurrencySpin = nullptr;
     QProgressBar *m_overallProgress = nullptr;
     QLabel *m_overallLabel = nullptr;
+    QPlainTextEdit *m_detailsView = nullptr;
     QPushButton *m_startButton = nullptr;
     QPushButton *m_pauseButton = nullptr;
     QPushButton *m_cancelButton = nullptr;
     QPushButton *m_retryButton = nullptr;
     QPushButton *m_removeButton = nullptr;
+    QPushButton *m_saveReportButton = nullptr;
+    QPushButton *m_saveQueueButton = nullptr;
+    QPushButton *m_loadQueueButton = nullptr;
     QTimer *m_progressTimer = nullptr;
 };
 
