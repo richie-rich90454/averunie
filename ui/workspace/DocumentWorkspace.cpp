@@ -14,6 +14,11 @@
 
 #include <functional>
 
+#include <chrono>
+#include <exception>
+#include <thread>
+#include <utility>
+
 #include <QComboBox>
 #include <QFileInfo>
 #include <QFont>
@@ -123,6 +128,9 @@ constexpr int kStructurePageRole = Qt::UserRole;
 /// The inspector is a summary, not a full dump: very large tagged files stay
 /// responsive because only the first rows are materialized.
 constexpr int kMaxStructureRows = 2000;
+/// A page label read that takes longer is abandoned: a malformed PDF must not
+/// pin a worker thread or a result slot forever.
+constexpr int kPageLabelTimeoutMs = 5000;
 
 QString orDash(const QString &text)
 {
@@ -656,7 +664,7 @@ void DocumentWorkspace::displayPdf(const Document &document)
     m_searchModel->setDocument(m_pdfDocument);
     m_pdfView->setDocument(m_pdfDocument);
     m_pdfView->pageNavigator()->jump(0, QPointF(), 0);
-    loadPageLabels(document.sourcePath);
+    requestPageLabels(document.sourcePath);
     applyLayoutMode();
     Q_UNUSED(document);
 #else
@@ -912,6 +920,7 @@ void DocumentWorkspace::showStructureMessage(const QString &message)
 
 void DocumentWorkspace::releasePdfViews()
 {
+    cancelPageLabels();
 #ifdef AVERUNIE_HAVE_QT_PDF
     m_spreadActive = false;
     if (m_spreadView != nullptr) {
@@ -1214,19 +1223,144 @@ void DocumentWorkspace::findPrevious()
 #endif
 }
 
-void DocumentWorkspace::loadPageLabels(const QString &path)
+void DocumentWorkspace::requestPageLabels(const QString &path)
 {
+    cancelPageLabels();
     m_pageLabels = {};
-    PageLabelRequest request;
-    request.path = path;
-    const Result<PageLabelMapping> result = PageLabelReader::read(request);
-    if (result) {
-        m_pageLabels = *result;
-    } else {
-        m_pageLabels.inspected = false;
-        m_pageLabels.reason = result.error().toString();
+    if (PageLabelReader::isAvailable()) {
+        m_pageLabels.reason = QStringLiteral("Reading page labels\u2026");
     }
     updatePageLabelDisplay();
+
+    if (path.trimmed().isEmpty()) {
+        return;
+    }
+
+    auto job = std::make_shared<PageLabelJob>();
+    m_pageLabelJob = job;
+    const int generation = m_pageLabelGeneration;
+
+    m_pageLabelThread = std::jthread([this, job, generation, path](const std::stop_token stop) {
+        if (stop.stop_requested()) {
+            return;
+        }
+        // The qpdf read cannot be interrupted, so it runs on a nested thread:
+        // this supervisor waits for it with a deadline and then returns, which
+        // keeps document changes and shutdown from blocking on it. The reader
+        // only touches `job`, never this widget.
+        std::thread([job, path] {
+            PageLabelMapping mapping;
+            try {
+                PageLabelRequest request;
+                request.path = path;
+                const Result<PageLabelMapping> result = PageLabelReader::read(request);
+                if (result) {
+                    mapping = *result;
+                } else {
+                    mapping.inspected = false;
+                    mapping.reason = result.error().toString();
+                }
+            } catch (const std::exception &exception) {
+                mapping = {};
+                mapping.inspected = false;
+                mapping.reason = QString::fromUtf8(exception.what());
+            } catch (...) {
+                mapping = {};
+                mapping.inspected = false;
+                mapping.reason = QStringLiteral("The page labels could not be read.");
+            }
+            {
+                std::lock_guard<std::mutex> lock(job->mutex);
+                if (job->abandoned) {
+                    return;
+                }
+                job->mapping = std::move(mapping);
+                job->done = true;
+            }
+            job->condition.notify_all();
+        }).detach();
+
+        bool completed = false;
+        {
+            std::unique_lock<std::mutex> lock(job->mutex);
+            completed = job->condition.wait_for(
+                lock, stop, std::chrono::milliseconds(kPageLabelTimeoutMs),
+                [&job] { return job->done; });
+            if (!completed) {
+                job->abandoned = true;
+            }
+        }
+        if (stop.stop_requested()) {
+            return;
+        }
+
+        PageLabelMapping mapping;
+        if (completed) {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            mapping = job->mapping;
+        }
+        QMetaObject::invokeMethod(
+            this,
+            [this, generation, completed, mapping = std::move(mapping)]() mutable {
+                if (generation != m_pageLabelGeneration) {
+                    return;
+                }
+                if (completed) {
+                    m_pageLabels = std::move(mapping);
+                } else {
+                    m_pageLabels = {};
+                    m_pageLabels.inspected = false;
+                    m_pageLabels.reason = QStringLiteral(
+                        "Reading page labels took too long, so pages use their physical numbers.");
+                }
+                updatePageLabelDisplay();
+                refreshThumbnailLabels();
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void DocumentWorkspace::cancelPageLabels()
+{
+    ++m_pageLabelGeneration;
+    if (m_pageLabelThread.joinable()) {
+        m_pageLabelThread.request_stop();
+    }
+    if (m_pageLabelJob) {
+        {
+            std::lock_guard<std::mutex> lock(m_pageLabelJob->mutex);
+            m_pageLabelJob->abandoned = true;
+        }
+        m_pageLabelJob->condition.notify_all();
+    }
+    if (m_pageLabelThread.joinable()) {
+        m_pageLabelThread.join();
+    }
+    m_pageLabelJob.reset();
+}
+
+QString DocumentWorkspace::thumbnailText(int page) const
+{
+    const QString physical = QString::number(page + 1);
+    const QString label = m_pageLabels.inspected && !m_pageLabels.isEmpty()
+        ? m_pageLabels.labelForPage(page)
+        : QString();
+    QString text = QStringLiteral("Page %1").arg(physical);
+    if (!label.isEmpty() && label != physical) {
+        text += QStringLiteral(" \u00b7 %1").arg(label);
+    }
+    return text;
+}
+
+void DocumentWorkspace::refreshThumbnailLabels()
+{
+    if (m_thumbnailList == nullptr) {
+        return;
+    }
+    for (int row = 0; row < m_thumbnailList->count(); ++row) {
+        QListWidgetItem *item = m_thumbnailList->item(row);
+        item->setText(thumbnailText(item->data(Qt::UserRole).toInt()));
+    }
 }
 
 void DocumentWorkspace::updatePageLabelDisplay()
@@ -1288,15 +1422,8 @@ void DocumentWorkspace::renderNextThumbnail()
     if (!pointSize.isEmpty()) {
         const QSize target(136, qMax(1, int(136.0 * pointSize.height() / pointSize.width())));
         const QImage image = m_pdfDocument->render(page, target);
-        const QString physical = QString::number(page + 1);
-        const QString label = m_pageLabels.inspected && !m_pageLabels.isEmpty()
-            ? m_pageLabels.labelForPage(page)
-            : QString();
-        QString text = QStringLiteral("Page %1").arg(physical);
-        if (!label.isEmpty() && label != physical) {
-            text += QStringLiteral(" \u00b7 %1").arg(label);
-        }
-        auto *item = new QListWidgetItem(QIcon(QPixmap::fromImage(image)), text);
+        auto *item = new QListWidgetItem(QIcon(QPixmap::fromImage(image)), thumbnailText(page));
+        item->setData(Qt::UserRole, page);
         m_thumbnailList->addItem(item);
     }
     scheduleThumbnails();

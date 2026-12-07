@@ -3,6 +3,9 @@
 #include <QWidget>
 
 #include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <thread>
 
 #include "core/domain/DocumentModel.h"
@@ -90,7 +93,10 @@ private:
     void displayPdf(const Document &document);
     void displayGeneric(const Document &document);
     void refreshDetails(const Document &document);
-    void loadPageLabels(const QString &path);
+    void requestPageLabels(const QString &path);
+    void cancelPageLabels();
+    void refreshThumbnailLabels();
+    [[nodiscard]] QString thumbnailText(int page) const;
     void updatePageLabelDisplay();
     void scheduleThumbnails();
     void renderNextThumbnail();
@@ -148,6 +154,20 @@ private:
     int m_structureGeneration = 0;
     QString m_pendingStructurePath;
     bool m_structurePending = false;
+
+    // Page labels are read off the GUI thread too. The job is shared with the
+    // reader so an abandoned read can finish without touching this widget.
+    struct PageLabelJob
+    {
+        std::mutex mutex;
+        std::condition_variable_any condition;
+        bool done = false;
+        bool abandoned = false;
+        PageLabelMapping mapping;
+    };
+    std::jthread m_pageLabelThread;
+    std::shared_ptr<PageLabelJob> m_pageLabelJob;
+    int m_pageLabelGeneration = 0;
 
 #ifdef AVERUNIE_HAVE_QT_PDF
     QPdfDocument *m_pdfDocument = nullptr;
