@@ -6,6 +6,7 @@
 #include <thread>
 
 #include "core/domain/DocumentModel.h"
+#include "pdf/attachments/PageLabels.h"
 
 class QComboBox;
 class QHBoxLayout;
@@ -89,6 +90,8 @@ private:
     void displayPdf(const Document &document);
     void displayGeneric(const Document &document);
     void refreshDetails(const Document &document);
+    void loadPageLabels(const QString &path);
+    void updatePageLabelDisplay();
     void scheduleThumbnails();
     void renderNextThumbnail();
 
@@ -109,7 +112,9 @@ private:
     QLabel *m_documentTitle = nullptr;
     QLabel *m_documentSubtitle = nullptr;
     QSpinBox *m_pageSpin = nullptr;
+    QLabel *m_pageLabelLabel = nullptr;
     QLabel *m_pageCountLabel = nullptr;
+    PageLabelMapping m_pageLabels;
     QComboBox *m_layoutSelector = nullptr;
     QLineEdit *m_searchField = nullptr;
     QLabel *m_searchStatus = nullptr;

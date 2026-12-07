@@ -12,6 +12,8 @@
 #include "ui/components/OutlinePanel.h"
 #include "ui/components/SignaturesPanel.h"
 
+#include <functional>
+
 #include <QComboBox>
 #include <QFileInfo>
 #include <QFont>
@@ -23,6 +25,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPainter>
 #include <QScrollBar>
 #include <QSet>
@@ -36,6 +39,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QValidator>
 #include <QVBoxLayout>
 
 #ifdef AVERUNIE_HAVE_PRINTSUPPORT
@@ -67,6 +71,52 @@ QLabel *makeSubtleLabel(QWidget *parent)
     auto *label = new QLabel(parent);
     label->setObjectName(QStringLiteral("subtle"));
     return label;
+}
+
+/// A page number box that also accepts a document page label such as "iv"
+/// or "A-3" and resolves it to the physical page.
+class PageSpinBox : public QSpinBox
+{
+public:
+    using QSpinBox::QSpinBox;
+
+    std::function<int(const QString &)> pageForLabel;
+
+    QValidator::State validate(QString &input, int &position) const override
+    {
+        const QValidator::State numeric = QSpinBox::validate(input, position);
+        if (numeric != QValidator::Invalid) {
+            return numeric;
+        }
+        return pageForLabel && pageForLabel(input.trimmed()) >= 0
+            ? QValidator::Acceptable
+            : QValidator::Invalid;
+    }
+
+    int valueFromText(const QString &text) const override
+    {
+        bool ok = false;
+        const int number = text.toInt(&ok);
+        if (ok) {
+            return number;
+        }
+        if (pageForLabel) {
+            const int page = pageForLabel(text.trimmed());
+            if (page >= 0) {
+                return page + 1;
+            }
+        }
+        return QSpinBox::valueFromText(text);
+    }
+};
+
+void showRotationUnavailable(QWidget *parent)
+{
+    QMessageBox::information(
+        parent, QStringLiteral("Rotate pages"),
+        QStringLiteral("The Qt PDF viewer cannot rotate pages in place: rotating the view "
+                       "would break text selection and search highlighting. Rotation is "
+                       "available in PDF tools under Page operations, Rotate."));
 }
 
 constexpr int kStructurePageRole = Qt::UserRole;
@@ -361,14 +411,30 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
 {
     auto *pageLabel = makeSubtleLabel(container);
     pageLabel->setText(QStringLiteral("Page"));
-    m_pageSpin = new QSpinBox(container);
+    auto *pageSpin = new PageSpinBox(container);
+    pageSpin->pageForLabel = [this](const QString &label) {
+        return m_pageLabels.inspected ? m_pageLabels.pageForLabel(label) : -1;
+    };
+    m_pageSpin = pageSpin;
     m_pageSpin->setMinimum(1);
     m_pageSpin->setMaximum(1);
     m_pageSpin->setFixedWidth(64);
+    m_pageSpin->setKeyboardTracking(false);
+    m_pageSpin->setAccessibleName(QStringLiteral("Page number or page label"));
+    m_pageLabelLabel = makeSubtleLabel(container);
+    m_pageLabelLabel->setAccessibleName(QStringLiteral("Page label"));
     m_pageCountLabel = makeSubtleLabel(container);
     m_pageCountLabel->setText(QStringLiteral("of 0"));
     auto *previousButton = makeToolButton(QStringLiteral("\u2190"), QStringLiteral("Previous page"), container);
     auto *nextButton = makeToolButton(QStringLiteral("\u2192"), QStringLiteral("Next page"), container);
+    auto *rotateLeftButton = makeToolButton(
+        QStringLiteral("Rotate left"),
+        QStringLiteral("Rotate pages left: not available in the viewer, use PDF tools"), container);
+    rotateLeftButton->setAccessibleName(QStringLiteral("Rotate page left"));
+    auto *rotateRightButton = makeToolButton(
+        QStringLiteral("Rotate right"),
+        QStringLiteral("Rotate pages right: not available in the viewer, use PDF tools"), container);
+    rotateRightButton->setAccessibleName(QStringLiteral("Rotate page right"));
 
     auto *zoomOutButton = makeToolButton(QStringLiteral("\u2212"), QStringLiteral("Zoom out"), container);
     auto *zoomInButton = makeToolButton(QStringLiteral("+"), QStringLiteral("Zoom in"), container);
@@ -393,9 +459,12 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
 
     layout->addWidget(pageLabel);
     layout->addWidget(m_pageSpin);
+    layout->addWidget(m_pageLabelLabel);
     layout->addWidget(m_pageCountLabel);
     layout->addWidget(previousButton);
     layout->addWidget(nextButton);
+    layout->addWidget(rotateLeftButton);
+    layout->addWidget(rotateRightButton);
     layout->addSpacing(10);
     layout->addWidget(zoomOutButton);
     layout->addWidget(zoomInButton);
@@ -412,6 +481,8 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
 
     connect(previousButton, &QToolButton::clicked, this, &DocumentWorkspace::previousPage);
     connect(nextButton, &QToolButton::clicked, this, &DocumentWorkspace::nextPage);
+    connect(rotateLeftButton, &QToolButton::clicked, this, [this] { showRotationUnavailable(this); });
+    connect(rotateRightButton, &QToolButton::clicked, this, [this] { showRotationUnavailable(this); });
     connect(zoomInButton, &QToolButton::clicked, this, &DocumentWorkspace::zoomIn);
     connect(zoomOutButton, &QToolButton::clicked, this, &DocumentWorkspace::zoomOut);
     connect(fitWidthButton, &QToolButton::clicked, this, &DocumentWorkspace::fitWidth);
@@ -540,6 +611,8 @@ void DocumentWorkspace::display(const Document &document)
 
     if (document.format != QStringLiteral("pdf")) {
         releasePdfViews();
+        m_pageLabels = {};
+        updatePageLabelDisplay();
     }
 
     m_documentTitle->setText(document.displayName);
@@ -574,6 +647,8 @@ void DocumentWorkspace::displayPdf(const Document &document)
 
     QPdfDocument::Error error = m_pdfDocument->load(document.sourcePath);
     if (error != QPdfDocument::Error::None) {
+        m_pageLabels = {};
+        updatePageLabelDisplay();
         m_viewerStack->setCurrentWidget(m_emptyView);
         m_documentSubtitle->setText(QStringLiteral("The PDF could not be displayed."));
         return;
@@ -581,6 +656,7 @@ void DocumentWorkspace::displayPdf(const Document &document)
     m_searchModel->setDocument(m_pdfDocument);
     m_pdfView->setDocument(m_pdfDocument);
     m_pdfView->pageNavigator()->jump(0, QPointF(), 0);
+    loadPageLabels(document.sourcePath);
     applyLayoutMode();
     Q_UNUSED(document);
 #else
@@ -863,6 +939,8 @@ void DocumentWorkspace::clear()
     m_pageSpin->setMaximum(1);
     m_pageSpin->setValue(1);
     m_pageCountLabel->setText(QStringLiteral("of 0"));
+    m_pageLabels = {};
+    updatePageLabelDisplay();
     m_thumbnailList->clear();
     m_searchField->clear();
     m_searchStatus->clear();
@@ -928,6 +1006,7 @@ void DocumentWorkspace::handlePageChange(int page)
     if (m_bookmarkPanel != nullptr) {
         m_bookmarkPanel->setCurrentPage(page);
     }
+    updatePageLabelDisplay();
     emit pageChanged(page, pageCount());
 }
 
@@ -1135,6 +1214,61 @@ void DocumentWorkspace::findPrevious()
 #endif
 }
 
+void DocumentWorkspace::loadPageLabels(const QString &path)
+{
+    m_pageLabels = {};
+    PageLabelRequest request;
+    request.path = path;
+    const Result<PageLabelMapping> result = PageLabelReader::read(request);
+    if (result) {
+        m_pageLabels = *result;
+    } else {
+        m_pageLabels.inspected = false;
+        m_pageLabels.reason = result.error().toString();
+    }
+    updatePageLabelDisplay();
+}
+
+void DocumentWorkspace::updatePageLabelDisplay()
+{
+    if (m_pageLabelLabel == nullptr || m_pageSpin == nullptr || m_pageCountLabel == nullptr) {
+        return;
+    }
+    if (!m_hasDocument || !isPdf()) {
+        m_pageLabelLabel->clear();
+        m_pageSpin->setToolTip(QString());
+        m_pageLabelLabel->setToolTip(QString());
+        m_pageCountLabel->setToolTip(QString());
+        return;
+    }
+
+    const int page = currentPage();
+    const QString physical = QString::number(page + 1);
+    const QString label = m_pageLabels.inspected && !m_pageLabels.isEmpty()
+        ? m_pageLabels.labelForPage(page)
+        : QString();
+    if (!label.isEmpty() && label != physical) {
+        m_pageLabelLabel->setText(QStringLiteral("\u00b7 %1").arg(label));
+    } else {
+        m_pageLabelLabel->clear();
+    }
+
+    QString tooltip;
+    if (!m_pageLabels.inspected) {
+        tooltip = m_pageLabels.reason.isEmpty() ? PageLabelReader::unavailableReason()
+                                               : m_pageLabels.reason;
+    } else if (m_pageLabels.isEmpty()) {
+        tooltip = QStringLiteral(
+            "This document defines no page labels; pages use their physical numbers.");
+    } else {
+        tooltip = QStringLiteral("Page %1 is labelled %2. Type a page number or label.")
+                      .arg(physical, m_pageLabels.labelForPage(page));
+    }
+    m_pageSpin->setToolTip(tooltip);
+    m_pageLabelLabel->setToolTip(tooltip);
+    m_pageCountLabel->setToolTip(tooltip);
+}
+
 void DocumentWorkspace::scheduleThumbnails()
 {
     if (m_pendingThumbnail >= m_thumbnailPageCount) {
@@ -1154,8 +1288,15 @@ void DocumentWorkspace::renderNextThumbnail()
     if (!pointSize.isEmpty()) {
         const QSize target(136, qMax(1, int(136.0 * pointSize.height() / pointSize.width())));
         const QImage image = m_pdfDocument->render(page, target);
-        auto *item = new QListWidgetItem(QIcon(QPixmap::fromImage(image)),
-                                         QStringLiteral("Page %1").arg(page + 1));
+        const QString physical = QString::number(page + 1);
+        const QString label = m_pageLabels.inspected && !m_pageLabels.isEmpty()
+            ? m_pageLabels.labelForPage(page)
+            : QString();
+        QString text = QStringLiteral("Page %1").arg(physical);
+        if (!label.isEmpty() && label != physical) {
+            text += QStringLiteral(" \u00b7 %1").arg(label);
+        }
+        auto *item = new QListWidgetItem(QIcon(QPixmap::fromImage(image)), text);
         m_thumbnailList->addItem(item);
     }
     scheduleThumbnails();
