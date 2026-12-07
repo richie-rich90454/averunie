@@ -8,6 +8,9 @@
 #include <mutex>
 #include <thread>
 
+#include <QList>
+#include <QSet>
+
 #include "core/domain/DocumentModel.h"
 #include "pdf/annotations/PdfAnnotationWriter.h"
 #include "pdf/attachments/PageLabels.h"
@@ -15,14 +18,18 @@
 class QAction;
 class QComboBox;
 class QHBoxLayout;
+class QImage;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QMenu;
+class QResizeEvent;
+class QShowEvent;
 class QSpinBox;
 class QStackedWidget;
 class QTabWidget;
 class QTextBrowser;
+class QTimer;
 class QToolButton;
 class QTreeWidget;
 
@@ -40,6 +47,7 @@ class BookmarkService;
 class BookmarkPanel;
 class FormsPanel;
 class OutlinePanel;
+class PageCache;
 class PdfDragSelectionLayer;
 class PdfSpreadView;
 class SignaturesPanel;
@@ -85,6 +93,10 @@ signals:
     /// callers can react without polling the widgets.
     void structureReportChanged();
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    void showEvent(QShowEvent *event) override;
+
 private:
     void buildUi();
     void buildToolbar(QWidget *container, QHBoxLayout *layout);
@@ -102,7 +114,13 @@ private:
     void refreshThumbnailLabels();
     [[nodiscard]] QString thumbnailText(int page) const;
     void updatePageLabelDisplay();
-    void scheduleThumbnails();
+    void resetThumbnails(const Document &document);
+    void cancelThumbnailRendering();
+    void updateThumbnailRange();
+    void ensureThumbnail(int page);
+    void enqueueThumbnail(int page);
+    void applyThumbnailIcon(int page, const QImage &image);
+    void updateThumbnailCacheStatus();
     void renderNextThumbnail();
 
     void buildAnnotationMenu(QHBoxLayout *layout);
@@ -171,8 +189,16 @@ private:
     QTreeWidget *m_structureTree = nullptr;
     QTreeWidget *m_findingsTree = nullptr;
 
-    int m_pendingThumbnail = 0;
     int m_thumbnailPageCount = 0;
+    /// One item per page exists, but only the items near the visible range
+    /// hold a QIcon. Offscreen items fall back to a text placeholder and are
+    /// restored from the bounded cache when they scroll back into view.
+    std::unique_ptr<PageCache> m_thumbnailCache;
+    QLabel *m_thumbnailCacheStatus = nullptr;
+    QTimer *m_thumbnailTimer = nullptr;
+    QList<int> m_thumbnailQueue;
+    QSet<int> m_queuedThumbnails;
+    QSet<int> m_loadedThumbnails;
 
     // The structure analysis runs off the GUI thread. A new document only
     // requests a stop and records the newest path; the running read is joined

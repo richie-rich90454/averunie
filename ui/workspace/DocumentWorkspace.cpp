@@ -1,6 +1,9 @@
 #include "DocumentWorkspace.h"
 #include "PrintJob.h"
 
+#include "pdf/viewer/PageCache.h"
+#include "pdf/viewer/PageRenderRequest.h"
+
 #ifdef AVERUNIE_HAVE_QT_PDF
 #include "PdfSpreadView.h"
 #endif
@@ -45,8 +48,10 @@
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QSet>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -263,6 +268,44 @@ constexpr int kMaxStructureRows = 2000;
 /// pin a worker thread or a result slot forever.
 constexpr int kPageLabelTimeoutMs = 5000;
 
+/// Thumbnails have their own budget so they never displace full page renders.
+constexpr qint64 kThumbnailCacheBudgetBytes = 32LL * 1024 * 1024;
+constexpr int kThumbnailWidth = 136;
+/// Pages rendered just outside the visible rows, so a small scroll is instant.
+constexpr int kThumbnailPrefetch = 3;
+/// Icons kept this far outside the visible rows before they are released.
+constexpr int kThumbnailRetentionMargin = 6;
+/// Before the list has laid out, only the first screenful is requested.
+constexpr int kThumbnailFallbackPages = 6;
+constexpr int kThumbnailMaxTargetHeight = 512;
+
+/// Pixel size for one thumbnail: fixed width, aspect preserved, and a height
+/// cap so an extreme page cannot allocate an unbounded image.
+QSize thumbnailTargetSize(const QSizeF &pointSize)
+{
+    if (pointSize.isEmpty() || pointSize.width() <= 0.0 || pointSize.height() <= 0.0) {
+        return QSize(kThumbnailWidth, 180);
+    }
+    double width = kThumbnailWidth;
+    double height = width * pointSize.height() / pointSize.width();
+    if (height > kThumbnailMaxTargetHeight) {
+        width *= kThumbnailMaxTargetHeight / height;
+        height = kThumbnailMaxTargetHeight;
+    }
+    return QSize(qMax(1, qRound(width)), qMax(1, qRound(height)));
+}
+
+QString thumbnailCacheKey(const QString &documentPath, int page, const QSize &target)
+{
+    PageRenderRequest request;
+    request.documentPath = documentPath;
+    request.pageIndex = page;
+    request.targetSize = target;
+    request.rotation = 0;
+    request.zoom = 1.0;
+    return request.cacheKey();
+}
+
 QString orDash(const QString &text)
 {
     return text.trimmed().isEmpty() ? QStringLiteral("\u2014") : text;
@@ -416,6 +459,8 @@ DocumentWorkspace::~DocumentWorkspace()
 
 void DocumentWorkspace::buildUi()
 {
+    m_thumbnailCache = std::make_unique<PageCache>(kThumbnailCacheBudgetBytes);
+
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
@@ -450,14 +495,21 @@ void DocumentWorkspace::buildUi()
     m_thumbnailList->setObjectName(QStringLiteral("thumbnailList"));
     m_thumbnailList->setAccessibleName(QStringLiteral("Page thumbnails"));
     m_thumbnailList->setFixedWidth(168);
-    m_thumbnailList->setIconSize(QSize(136, 180));
-    m_thumbnailList->setUniformItemSizes(false);
+    m_thumbnailList->setIconSize(QSize(kThumbnailWidth, 180));
+    m_thumbnailList->setUniformItemSizes(true);
     m_thumbnailList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     connect(m_thumbnailList, &QListWidget::currentRowChanged, this, [this](int row) {
         if (row >= 0) {
             goToPage(row);
         }
     });
+    connect(m_thumbnailList->verticalScrollBar(), &QScrollBar::valueChanged, this,
+            [this](int) { updateThumbnailRange(); });
+
+    m_thumbnailTimer = new QTimer(this);
+    m_thumbnailTimer->setSingleShot(true);
+    m_thumbnailTimer->setInterval(0);
+    connect(m_thumbnailTimer, &QTimer::timeout, this, &DocumentWorkspace::renderNextThumbnail);
 
     m_viewerStack = new QStackedWidget(splitter);
 
@@ -629,6 +681,13 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     layout->addWidget(m_searchStatus);
     layout->addSpacing(10);
     buildAnnotationMenu(layout);
+    m_thumbnailCacheStatus = makeSubtleLabel(container);
+    m_thumbnailCacheStatus->setAccessibleName(
+        QStringLiteral("Thumbnail cache statistics: hits, misses, evictions"));
+    m_thumbnailCacheStatus->setAccessibleDescription(QStringLiteral(
+        "Counters for the bounded thumbnail cache. Thumbnails are rendered only "
+        "for pages near the visible part of the thumbnail list."));
+    layout->addWidget(m_thumbnailCacheStatus);
     layout->addStretch(1);
 
     connect(previousButton, &QToolButton::clicked, this, &DocumentWorkspace::previousPage);
@@ -1136,10 +1195,7 @@ void DocumentWorkspace::display(const Document &document)
         displayGeneric(document);
     }
 
-    m_thumbnailList->clear();
-    m_pendingThumbnail = 0;
-    m_thumbnailPageCount = document.pageCount();
-    scheduleThumbnails();
+    resetThumbnails(document);
 }
 
 void DocumentWorkspace::displayPdf(const Document &document)
@@ -1445,7 +1501,13 @@ void DocumentWorkspace::clear()
     m_pageCountLabel->setText(QStringLiteral("of 0"));
     m_pageLabels = {};
     updatePageLabelDisplay();
+    cancelThumbnailRendering();
+    if (m_thumbnailCache != nullptr) {
+        m_thumbnailCache->clear();
+    }
+    m_thumbnailPageCount = 0;
     m_thumbnailList->clear();
+    updateThumbnailCacheStatus();
     m_searchField->clear();
     m_searchStatus->clear();
     m_viewerStack->setCurrentWidget(m_emptyView);
@@ -1906,33 +1968,244 @@ void DocumentWorkspace::updatePageLabelDisplay()
     m_pageCountLabel->setToolTip(tooltip);
 }
 
-void DocumentWorkspace::scheduleThumbnails()
+void DocumentWorkspace::resetThumbnails(const Document &document)
 {
-    if (m_pendingThumbnail >= m_thumbnailPageCount) {
+    cancelThumbnailRendering();
+    if (m_thumbnailCache != nullptr) {
+        m_thumbnailCache->clear();
+    }
+    m_thumbnailList->clear();
+    m_thumbnailPageCount = document.pageCount();
+
+    int itemHeight = 190;
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (isPdf() && m_pdfDocument != nullptr && m_thumbnailPageCount > 0) {
+        const QSizeF pointSize = m_pdfDocument->pagePointSize(0);
+        if (!pointSize.isEmpty() && pointSize.width() > 0.0) {
+            const int previewHeight = qRound(
+                kThumbnailWidth * pointSize.height() / pointSize.width());
+            itemHeight = qBound(80, previewHeight + 24, 600);
+        }
+    }
+#endif
+    // Every page gets a lightweight item, but no image: a 1000-page document
+    // builds instantly and the icons are filled in from the visible range.
+    for (int page = 0; page < m_thumbnailPageCount; ++page) {
+        auto *item = new QListWidgetItem(thumbnailText(page));
+        item->setData(Qt::UserRole, page);
+        item->setSizeHint(QSize(150, itemHeight));
+        m_thumbnailList->addItem(item);
+    }
+
+    updateThumbnailCacheStatus();
+    updateThumbnailRange();
+}
+
+void DocumentWorkspace::cancelThumbnailRendering()
+{
+    m_thumbnailQueue.clear();
+    m_queuedThumbnails.clear();
+    m_loadedThumbnails.clear();
+    if (m_thumbnailTimer != nullptr) {
+        m_thumbnailTimer->stop();
+    }
+}
+
+void DocumentWorkspace::updateThumbnailRange()
+{
+    if (m_thumbnailList == nullptr) {
         return;
     }
-    QTimer::singleShot(0, this, &DocumentWorkspace::renderNextThumbnail);
+    const int count = m_thumbnailList->count();
+    if (count == 0) {
+        return;
+    }
+
+    const int viewportHeight = m_thumbnailList->viewport()->height();
+    const QModelIndex top = m_thumbnailList->indexAt(QPoint(4, 2));
+    const QModelIndex bottom = m_thumbnailList->indexAt(
+        QPoint(4, qMax(2, viewportHeight - 2)));
+
+    int first = 0;
+    int last = 0;
+    if (!top.isValid() && !bottom.isValid()) {
+        // The list has not been laid out yet; do not mistake that for "all
+        // pages are visible".
+        last = qMin(count - 1, kThumbnailFallbackPages - 1);
+    } else {
+        first = top.isValid() ? top.row() : 0;
+        last = bottom.isValid() ? bottom.row() : count - 1;
+        if (last < first) {
+            last = first;
+        }
+    }
+
+    const int requestFirst = qMax(0, first - kThumbnailPrefetch);
+    const int requestLast = qMin(count - 1, last + kThumbnailPrefetch);
+    for (int page = requestFirst; page <= requestLast; ++page) {
+        ensureThumbnail(page);
+    }
+
+    const int keepFirst = qMax(0, first - kThumbnailRetentionMargin);
+    const int keepLast = qMin(count - 1, last + kThumbnailRetentionMargin);
+    QVector<int> release;
+    for (const int page : m_loadedThumbnails) {
+        if (page < keepFirst || page > keepLast) {
+            release.append(page);
+        }
+    }
+    for (const int page : release) {
+        if (QListWidgetItem *item = m_thumbnailList->item(page)) {
+            item->setIcon(QIcon());
+        }
+        m_loadedThumbnails.remove(page);
+    }
+
+    // Drop queued renders that scrolled away: a fast scroll must not leave a
+    // long tail of offscreen pages to render (and evict the visible ones).
+    if (!m_thumbnailQueue.isEmpty()) {
+        QList<int> kept;
+        kept.reserve(m_thumbnailQueue.size());
+        for (const int page : m_thumbnailQueue) {
+            if (page >= keepFirst && page <= keepLast) {
+                kept.append(page);
+            } else {
+                m_queuedThumbnails.remove(page);
+            }
+        }
+        m_thumbnailQueue = kept;
+    }
+    updateThumbnailCacheStatus();
+}
+
+void DocumentWorkspace::ensureThumbnail(int page)
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (!isPdf() || m_pdfDocument == nullptr || m_thumbnailCache == nullptr
+        || m_thumbnailList == nullptr) {
+        return;
+    }
+    if (page < 0 || page >= m_thumbnailList->count() || m_loadedThumbnails.contains(page)
+        || m_queuedThumbnails.contains(page)) {
+        return;
+    }
+    const QSizeF pointSize = m_pdfDocument->pagePointSize(page);
+    if (pointSize.isEmpty()) {
+        return;
+    }
+    const QSize target = thumbnailTargetSize(pointSize);
+    const QString key = thumbnailCacheKey(m_document.sourcePath, page, target);
+    if (m_thumbnailCache->contains(key)) {
+        if (const std::optional<QImage> cached = m_thumbnailCache->get(key)) {
+            applyThumbnailIcon(page, *cached);
+        }
+    } else {
+        enqueueThumbnail(page);
+    }
+#else
+    Q_UNUSED(page)
+#endif
+}
+
+void DocumentWorkspace::enqueueThumbnail(int page)
+{
+    if (m_queuedThumbnails.contains(page)) {
+        return;
+    }
+    m_queuedThumbnails.insert(page);
+    m_thumbnailQueue.append(page);
+    if (m_thumbnailTimer != nullptr && !m_thumbnailTimer->isActive()) {
+        m_thumbnailTimer->start();
+    }
+}
+
+void DocumentWorkspace::applyThumbnailIcon(int page, const QImage &image)
+{
+    if (m_thumbnailList == nullptr || image.isNull()) {
+        return;
+    }
+    QListWidgetItem *item = m_thumbnailList->item(page);
+    if (item == nullptr) {
+        return;
+    }
+    item->setIcon(QIcon(QPixmap::fromImage(image)));
+    m_loadedThumbnails.insert(page);
+    m_queuedThumbnails.remove(page);
+}
+
+void DocumentWorkspace::updateThumbnailCacheStatus()
+{
+    if (m_thumbnailCacheStatus == nullptr) {
+        return;
+    }
+    if (!m_hasDocument || !isPdf() || m_thumbnailCache == nullptr) {
+        m_thumbnailCacheStatus->clear();
+        m_thumbnailCacheStatus->setToolTip(QString());
+        return;
+    }
+    const PageCacheStats stats = m_thumbnailCache->statistics();
+    m_thumbnailCacheStatus->setText(
+        QStringLiteral("Thumbs %1 hit \u00b7 %2 miss \u00b7 %3 evicted")
+            .arg(stats.hits)
+            .arg(stats.misses)
+            .arg(stats.evictions));
+    const double usedMb = static_cast<double>(stats.bytes) / (1024.0 * 1024.0);
+    const double budgetMb = static_cast<double>(stats.budgetBytes) / (1024.0 * 1024.0);
+    m_thumbnailCacheStatus->setToolTip(
+        QStringLiteral("Thumbnail cache: %1 hits, %2 misses, %3 evictions, "
+                       "%4 rejection(s). %5 of %6 MB in use across %7 thumbnail(s).")
+            .arg(stats.hits)
+            .arg(stats.misses)
+            .arg(stats.evictions)
+            .arg(stats.rejections)
+            .arg(QString::number(usedMb, 'f', 1))
+            .arg(QString::number(budgetMb, 'f', 0))
+            .arg(stats.entries));
 }
 
 void DocumentWorkspace::renderNextThumbnail()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
-    if (!isPdf() || m_pdfDocument == nullptr || m_pendingThumbnail >= m_thumbnailPageCount) {
+    if (!isPdf() || m_pdfDocument == nullptr || m_thumbnailCache == nullptr
+        || m_thumbnailQueue.isEmpty()) {
         return;
     }
-    const int page = m_pendingThumbnail++;
-    const QSizeF pointSize = m_pdfDocument->pagePointSize(page);
-    if (!pointSize.isEmpty()) {
-        const QSize target(136, qMax(1, int(136.0 * pointSize.height() / pointSize.width())));
-        const QImage image = m_pdfDocument->render(page, target);
-        auto *item = new QListWidgetItem(QIcon(QPixmap::fromImage(image)), thumbnailText(page));
-        item->setData(Qt::UserRole, page);
-        m_thumbnailList->addItem(item);
+    const int page = m_thumbnailQueue.takeFirst();
+    m_queuedThumbnails.remove(page);
+    if (page >= 0 && page < m_thumbnailPageCount) {
+        const QSizeF pointSize = m_pdfDocument->pagePointSize(page);
+        if (!pointSize.isEmpty()) {
+            const QSize target = thumbnailTargetSize(pointSize);
+            const QString key = thumbnailCacheKey(m_document.sourcePath, page, target);
+            const QImage image = m_pdfDocument->render(page, target);
+            if (!image.isNull()) {
+                m_thumbnailCache->insert(key, image);
+                applyThumbnailIcon(page, image);
+            }
+        }
     }
-    scheduleThumbnails();
+    updateThumbnailCacheStatus();
+    // One page per event-loop turn keeps the window responsive while a long
+    // visible range fills in.
+    if (!m_thumbnailQueue.isEmpty()) {
+        m_thumbnailTimer->start();
+    }
 #else
-    m_pendingThumbnail = m_thumbnailPageCount;
+    m_thumbnailQueue.clear();
+    m_queuedThumbnails.clear();
 #endif
+}
+
+void DocumentWorkspace::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateThumbnailRange();
+}
+
+void DocumentWorkspace::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    updateThumbnailRange();
 }
 
 void DocumentWorkspace::printDocument()
