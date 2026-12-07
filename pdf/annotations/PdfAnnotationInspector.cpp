@@ -180,7 +180,7 @@ QString annotationFlagsDescription(int flags)
     return parts.isEmpty() ? QStringLiteral("None") : parts.join(QStringLiteral(", "));
 }
 
-QDateTime parsePdfDate(const QString &value)
+QDateTime parseAnnotationDate(const QString &value)
 {
     QString text = value.trimmed();
     if (text.startsWith(QLatin1String("D:"))) {
@@ -440,7 +440,7 @@ Result<PdfAnnotationInspection> PdfAnnotationInspector::inspect(
                     info.contents = objectText(object.getKey("/Contents"));
                     info.author = objectText(object.getKey("/T"));
                     info.modifiedRaw = objectText(object.getKey("/M"));
-                    info.modified = parsePdfDate(info.modifiedRaw);
+                    info.modified = parseAnnotationDate(info.modifiedRaw);
                     info.flags = integerValue(object.getKey("/F"));
                     info.rectangle = rectangleFrom(object.getKey("/Rect"));
                     info.pageBox = pageBox;
@@ -487,3 +487,4 @@ Result<PdfAnnotationInspection> PdfAnnotationInspector::inspect(
 }
 
 } // namespace averunie
+
