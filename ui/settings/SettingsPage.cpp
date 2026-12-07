@@ -187,6 +187,11 @@ void SettingsPage::buildUi()
     connect(m_libreOfficePath, &QLineEdit::editingFinished, this, [this]() { persistValues(); });
 }
 
+void SettingsPage::reload()
+{
+    loadValues();
+}
+
 void SettingsPage::loadValues()
 {
     const QString theme = m_settings->stringValue(SettingsService::kTheme, QStringLiteral("light"));

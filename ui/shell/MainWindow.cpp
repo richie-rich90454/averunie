@@ -118,6 +118,8 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
         refreshHome();
     });
     connect(m_documentService, &DocumentService::recentDocumentsChanged, this, &MainWindow::refreshHome);
+    connect(m_settingsPage, &SettingsPage::readerPreferencesChanged,
+            m_readerPage, &ReaderPage::reloadPreferences);
 
     connect(m_accessibilityPage, &AccessibilityPage::navigateToLocation, this,
             [this](int pageIndex, quint64) {
@@ -303,6 +305,7 @@ void MainWindow::createMenus()
         connect(action, &QAction::triggered, this, [this, theme]() {
             m_themeManager->apply(theme);
             m_settings->setValue(SettingsService::kTheme, ThemeManager::themeName(theme));
+            m_settingsPage->reload();
         });
     }
 
@@ -355,6 +358,7 @@ void MainWindow::createToolBar()
         const Theme next = m_themeManager->isDark() ? Theme::Light : Theme::Dark;
         m_themeManager->apply(next);
         m_settings->setValue(SettingsService::kTheme, ThemeManager::themeName(next));
+        m_settingsPage->reload();
     });
 }
 

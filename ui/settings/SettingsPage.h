@@ -20,6 +20,10 @@ class SettingsPage : public QWidget
 public:
     SettingsPage(SettingsService *settings, ThemeManager *themeManager, QWidget *parent = nullptr);
 
+    /// Re-reads persisted values, for example after another part of the UI
+    /// changed a setting.
+    void reload();
+
 signals:
     void readerPreferencesChanged();
 

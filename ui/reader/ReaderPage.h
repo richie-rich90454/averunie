@@ -32,6 +32,10 @@ public:
     void setDocument(const Document &document);
     void clearDocument();
 
+    /// Re-applies persisted reading preferences, for example after the
+    /// settings workspace changed them.
+    void reloadPreferences();
+
 signals:
     void openDocumentRequested();
 

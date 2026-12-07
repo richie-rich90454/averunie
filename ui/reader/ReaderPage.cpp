@@ -505,6 +505,12 @@ void ReaderPage::updateSpeechButtons()
     m_speechStopButton->setEnabled(m_speech->state() != SpeechController::State::Idle);
 }
 
+void ReaderPage::reloadPreferences()
+{
+    loadSettings();
+    applyTypography();
+}
+
 void ReaderPage::setDocument(const Document &document)
 {
     m_document = document;
