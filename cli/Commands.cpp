@@ -1992,7 +1992,7 @@ CommandResult batchCommand(const QStringList &arguments, const CliOutput &out)
     retry.delayMs = config->delayMs;
     scheduler.setRetryPolicy(retry);
     scheduler.setProcessor(
-        [optionsById](const BatchItem &item, BatchScheduler::ProgressCallback progress,
+        [optionsById](BatchItem &item, BatchScheduler::ProgressCallback progress,
                       std::stop_token token) {
             return runBatchItem(item, optionsById.value(item.id), progress, token);
         });

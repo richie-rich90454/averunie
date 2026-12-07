@@ -184,9 +184,9 @@ TEST(BatchOperationProcessorTest, ExtractsTextFromMarkdownThroughTheRealAdapter)
         BatchOperationProcessor::create(QStringLiteral("extract-text"), outputDirectory);
 
     QVector<int> progress;
+    BatchItem item = itemFor(input, QStringLiteral("extract-text"));
     const Result<QString> result = processor(
-        itemFor(input, QStringLiteral("extract-text")),
-        [&progress](int value) { progress.append(value); }, std::stop_token{});
+        item, [&progress](int value) { progress.append(value); }, std::stop_token{});
 
     ASSERT_TRUE(result.has_value()) << result.error().toString().toStdString();
     const QString output = result.value();
@@ -226,8 +226,8 @@ TEST(BatchOperationProcessorTest, ReportsUnavailableOperationHonestly)
     const QString outputDirectory = directory.filePath(QStringLiteral("out"));
     BatchScheduler::Processor processor =
         BatchOperationProcessor::create(unavailable->id, outputDirectory);
-    const Result<QString> result = processor(
-        itemFor(input, unavailable->id), [](int) {}, std::stop_token{});
+    BatchItem item = itemFor(input, unavailable->id);
+    const Result<QString> result = processor(item, [](int) {}, std::stop_token{});
 
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error().code, ErrorCode::ExternalToolUnavailable);
