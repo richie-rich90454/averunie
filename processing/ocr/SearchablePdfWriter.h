@@ -56,12 +56,23 @@ struct SearchablePdfResult
     [[nodiscard]] bool isSuccess() const { return pageCount > 0; }
 };
 
-/// Writes a one-page searchable PDF: the page image is kept as the visual
-/// layer and the recognized words are drawn above it in PDF text render mode 3
-/// (invisible), positioned from their normalized bounding boxes.
+/// One page of a searchable PDF: the visual page image plus the text that was
+/// recognized on it.
+struct SearchablePdfPage
+{
+    QImage image;
+    OcrPageResult ocr;
+};
+
+/// Writes a searchable PDF: every page image is kept as the visual layer and
+/// the recognized words are drawn above it in PDF text render mode 3
+/// (invisible), positioned from their normalized bounding boxes. All pages
+/// share one page tree, one font resource set, and one cross-reference table.
 class SearchablePdfWriter
 {
 public:
+    using PageInput = SearchablePdfPage;
+
     struct Options
     {
         QString title;
@@ -69,12 +80,26 @@ public:
         QString producer = QStringLiteral("Averunie Searchable PDF Writer");
         /// Reject pages wider or taller than this, in pixels.
         int maxImageDimension = 10000;
-        /// Reject pages with more total pixels than this.
+        /// Reject a page with more pixels than this.
         qint64 maxImagePixels = 100'000'000;
+        /// Reject documents with more pages than this.
+        int maxPages = 1000;
+        /// Reject documents whose page images add up to more pixels than this.
+        qint64 maxTotalPixels = 1'000'000'000;
+        /// Reject documents whose encoded page images add up to more bytes.
+        qint64 maxTotalBytes = 2'000'000'000;
         /// Smallest font size used for a word, in points.
         double minimumFontSize = 1.0;
     };
 
+    /// Writes every page into one document. Fails with a ResourceLimit error
+    /// when the page, pixel, or byte budgets are exceeded, and with an
+    /// InvalidDocument error for empty input.
+    static Result<SearchablePdfResult> write(const QString &outputPath,
+                                             const QVector<PageInput> &pages,
+                                             const Options &options = {});
+
+    /// Convenience overload for a single page.
     static Result<SearchablePdfResult> write(const QString &outputPath,
                                              const QImage &pageImage,
                                              const OcrPageResult &ocrPage,

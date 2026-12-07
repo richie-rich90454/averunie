@@ -754,7 +754,9 @@ QByteArray buildTextLayer(const OcrPageResult &ocr,
 // Validation
 // ---------------------------------------------------------------------------
 
-void validateOutput(SearchablePdfResult &result, const QStringList &samples)
+void validateOutput(SearchablePdfResult &result,
+                    const QVector<QStringList> &pageSamples,
+                    int expectedPageCount)
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
     result.validation.performed = true;
@@ -767,19 +769,23 @@ void validateOutput(SearchablePdfResult &result, const QStringList &samples)
     }
     result.validation.opened = true;
     result.validation.actualPageCount = document.pageCount();
-    result.validation.pageCountMatches = document.pageCount() == 1;
+    result.validation.pageCountMatches = document.pageCount() == expectedPageCount;
 
-    const QString extracted = document.getAllText(0).text();
     bool allFound = true;
-    for (const QString &sample : samples) {
-        if (!extracted.contains(sample)) {
-            allFound = false;
-            result.validation.missingSamples.append(sample);
+    const int pagesToCheck = std::min(document.pageCount(), expectedPageCount);
+    for (int page = 0; page < pagesToCheck; ++page) {
+        const QString extracted = document.getAllText(page).text();
+        for (const QString &sample : pageSamples.value(page)) {
+            if (!extracted.contains(sample)) {
+                allFound = false;
+                result.validation.missingSamples.append(sample);
+            }
         }
     }
     result.validation.textExtractionMatches = allFound;
 #else
-    Q_UNUSED(samples);
+    Q_UNUSED(pageSamples);
+    Q_UNUSED(expectedPageCount);
     result.warnings.append({SearchablePdfWarningCode::ValidationSkipped,
                             QStringLiteral("Qt PDF is not available, so the generated file was not reopened."),
                             QString()});
@@ -789,34 +795,78 @@ void validateOutput(SearchablePdfResult &result, const QStringList &samples)
 } // namespace
 
 Result<SearchablePdfResult> SearchablePdfWriter::write(const QString &outputPath,
-                                                       const QImage &pageImage,
-                                                       const OcrPageResult &ocrPage,
+                                                       const QVector<PageInput> &pages,
                                                        const Options &options)
 {
     if (outputPath.trimmed().isEmpty()) {
         return fail(ErrorCode::General, QStringLiteral("No output path was given for the searchable PDF."));
     }
-    const Result<PreparedImage> prepared = prepareImage(pageImage, options);
-    if (!prepared) {
-        return std::unexpected(prepared.error());
+    if (pages.isEmpty()) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("There is no page to write."),
+                    QStringLiteral("The searchable PDF export needs at least one page."));
+    }
+    if (pages.size() > options.maxPages) {
+        return fail(ErrorCode::ResourceLimit,
+                    QStringLiteral("The document has too many pages."),
+                    QStringLiteral("%1 pages exceeds the %2 page limit.")
+                        .arg(pages.size())
+                        .arg(options.maxPages));
     }
 
-    const PageSize page = pageSizeFor(QSize(prepared->width, prepared->height));
     const QString fontPath = findUnicodeFont();
     const UnicodeFont unicodeFont = fontPath.isEmpty() ? UnicodeFont() : loadUnicodeFont(fontPath);
     const bool hasUnicodeFont = unicodeFont.valid;
 
+    struct PreparedPage
+    {
+        PreparedImage image;
+        PageSize page;
+        QByteArray content;
+        QStringList samples;
+    };
+
     SearchablePdfResult result;
     result.path = outputPath;
-    result.pageCount = 1;
+    result.pageCount = pages.size();
 
+    QVector<PreparedPage> preparedPages;
+    preparedPages.reserve(pages.size());
     QHash<quint16, char32_t> usedGlyphs;
-    QStringList samples;
     QStringList unmappedSamples;
-    const QByteArray content =
-        buildTextLayer(ocrPage, page, hasUnicodeFont, unicodeFont, options.minimumFontSize,
-                       result.placedWords, result.unmappedWords, usedGlyphs, samples,
-                       unmappedSamples);
+    qint64 totalPixels = 0;
+    qint64 totalBytes = 0;
+
+    for (const PageInput &input : pages) {
+        const Result<PreparedImage> prepared = prepareImage(input.image, options);
+        if (!prepared) {
+            return std::unexpected(prepared.error());
+        }
+        const QSize pixelSize(prepared->width, prepared->height);
+        totalPixels += static_cast<qint64>(pixelSize.width()) * pixelSize.height();
+        if (totalPixels > options.maxTotalPixels) {
+            return fail(ErrorCode::ResourceLimit,
+                        QStringLiteral("The document images are too large."),
+                        QStringLiteral("The pages exceed the %1 total pixel budget.")
+                            .arg(options.maxTotalPixels));
+        }
+        totalBytes += prepared->data.size();
+        if (totalBytes > options.maxTotalBytes) {
+            return fail(ErrorCode::ResourceLimit,
+                        QStringLiteral("The document images are too large."),
+                        QStringLiteral("The pages exceed the %1 total byte budget.")
+                            .arg(options.maxTotalBytes));
+        }
+
+        PreparedPage page;
+        page.image = std::move(*prepared);
+        page.page = pageSizeFor(pixelSize);
+        page.content = buildTextLayer(input.ocr, page.page, hasUnicodeFont, unicodeFont,
+                                      options.minimumFontSize, result.placedWords,
+                                      result.unmappedWords, usedGlyphs, page.samples,
+                                      unmappedSamples);
+        preparedPages.append(std::move(page));
+    }
 
     if (result.unmappedWords > 0) {
         const QString example = unmappedSamples.join(QStringLiteral(", "));
@@ -840,47 +890,55 @@ Result<SearchablePdfResult> SearchablePdfWriter::write(const QString &outputPath
     PdfBuilder pdf;
     const int catalogObject = pdf.reserveObject();
     const int pagesObject = pdf.reserveObject();
-    const int pageObject = pdf.reserveObject();
-    const int imageObject = pdf.reserveObject();
-    const int helveticaObject = pdf.reserveObject();
-    const int contentObject = pdf.reserveObject();
     const int infoObject = pdf.reserveObject();
+    const int helveticaObject = pdf.addObject(
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
 
+    // The Unicode font is shared by every page, so it is embedded once for the
+    // whole document.
     int unicodeFontObject = 0;
     if (hasUnicodeFont && !usedGlyphs.isEmpty()) {
         unicodeFontObject = addEmbeddedFont(pdf, unicodeFont, usedGlyphs);
     }
 
-    pdf.setObject(imageObject,
-                  "<< /Type /XObject /Subtype /Image /Width "
-                      + QByteArray::number(prepared->width) + " /Height "
-                      + QByteArray::number(prepared->height) + " /ColorSpace "
-                      + prepared->colorSpace + " /BitsPerComponent 8 /Length "
-                      + QByteArray::number(static_cast<qlonglong>(prepared->data.size()))
-                      + " >>\nstream\n" + prepared->data + "\nendstream");
-    pdf.setObject(helveticaObject,
-                  "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
-    pdf.setObject(contentObject,
-                  "<< /Length " + QByteArray::number(static_cast<qlonglong>(content.size()))
-                      + " >>\nstream\n" + content + "\nendstream");
+    QVector<int> pageObjects;
+    pageObjects.reserve(preparedPages.size());
+    for (const PreparedPage &page : preparedPages) {
+        const int imageObject = pdf.addStream(
+            "/Type /XObject /Subtype /Image /Width " + QByteArray::number(page.image.width)
+                + " /Height " + QByteArray::number(page.image.height) + " /ColorSpace "
+                + page.image.colorSpace + " /BitsPerComponent 8",
+            page.image.data);
+        const int contentObject = pdf.addStream(QByteArray(), page.content);
 
-    QByteArray resources = "<< /XObject << /Im0 " + QByteArray::number(imageObject)
-        + " 0 R >> /Font << /F1 " + QByteArray::number(helveticaObject) + " 0 R";
-    if (unicodeFontObject > 0) {
-        resources.append(" /F2 ");
-        resources.append(QByteArray::number(unicodeFontObject));
-        resources.append(" 0 R");
+        QByteArray resources = "<< /XObject << /Im0 " + QByteArray::number(imageObject)
+            + " 0 R >> /Font << /F1 " + QByteArray::number(helveticaObject) + " 0 R";
+        if (unicodeFontObject > 0) {
+            resources.append(" /F2 ");
+            resources.append(QByteArray::number(unicodeFontObject));
+            resources.append(" 0 R");
+        }
+        resources.append(" >> >>");
+
+        const int pageObject = pdf.addObject(
+            "<< /Type /Page /Parent " + QByteArray::number(pagesObject)
+                + " 0 R /MediaBox [0 0 " + pdfNumber(page.page.width) + ' '
+                + pdfNumber(page.page.height) + "] /Resources " + resources + " /Contents "
+                + QByteArray::number(contentObject) + " 0 R >>");
+        pageObjects.append(pageObject);
     }
-    resources.append(" >> >>");
 
-    pdf.setObject(pageObject,
-                  "<< /Type /Page /Parent " + QByteArray::number(pagesObject)
-                      + " 0 R /MediaBox [0 0 " + pdfNumber(page.width) + ' '
-                      + pdfNumber(page.height) + "] /Resources " + resources + " /Contents "
-                      + QByteArray::number(contentObject) + " 0 R >>");
+    QByteArray kids;
+    for (int i = 0; i < pageObjects.size(); ++i) {
+        if (i > 0) {
+            kids.append(' ');
+        }
+        kids.append(QByteArray::number(pageObjects.at(i)));
+        kids.append(" 0 R");
+    }
     pdf.setObject(pagesObject,
-                  "<< /Type /Pages /Kids [" + QByteArray::number(pageObject)
-                      + " 0 R] /Count 1 >>");
+                  "<< /Type /Pages /Kids [" + kids + "] /Count "
+                      + QByteArray::number(pageObjects.size()) + " >>");
     pdf.setObject(catalogObject,
                   "<< /Type /Catalog /Pages " + QByteArray::number(pagesObject) + " 0 R >>");
 
@@ -910,8 +968,21 @@ Result<SearchablePdfResult> SearchablePdfWriter::write(const QString &outputPath
                     outputPath);
     }
 
-    validateOutput(result, samples);
+    QVector<QStringList> pageSamples;
+    pageSamples.reserve(preparedPages.size());
+    for (const PreparedPage &page : preparedPages) {
+        pageSamples.append(page.samples);
+    }
+    validateOutput(result, pageSamples, preparedPages.size());
     return result;
+}
+
+Result<SearchablePdfResult> SearchablePdfWriter::write(const QString &outputPath,
+                                                       const QImage &pageImage,
+                                                       const OcrPageResult &ocrPage,
+                                                       const Options &options)
+{
+    return write(outputPath, QVector<PageInput>{PageInput{pageImage, ocrPage}}, options);
 }
 
 } // namespace averunie
