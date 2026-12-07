@@ -20,9 +20,12 @@ There are several ways to open a document:
 - **Recent documents** on the home page, or a saved collection.
 - Pass a document path on the command line: `Averunie document.pdf`.
 
-One document is open at a time. Opening a document loads it into the document
-workspace and also feeds the reader, accessibility, and text-recognition
-workspaces, and indexes it for full-text search.
+Several documents can be open at once, each in its own tab. Opening a document
+loads it into the active tab, feeds the reader, accessibility, and
+text-recognition workspaces, and indexes it for full-text search. Only the
+active tab keeps its pages loaded; the others remember their reading position
+and reload when you switch back. The set of open documents and their positions
+is restored on the next launch.
 
 If a PDF is password-protected, Averunie asks for the password (up to three
 attempts). Passwords are not written to logs or settings.
@@ -59,9 +62,13 @@ By default, application data (database, logs, cache, models) is stored in the
 standard per-user application location. Start with `--portable` to keep it beside
 the executable, or `--data-dir <directory>` to choose a location explicitly.
 
-Recent documents, settings, bookmarks, reading positions, collections, and the
-full-text search index are stored in local SQLite databases. Documents
-themselves are never copied into them.
+Recent documents, settings, bookmarks, reading positions, collections, the open
+document session, and the full-text search index are stored in local SQLite
+databases. Documents themselves are never copied into them.
+
+Crash reports and dumps are written to the local crash directory and are never
+sent anywhere. The diagnostics section of Settings shows the data, cache, and
+log folders and can copy that summary to the clipboard.
 
 ## If something is unavailable
 

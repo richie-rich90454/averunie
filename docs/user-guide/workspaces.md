@@ -3,6 +3,10 @@
 Each workspace is a page in the main window, implemented by a class in `ui/`.
 This page describes what each one actually does.
 
+Several documents can be open at once in a tab bar. The documents that were
+open when the application closed are restored on the next launch, with their
+reading positions; files that no longer exist are skipped.
+
 ## Home (`HomePage`)
 
 The starting point. It offers **Open document**, **Open folder**, **Batch
@@ -18,34 +22,46 @@ collections.
 
 ## Document (`DocumentWorkspace`)
 
-The document canvas shows the opened document.
+The document canvas shows the opened document. Each open document has a tab; only
+the active tab keeps its pages loaded.
 
 **PDF** (with Qt PDF):
 
 - Continuous, single-page, or two-page spread layout, selected from the layout
   box.
 - Thumbnail strip rendered one page at a time in the background.
-- Page spin box, previous/next page, zoom in/out, fit width, fit page.
+- Page spin box, previous/next page, zoom in/out, fit width, fit page. When qpdf
+  is available, the PDF's own page labels are read in the background and shown
+  beside the physical page number.
 - In-document search with a match counter and next/previous match.
-- Printing when Qt PrintSupport is present.
+- Printing through the print pipeline, honoring the page range chosen in the
+  print dialog, with a cancellable progress dialog. PDF input prints page by
+  page; other documents print their text view as flowing text.
 - Inspector tabs on the right:
   - **Details** - file, format, page count, and metadata.
   - **Text** - extracted page text.
   - **Outline** - the document outline; entries without a resolved page are
     shown but cannot be followed.
+  - **Structure** - the tagged-PDF structure report with its ten checks, a
+    summary, and an explanation (requires qpdf).
   - **Forms** - AcroForm fields (requires qpdf). Simple text and checkbox values
     can be written to a new output file when qpdf is available; other field
     types are read-only.
   - **Signatures** - signature fields and signed-document warnings (requires
     qpdf). Structure only: validity and trust are not verified.
   - **Annotations** - the annotations already in the file, with go-to-page
-    (requires qpdf). Annotations cannot be authored.
+    (requires qpdf).
   - **Attachments** - embedded files, with explicit extraction to a chosen
     folder (requires qpdf). Extracted files are never opened or run.
   - **Bookmarks** - your own bookmarks for this document.
+- **Annotation authoring** (requires qpdf): with text selected, add a
+  highlight, underline, or strikeout; with a rectangle drawn, add a text note or
+  free text. Annotations are written as real PDF annotations to a new output
+  file, never to the source. A signed document is refused unless you explicitly
+  allow the signature to be invalidated.
 
-**Images** (PNG, JPEG, TIFF, BMP): the image is shown, with text in the
-inspector.
+**Images** (PNG, JPEG, TIFF, BMP, and SVG when Qt Svg is present): the image is
+shown, with text in the inspector.
 
 **Text-based formats**: the extracted text is shown.
 
@@ -57,9 +73,13 @@ contrast, or Muted gray). A position indicator shows the page and scroll
 percentage. The reader is for comfortable reading; it is not the original page
 layout (use the Document workspace for that).
 
+- **Table of contents** navigates the document outline.
 - **Search** supports case sensitivity, whole words, and regular expressions,
   with previous/next navigation and highlighted matches. Regular-expression
   input is size-bounded so an untrusted pattern cannot freeze the interface.
+- **Focus mode** (`Ctrl+Shift+F`) hides the toolbar and sidebar for
+  distraction-free reading; a reading ruler and full-screen mode are also
+  available.
 - **Bookmarks** are stored per document and can be renamed or removed. The
   current reading position is saved and restored across sessions.
 - **Reader notes** are plain notes saved as bookmarks. They are not annotations
@@ -67,6 +87,8 @@ layout (use the Document workspace for that).
 - **Speak / Pause / Resume / Stop** reads the text sentence by sentence. On
   Windows this uses the local SAPI voice; on other platforms the control reports
   that speech is unavailable. No voice is ever downloaded.
+- **Print** sends the reading view through the print pipeline when Qt
+  PrintSupport is available.
 
 ## Accessibility (`AccessibilityPage`)
 

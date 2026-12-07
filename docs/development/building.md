@@ -164,13 +164,16 @@ Test presets also exist for `linux-debug` and `macos-debug`.
 
 - `tests/unit`: GoogleTest suites for accessibility, contrast, remediation,
   export, OCR preprocessing and correction, Office adapters, PDF tools,
-  metadata, forms and signatures, annotations, attachments, page cache,
-  structure checks, batch queue and operations, collections, bookmarks,
-  database, settings, search, reader search, speech, language packs,
-  LibreOffice conversion, searchable PDF writing, and the worker protocol.
+  metadata, forms and signatures, annotations and annotation writing,
+  attachments, page cache, structure checks, redaction, printing, batch queue
+  and operations, collections, bookmarks, sessions, database, settings and
+  settings backup, search, reader search, speech, language packs, LibreOffice
+  conversion, searchable PDF writing, crash handling, and the worker protocol.
 - `tests/regression`: malformed-document regression cases.
+- `tests/integration`: PDF engine and form-filling integration tests.
 - `tests/gui`: Qt Test smoke tests for the main window, themes, high contrast,
-  and the accessibility page (built only when Qt Test is found).
+  the spread view, and the accessibility page (built only when Qt Test is
+  found).
 - `tests/fuzz`: optional corpus-driven fuzzing. With Clang it builds libFuzzer
   targets; with MSVC it builds a deterministic corpus driver.
 - `tests/performance`: optional benchmarks, enabled with
