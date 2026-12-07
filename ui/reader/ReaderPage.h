@@ -10,11 +10,13 @@
 
 class QCheckBox;
 class QComboBox;
+class QEvent;
 class QLabel;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
 class QProgressBar;
+class QResizeEvent;
 class QSlider;
 class QSpinBox;
 class QTextBrowser;
@@ -52,6 +54,10 @@ public:
 signals:
     void openDocumentRequested();
 
+protected:
+    void resizeEvent(QResizeEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 private:
     void buildUi();
     QWidget *buildBookmarkSidebar();
@@ -60,6 +66,15 @@ private:
     void loadSettings();
     void saveSettings();
     void updateSpeechButtons();
+
+    void toggleFocusMode();
+    void setFocusMode(bool enabled);
+    void setReadingRulerEnabled(bool enabled);
+    void toggleFullScreen();
+    void updateFullScreenAffordance();
+    void updateTextColumn();
+    void updateContrastLabel();
+    void updateReadingRulerGeometry();
 
     void refreshBookmarks();
     void updateBookmarkActions();
@@ -90,12 +105,24 @@ private:
     SettingsService *m_settings = nullptr;
     BookmarkService *m_bookmarks = nullptr;
     Document m_document;
+    QWidget *m_toolbar = nullptr;
+    QWidget *m_textContainer = nullptr;
     QTextBrowser *m_textView = nullptr;
     QComboBox *m_fontCombo = nullptr;
     QSpinBox *m_fontSize = nullptr;
     QSlider *m_lineHeight = nullptr;
     QSlider *m_margin = nullptr;
+    QSlider *m_textWidth = nullptr;
+    QSlider *m_paragraphSpacing = nullptr;
     QComboBox *m_themeCombo = nullptr;
+    QLabel *m_contrastLabel = nullptr;
+    QToolButton *m_focusButton = nullptr;
+    QToolButton *m_rulerButton = nullptr;
+    QToolButton *m_fullScreenButton = nullptr;
+    QToolButton *m_exitFullScreenButton = nullptr;
+    QWidget *m_readingRuler = nullptr;
+    bool m_focusMode = false;
+    bool m_rulerEnabled = false;
     QLabel *m_positionLabel = nullptr;
     QProgressBar *m_progress = nullptr;
     SpeechController *m_speech = nullptr;

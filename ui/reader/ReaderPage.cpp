@@ -5,6 +5,7 @@
 #include <QClipboard>
 #include <QColor>
 #include <QComboBox>
+#include <QEvent>
 #include <QFont>
 #include <QFontDatabase>
 #include <QGridLayout>
@@ -15,8 +16,12 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QMouseEvent>
+#include <QPainter>
 #include <QPalette>
+#include <QPen>
 #include <QProgressBar>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QShortcut>
 #include <QSignalBlocker>
@@ -32,6 +37,9 @@
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
+
+#include <algorithm>
+#include <cmath>
 
 #include "core/services/BookmarkService.h"
 #include "core/services/SettingsService.h"
@@ -71,6 +79,77 @@ ThemeColors themeColors(const QString &id)
             QColor(0x55, 0x55, 0x55), QColor(0x1F, 0x4F, 0xD8),
             QColor(0xCC, 0xCC, 0xCC)};
 }
+
+double relativeLuminance(const QColor &color)
+{
+    const auto channel = [](double value) {
+        value /= 255.0;
+        return value <= 0.03928 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * channel(color.red()) + 0.7152 * channel(color.green())
+        + 0.0722 * channel(color.blue());
+}
+
+/// WCAG 2 contrast ratio. Every reading preset is a fixed, tested pair, so this
+/// only reports how readable the chosen pair already is.
+double contrastRatio(const QColor &foreground, const QColor &background)
+{
+    double first = relativeLuminance(foreground);
+    double second = relativeLuminance(background);
+    if (first < second) {
+        std::swap(first, second);
+    }
+    return (first + 0.05) / (second + 0.05);
+}
+
+/// Translucent horizontal guide drawn over the reading viewport for the
+/// reading ruler. It never takes mouse input, so the text view keeps working.
+class ReadingRulerOverlay : public QWidget
+{
+public:
+    explicit ReadingRulerOverlay(QWidget *parent) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setAttribute(Qt::WA_NoSystemBackground);
+        setAttribute(Qt::WA_TranslucentBackground);
+        hide();
+    }
+
+    void setGuideY(int y)
+    {
+        if (m_y == y) {
+            return;
+        }
+        m_y = y;
+        update();
+    }
+
+    void setBandColor(const QColor &color)
+    {
+        m_color = color;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        if (m_y < 0) {
+            return;
+        }
+        QPainter painter(this);
+        QColor band = m_color;
+        band.setAlpha(48);
+        painter.fillRect(0, m_y - 10, width(), 20, band);
+        QPen pen(m_color);
+        pen.setWidth(1);
+        painter.setPen(pen);
+        painter.drawLine(0, m_y, width(), m_y);
+    }
+
+private:
+    int m_y = -1;
+    QColor m_color{0xFF, 0xA5, 0x00};
+};
 
 QString key(const char *name)
 {
@@ -273,13 +352,14 @@ QString readerDocumentHtml(const Document &document)
     return parts.join(QLatin1Char('\n'));
 }
 
-QString readerStylesheet(const QString &family, int fontSize, const ThemeColors &colors)
+QString readerStylesheet(const QString &family, int fontSize, const ThemeColors &colors,
+                         int paragraphSpacingPercent)
 {
     QString css = QStringLiteral(
         "body { color: @foreground; font-family: \"@family\"; font-size: @sizept; }\n"
-        "p { margin: 0 0 0.65em 0; }\n"
+        "p { margin: 0 0 @paragraph em 0; }\n"
         "h1, h2, h3, h4, h5, h6 { color: @foreground; margin: 1.1em 0 0.35em 0; }\n"
-        "ul, ol { margin: 0 0 0.65em 0; }\n"
+        "ul, ol { margin: 0 0 @paragraph em 0; }\n"
         "li { margin: 0 0 0.2em 0; }\n"
         "a { color: @link; text-decoration: underline; }\n"
         "table { border-collapse: collapse; margin: 0.6em 0; }\n"
@@ -295,6 +375,8 @@ QString readerStylesheet(const QString &family, int fontSize, const ThemeColors 
     css.replace(QStringLiteral("@link"), colors.link.name());
     css.replace(QStringLiteral("@border"), colors.border.name());
     css.replace(QStringLiteral("@muted"), colors.muted.name());
+    css.replace(QStringLiteral("@paragraph"),
+                QString::number(paragraphSpacingPercent / 100.0, 'f', 2));
     return css;
 }
 
@@ -515,6 +597,79 @@ void ReaderPage::buildUi()
     m_positionLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
     toolbarLayout->addWidget(m_positionLabel);
 
+    auto *readingRow = new QWidget(this);
+    auto *readingLayout = new QHBoxLayout(readingRow);
+    readingLayout->setContentsMargins(0, 0, 0, 0);
+    readingLayout->setSpacing(8);
+
+    const auto addReadingControl = [readingRow, readingLayout](const QString &text,
+                                                               QWidget *control) {
+        auto *label = new QLabel(text, readingRow);
+        label->setBuddy(control);
+        readingLayout->addWidget(label);
+        readingLayout->addWidget(control);
+    };
+
+    m_textWidth = new QSlider(Qt::Horizontal, readingRow);
+    m_textWidth->setRange(320, 1600);
+    m_textWidth->setSingleStep(20);
+    m_textWidth->setPageStep(100);
+    m_textWidth->setValue(900);
+    m_textWidth->setMinimumWidth(90);
+    m_textWidth->setAccessibleName(QStringLiteral("Text column width"));
+    m_textWidth->setToolTip(QStringLiteral("Width of the reading column in pixels"));
+    addReadingControl(QStringLiteral("Text width"), m_textWidth);
+
+    m_paragraphSpacing = new QSlider(Qt::Horizontal, readingRow);
+    m_paragraphSpacing->setRange(0, 200);
+    m_paragraphSpacing->setValue(65);
+    m_paragraphSpacing->setMinimumWidth(90);
+    m_paragraphSpacing->setAccessibleName(QStringLiteral("Paragraph spacing"));
+    m_paragraphSpacing->setToolTip(QStringLiteral("Space between paragraphs"));
+    addReadingControl(QStringLiteral("Paragraph"), m_paragraphSpacing);
+
+    m_contrastLabel = new QLabel(readingRow);
+    m_contrastLabel->setObjectName(QStringLiteral("subtle"));
+    m_contrastLabel->setAccessibleName(QStringLiteral("Text contrast ratio"));
+    m_contrastLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    readingLayout->addWidget(m_contrastLabel);
+
+    readingLayout->addStretch(1);
+
+    m_focusButton = new QToolButton(readingRow);
+    m_focusButton->setText(QStringLiteral("Focus"));
+    m_focusButton->setCheckable(true);
+    m_focusButton->setToolTip(
+        QStringLiteral("Focused reading hides the toolbar and sidebar (Ctrl+Shift+F)"));
+    m_focusButton->setAccessibleName(QStringLiteral("Focused reading mode"));
+    m_focusButton->setAccessibleDescription(
+        QStringLiteral("Hides the toolbar and bookmark sidebar so only the text remains. "
+                       "Press Escape or Ctrl+Shift+F to leave."));
+    readingLayout->addWidget(m_focusButton);
+
+    m_rulerButton = new QToolButton(readingRow);
+    m_rulerButton->setText(QStringLiteral("Ruler"));
+    m_rulerButton->setCheckable(true);
+    m_rulerButton->setToolTip(
+        QStringLiteral("Show a horizontal reading guide that follows the mouse (Ctrl+Shift+R)"));
+    m_rulerButton->setAccessibleName(QStringLiteral("Reading ruler"));
+    m_rulerButton->setAccessibleDescription(
+        QStringLiteral("A horizontal guide that follows the mouse pointer over the text."));
+    readingLayout->addWidget(m_rulerButton);
+
+    m_fullScreenButton = new QToolButton(readingRow);
+    m_fullScreenButton->setText(QStringLiteral("Full screen"));
+    m_fullScreenButton->setToolTip(QStringLiteral("Toggle full-screen reading (F11)"));
+    m_fullScreenButton->setAccessibleName(QStringLiteral("Toggle full-screen reading"));
+    readingLayout->addWidget(m_fullScreenButton);
+
+    m_toolbar = new QWidget(this);
+    auto *toolbarStack = new QVBoxLayout(m_toolbar);
+    toolbarStack->setContentsMargins(0, 0, 0, 0);
+    toolbarStack->setSpacing(4);
+    toolbarStack->addWidget(toolbar);
+    toolbarStack->addWidget(readingRow);
+
     m_textView = new QTextBrowser(this);
     m_textView->setObjectName(QStringLiteral("readerView"));
     m_textView->setFrameShape(QFrame::NoFrame);
@@ -531,13 +686,25 @@ void ReaderPage::buildUi()
     m_positionTimer->setInterval(400);
     connect(m_positionTimer, &QTimer::timeout, this, &ReaderPage::flushReadingPosition);
 
+    m_textContainer = new QWidget(this);
+    auto *textLayout = new QHBoxLayout(m_textContainer);
+    textLayout->setContentsMargins(0, 0, 0, 0);
+    textLayout->setSpacing(0);
+    textLayout->addStretch(1);
+    textLayout->addWidget(m_textView);
+    textLayout->addStretch(1);
+
+    m_readingRuler = new ReadingRulerOverlay(m_textView->viewport());
+    m_textView->viewport()->installEventFilter(this);
+    m_textView->viewport()->setMouseTracking(true);
+
     m_bookmarkPanel = buildBookmarkSidebar();
     m_searchBar = buildSearchBar();
 
     auto *readingArea = new QSplitter(Qt::Horizontal, this);
     readingArea->setObjectName(QStringLiteral("readerArea"));
     readingArea->setChildrenCollapsible(false);
-    readingArea->addWidget(m_textView);
+    readingArea->addWidget(m_textContainer);
     readingArea->addWidget(m_bookmarkPanel);
     readingArea->setStretchFactor(0, 1);
     readingArea->setStretchFactor(1, 0);
@@ -552,7 +719,13 @@ void ReaderPage::buildUi()
     m_progress->setAccessibleDescription(
         QStringLiteral("How far through the document you have read."));
 
-    layout->addWidget(toolbar);
+    m_exitFullScreenButton = new QToolButton(this);
+    m_exitFullScreenButton->setText(QStringLiteral("Exit full screen"));
+    m_exitFullScreenButton->setToolTip(QStringLiteral("Leave full-screen reading (F11 or Esc)"));
+    m_exitFullScreenButton->setAccessibleName(QStringLiteral("Exit full-screen reading"));
+    m_exitFullScreenButton->hide();
+
+    layout->addWidget(m_toolbar);
     layout->addWidget(m_searchBar);
     layout->addWidget(readingArea, 1);
     layout->addWidget(m_progress);
@@ -561,10 +734,40 @@ void ReaderPage::buildUi()
     findShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(findShortcut, &QShortcut::activated, this, &ReaderPage::showSearchBar);
 
+    auto *focusShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")), this);
+    focusShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(focusShortcut, &QShortcut::activated, this, &ReaderPage::toggleFocusMode);
+
+    auto *rulerShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+R")), this);
+    rulerShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(rulerShortcut, &QShortcut::activated, this, [this]() {
+        setReadingRulerEnabled(!m_rulerEnabled);
+        saveSettings();
+    });
+
+    auto *fullScreenShortcut = new QShortcut(QKeySequence(Qt::Key_F11), this);
+    fullScreenShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(fullScreenShortcut, &QShortcut::activated, this, &ReaderPage::toggleFullScreen);
+
+    auto *escapeShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), m_textView);
+    escapeShortcut->setContext(Qt::WidgetShortcut);
+    connect(escapeShortcut, &QShortcut::activated, this, [this]() {
+        if (m_searchBar != nullptr && m_searchBar->isVisible()) {
+            closeSearch();
+        } else if (window() != nullptr && window()->isFullScreen()) {
+            toggleFullScreen();
+        } else if (m_focusMode) {
+            setFocusMode(false);
+            saveSettings();
+        }
+    });
+
     QWidget::setTabOrder(m_fontCombo, m_fontSize);
     QWidget::setTabOrder(m_fontSize, m_lineHeight);
     QWidget::setTabOrder(m_lineHeight, m_margin);
-    QWidget::setTabOrder(m_margin, m_themeCombo);
+    QWidget::setTabOrder(m_margin, m_textWidth);
+    QWidget::setTabOrder(m_textWidth, m_paragraphSpacing);
+    QWidget::setTabOrder(m_paragraphSpacing, m_themeCombo);
     QWidget::setTabOrder(m_themeCombo, m_searchEdit);
     QWidget::setTabOrder(m_searchEdit, m_searchCaseCheck);
     QWidget::setTabOrder(m_searchCaseCheck, m_searchWholeWordCheck);
@@ -581,6 +784,9 @@ void ReaderPage::buildUi()
     QWidget::setTabOrder(m_noteButton, m_copyButton);
     QWidget::setTabOrder(m_copyButton, m_speakButton);
     QWidget::setTabOrder(m_speakButton, m_speechStopButton);
+    QWidget::setTabOrder(m_speechStopButton, m_focusButton);
+    QWidget::setTabOrder(m_focusButton, m_rulerButton);
+    QWidget::setTabOrder(m_rulerButton, m_fullScreenButton);
 
     const auto connectChange = [this](auto sender, auto signal) {
         connect(sender, signal, this, [this] {
@@ -591,6 +797,8 @@ void ReaderPage::buildUi()
     connectChange(m_fontCombo, qOverload<int>(&QComboBox::currentIndexChanged));
     connectChange(m_fontSize, qOverload<int>(&QSpinBox::valueChanged));
     connectChange(m_themeCombo, qOverload<int>(&QComboBox::currentIndexChanged));
+    connect(m_themeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this,
+            [this](int) { updateContrastLabel(); });
 
     connect(m_lineHeight, &QSlider::valueChanged, this, [this](int value) {
         applyLineHeight(m_textView->document(), value);
@@ -600,6 +808,25 @@ void ReaderPage::buildUi()
         m_textView->document()->setDocumentMargin(value);
         saveSettings();
     });
+    connect(m_textWidth, &QSlider::valueChanged, this, [this](int) {
+        updateTextColumn();
+        saveSettings();
+    });
+    connect(m_paragraphSpacing, &QSlider::valueChanged, this, [this](int) {
+        applyTypography();
+        saveSettings();
+    });
+
+    connect(m_focusButton, &QToolButton::toggled, this, [this](bool checked) {
+        setFocusMode(checked);
+        saveSettings();
+    });
+    connect(m_rulerButton, &QToolButton::toggled, this, [this](bool checked) {
+        setReadingRulerEnabled(checked);
+        saveSettings();
+    });
+    connect(m_fullScreenButton, &QToolButton::clicked, this, &ReaderPage::toggleFullScreen);
+    connect(m_exitFullScreenButton, &QToolButton::clicked, this, &ReaderPage::toggleFullScreen);
 
     connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
         updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
@@ -609,8 +836,12 @@ void ReaderPage::buildUi()
         updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
     });
     connect(m_textView, &QTextBrowser::selectionChanged, this, &ReaderPage::updateBookmarkActions);
-    connect(m_textView, &QTextBrowser::cursorPositionChanged, this,
-            &ReaderPage::updateBookmarkActions);
+    connect(m_textView, &QTextBrowser::cursorPositionChanged, this, [this]() {
+        updateBookmarkActions();
+        if (m_focusMode) {
+            applyReaderHighlights();
+        }
+    });
 }
 
 QWidget *ReaderPage::buildBookmarkSidebar()
@@ -874,6 +1105,19 @@ void ReaderPage::applyReaderHighlights()
         return;
     }
     QList<QTextEdit::ExtraSelection> selections;
+    if (m_focusMode) {
+        const QTextBlock block = m_textView->textCursor().block();
+        if (block.isValid()) {
+            QTextCursor paragraph(block);
+            paragraph.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+            QTextEdit::ExtraSelection focus;
+            focus.cursor = paragraph;
+            QColor band = themeColors(currentThemeId(m_themeCombo)).link;
+            band.setAlpha(40);
+            focus.format.setBackground(band);
+            selections.append(focus);
+        }
+    }
     const QColor currentColor(0xFF, 0xA5, 0x00);
     const QColor matchColor(0xFF, 0xEB, 0x82);
     for (int index = 0; index < m_search.count(); ++index) {
@@ -1049,13 +1293,20 @@ void ReaderPage::applyTypography()
     const int fontSize = m_fontSize->value();
 
     QTextDocument *document = m_textView->document();
-    document->setDefaultStyleSheet(readerStylesheet(family, fontSize, colors));
+    document->setDefaultStyleSheet(readerStylesheet(
+        family, fontSize, colors,
+        m_paragraphSpacing != nullptr ? m_paragraphSpacing->value() : 65));
 
     QPalette palette = m_textView->palette();
     palette.setColor(QPalette::Base, colors.background);
     palette.setColor(QPalette::Text, colors.foreground);
     m_textView->setPalette(palette);
+    applyReaderPalette(m_textContainer, colors);
     applyReaderPalette(m_bookmarkPanel, colors);
+    if (m_readingRuler != nullptr) {
+        static_cast<ReadingRulerOverlay *>(m_readingRuler)->setBandColor(colors.link);
+    }
+    updateContrastLabel();
 
     QFont font(family);
     font.setPointSize(fontSize);
@@ -1076,9 +1327,160 @@ void ReaderPage::applyTypography()
     updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
 }
 
+void ReaderPage::toggleFocusMode()
+{
+    setFocusMode(!m_focusMode);
+    saveSettings();
+}
+
+void ReaderPage::setFocusMode(bool enabled)
+{
+    m_focusMode = enabled;
+    if (m_toolbar != nullptr) {
+        m_toolbar->setVisible(!enabled);
+    }
+    if (m_bookmarkPanel != nullptr) {
+        m_bookmarkPanel->setVisible(!enabled);
+    }
+    if (enabled && m_searchBar != nullptr && m_searchBar->isVisible()) {
+        closeSearch();
+    }
+    if (m_focusButton != nullptr) {
+        const QSignalBlocker blocker(m_focusButton);
+        m_focusButton->setChecked(enabled);
+    }
+    applyReaderHighlights();
+    updateReadingRulerGeometry();
+}
+
+void ReaderPage::setReadingRulerEnabled(bool enabled)
+{
+    m_rulerEnabled = enabled;
+    if (m_rulerButton != nullptr) {
+        const QSignalBlocker blocker(m_rulerButton);
+        m_rulerButton->setChecked(enabled);
+    }
+    if (m_readingRuler == nullptr) {
+        return;
+    }
+    auto *ruler = static_cast<ReadingRulerOverlay *>(m_readingRuler);
+    if (enabled) {
+        updateReadingRulerGeometry();
+        ruler->show();
+        ruler->raise();
+    } else {
+        ruler->setGuideY(-1);
+        ruler->hide();
+    }
+}
+
+void ReaderPage::toggleFullScreen()
+{
+    QWidget *topLevel = window();
+    if (topLevel == nullptr) {
+        return;
+    }
+    if (topLevel->isFullScreen()) {
+        topLevel->showNormal();
+    } else {
+        topLevel->showFullScreen();
+    }
+    updateFullScreenAffordance();
+}
+
+void ReaderPage::updateFullScreenAffordance()
+{
+    if (m_exitFullScreenButton == nullptr) {
+        return;
+    }
+    const bool fullScreen = window() != nullptr && window()->isFullScreen();
+    m_exitFullScreenButton->setVisible(fullScreen);
+    if (fullScreen) {
+        m_exitFullScreenButton->adjustSize();
+        m_exitFullScreenButton->move(
+            qMax(0, width() - m_exitFullScreenButton->width() - 18), 14);
+        m_exitFullScreenButton->raise();
+    }
+}
+
+void ReaderPage::updateTextColumn()
+{
+    if (m_textView == nullptr || m_textWidth == nullptr) {
+        return;
+    }
+    m_textView->setMaximumWidth(m_textWidth->value());
+    updateReadingRulerGeometry();
+}
+
+void ReaderPage::updateContrastLabel()
+{
+    if (m_contrastLabel == nullptr || m_themeCombo == nullptr) {
+        return;
+    }
+    const ThemeColors colors = themeColors(currentThemeId(m_themeCombo));
+    const double ratio = contrastRatio(colors.foreground, colors.background);
+    QString grade;
+    if (ratio >= 7.0) {
+        grade = QStringLiteral("AAA");
+    } else if (ratio >= 4.5) {
+        grade = QStringLiteral("AA");
+    } else if (ratio >= 3.0) {
+        grade = QStringLiteral("AA large");
+    } else {
+        grade = QStringLiteral("Low");
+    }
+    m_contrastLabel->setText(
+        QStringLiteral("Contrast %1:1 (%2)").arg(QString::number(ratio, 'f', 1), grade));
+}
+
+void ReaderPage::updateReadingRulerGeometry()
+{
+    if (m_readingRuler == nullptr || m_textView == nullptr) {
+        return;
+    }
+    m_readingRuler->setGeometry(m_textView->viewport()->rect());
+    m_readingRuler->raise();
+}
+
+void ReaderPage::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    updateFullScreenAffordance();
+    updateReadingRulerGeometry();
+}
+
+bool ReaderPage::eventFilter(QObject *watched, QEvent *event)
+{
+    if (m_textView != nullptr && watched == m_textView->viewport()) {
+        switch (event->type()) {
+        case QEvent::Resize:
+            updateReadingRulerGeometry();
+            break;
+        case QEvent::MouseMove:
+            if (m_rulerEnabled && m_readingRuler != nullptr) {
+                const auto *mouse = static_cast<QMouseEvent *>(event);
+                static_cast<ReadingRulerOverlay *>(m_readingRuler)
+                    ->setGuideY(mouse->position().toPoint().y());
+            }
+            break;
+        case QEvent::Leave:
+            if (m_rulerEnabled && m_readingRuler != nullptr) {
+                static_cast<ReadingRulerOverlay *>(m_readingRuler)->setGuideY(-1);
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return QWidget::eventFilter(watched, event);
+}
+
 void ReaderPage::loadSettings()
 {
     if (m_settings == nullptr) {
+        updateTextColumn();
+        setFocusMode(false);
+        setReadingRulerEnabled(false);
         applyTypography();
         return;
     }
@@ -1092,6 +1494,14 @@ void ReaderPage::loadSettings()
         key(SettingsService::kReaderMargin), 40);
     const QString theme = m_settings->stringValue(
         key(SettingsService::kReaderTheme), QStringLiteral("light"));
+    const int textWidth = m_settings->intValue(
+        QStringLiteral("reader/textWidth"), 900);
+    const int paragraphSpacing = m_settings->intValue(
+        QStringLiteral("reader/paragraphSpacing"), 65);
+    const bool focusMode = m_settings->boolValue(
+        QStringLiteral("reader/focusMode"), false);
+    const bool readingRuler = m_settings->boolValue(
+        QStringLiteral("reader/readingRuler"), false);
 
     {
         const QSignalBlocker blockFont(m_fontCombo);
@@ -1099,6 +1509,8 @@ void ReaderPage::loadSettings()
         const QSignalBlocker blockLineHeight(m_lineHeight);
         const QSignalBlocker blockMargin(m_margin);
         const QSignalBlocker blockTheme(m_themeCombo);
+        const QSignalBlocker blockTextWidth(m_textWidth);
+        const QSignalBlocker blockParagraph(m_paragraphSpacing);
 
         int fontIndex = m_fontCombo->findData(family);
         if (fontIndex < 0) {
@@ -1109,10 +1521,15 @@ void ReaderPage::loadSettings()
         m_fontSize->setValue(qBound(8, fontSize, 72));
         m_lineHeight->setValue(qBound(100, lineHeight, 250));
         m_margin->setValue(qBound(0, margin, 160));
+        m_textWidth->setValue(qBound(320, textWidth, 1600));
+        m_paragraphSpacing->setValue(qBound(0, paragraphSpacing, 200));
         const int themeIndex = m_themeCombo->findData(theme);
         m_themeCombo->setCurrentIndex(themeIndex >= 0 ? themeIndex : 0);
     }
 
+    updateTextColumn();
+    setFocusMode(focusMode);
+    setReadingRulerEnabled(readingRuler);
     applyTypography();
 }
 
@@ -1131,6 +1548,11 @@ void ReaderPage::saveSettings()
                          m_margin->value());
     m_settings->setValue(key(SettingsService::kReaderTheme),
                          m_themeCombo->currentData().toString());
+    m_settings->setValue(QStringLiteral("reader/textWidth"), m_textWidth->value());
+    m_settings->setValue(QStringLiteral("reader/paragraphSpacing"),
+                         m_paragraphSpacing->value());
+    m_settings->setValue(QStringLiteral("reader/focusMode"), m_focusMode);
+    m_settings->setValue(QStringLiteral("reader/readingRuler"), m_rulerEnabled);
 }
 
 int ReaderPage::currentPageIndex() const
