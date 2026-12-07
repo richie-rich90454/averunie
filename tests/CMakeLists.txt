@@ -66,6 +66,8 @@ averunie_add_test(averunie_annotations_test unit/AnnotationsTest.cpp
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_annotation_writer_test unit/AnnotationWriterTest.cpp MAIN own
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_redaction_test unit/RedactionTest.cpp MAIN own
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 
 if(Qt6PrintSupport_FOUND)
     averunie_add_test(averunie_print_pipeline_test unit/PrintPipelineTest.cpp MAIN own

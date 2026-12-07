@@ -12,6 +12,7 @@ add_library(averunie_pdf STATIC
     security/SignatureInspector.cpp
     annotations/PdfAnnotationInspector.cpp
     annotations/PdfAnnotationWriter.cpp
+    redaction/PdfRedactor.cpp
     attachments/PdfAttachmentInspector.cpp
     attachments/PageLabels.cpp
 )

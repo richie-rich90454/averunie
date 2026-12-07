@@ -2,7 +2,9 @@
 
 #include <QByteArray>
 #include <QFile>
+#include <QFileInfo>
 #include <QFont>
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QPageSize>
 #include <QPainter>
@@ -48,7 +50,24 @@ bool writeTestPdf(const QString &path)
     if (!painter.isActive()) {
         return false;
     }
-    QFont font(QStringLiteral("Arial"));
+    // The offscreen platform has no font database on Windows, and without a
+    // font QPdfWriter produces a page without text. Register one system font.
+    if (QFontDatabase::families().isEmpty()) {
+        for (const QString &path : {QStringLiteral("C:/Windows/Fonts/arial.ttf"),
+                                    QStringLiteral("C:/Windows/Fonts/segoeui.ttf"),
+                                    QStringLiteral("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")}) {
+            if (QFileInfo::exists(path) && QFontDatabase::addApplicationFont(path) >= 0) {
+                break;
+            }
+        }
+        if (!QFontDatabase::families().isEmpty()) {
+            QGuiApplication::setFont(QFont(QFontDatabase::families().constFirst()));
+        }
+    }
+    if (QFontDatabase::families().isEmpty()) {
+        return false;
+    }
+    QFont font = QGuiApplication::font();
     font.setPointSize(20);
     painter.setFont(font);
     painter.drawText(QPointF(72, 100), QStringLiteral("SECRET-SENTINEL-TOKEN"));
