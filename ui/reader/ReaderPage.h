@@ -1,15 +1,20 @@
 #pragma once
 
+#include <QTextCursor>
 #include <QWidget>
 
 #include <QSet>
 
 #include "core/domain/DocumentModel.h"
+#include "reader/search/ReaderSearch.h"
 
+class QCheckBox;
 class QComboBox;
 class QLabel;
+class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QProgressBar;
 class QSlider;
 class QSpinBox;
 class QTextBrowser;
@@ -50,6 +55,7 @@ signals:
 private:
     void buildUi();
     QWidget *buildBookmarkSidebar();
+    QWidget *buildSearchBar();
     void applyTypography();
     void loadSettings();
     void saveSettings();
@@ -63,6 +69,17 @@ private:
     void removeBookmark();
     void activateBookmark(QListWidgetItem *item);
     void copySelection();
+
+    void showSearchBar();
+    void closeSearch();
+    void runSearch();
+    void updateSearchResults();
+    void gotoSearchMatch(int index);
+    void nextSearchMatch();
+    void previousSearchMatch();
+    void applyReaderHighlights();
+    void highlightSpeechChunk(int index, const QString &text);
+    void clearSpeechHighlight();
 
     void scheduleReadingPositionSave();
     void flushReadingPosition();
@@ -80,9 +97,26 @@ private:
     QSlider *m_margin = nullptr;
     QComboBox *m_themeCombo = nullptr;
     QLabel *m_positionLabel = nullptr;
+    QProgressBar *m_progress = nullptr;
     SpeechController *m_speech = nullptr;
     QToolButton *m_speakButton = nullptr;
     QToolButton *m_speechStopButton = nullptr;
+
+    QWidget *m_searchBar = nullptr;
+    QLineEdit *m_searchEdit = nullptr;
+    QLabel *m_searchCountLabel = nullptr;
+    QCheckBox *m_searchCaseCheck = nullptr;
+    QCheckBox *m_searchWholeWordCheck = nullptr;
+    QCheckBox *m_searchRegexCheck = nullptr;
+    QToolButton *m_searchPreviousButton = nullptr;
+    QToolButton *m_searchNextButton = nullptr;
+    QToolButton *m_searchCloseButton = nullptr;
+    QTimer *m_searchTimer = nullptr;
+    ReaderSearch m_search;
+    QTextCursor m_speechHighlight;
+    int m_speechChunkIndex = -1;
+    int m_speechChunkStart = 0;
+    int m_speechSearchFrom = 0;
 
     QWidget *m_bookmarkPanel = nullptr;
     QListWidget *m_bookmarkList = nullptr;

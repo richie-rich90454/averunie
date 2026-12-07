@@ -1,6 +1,7 @@
 #include "ReaderPage.h"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
 #include <QComboBox>
@@ -9,12 +10,15 @@
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
 #include <QPalette>
+#include <QProgressBar>
 #include <QScrollBar>
+#include <QShortcut>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSplitter>
@@ -24,6 +28,7 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTextEdit>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -309,7 +314,8 @@ void applyLineHeight(QTextDocument *document, int percent)
     cursor.endEditBlock();
 }
 
-void updatePositionLabel(QLabel *label, const Document &document, QTextBrowser *view)
+void updatePositionLabel(QLabel *label, QProgressBar *progress, const Document &document,
+                         QTextBrowser *view)
 {
     if (label == nullptr || view == nullptr) {
         return;
@@ -317,6 +323,9 @@ void updatePositionLabel(QLabel *label, const Document &document, QTextBrowser *
     const int pageCount = static_cast<int>(document.pages.size());
     if (pageCount == 0) {
         label->clear();
+        if (progress != nullptr) {
+            progress->setValue(0);
+        }
         return;
     }
     const QScrollBar *bar = view->verticalScrollBar();
@@ -329,6 +338,9 @@ void updatePositionLabel(QLabel *label, const Document &document, QTextBrowser *
                        .arg(page)
                        .arg(pageCount)
                        .arg(percent));
+    if (progress != nullptr) {
+        progress->setValue(percent);
+    }
 }
 
 QString currentThemeId(const QComboBox *combo)
@@ -457,8 +469,10 @@ void ReaderPage::buildUi()
     m_speakButton = new QToolButton(toolbar);
     m_speakButton->setText(QStringLiteral("Speak"));
     m_speakButton->setToolTip(QStringLiteral("Read the document aloud using a local voice"));
+    m_speakButton->setAccessibleName(QStringLiteral("Read document aloud"));
     m_speechStopButton = new QToolButton(toolbar);
     m_speechStopButton->setText(QStringLiteral("Stop"));
+    m_speechStopButton->setAccessibleName(QStringLiteral("Stop reading aloud"));
     m_speechStopButton->setEnabled(false);
     toolbarLayout->addWidget(m_speakButton);
     toolbarLayout->addWidget(m_speechStopButton);
@@ -477,7 +491,15 @@ void ReaderPage::buildUi()
         }
     });
     connect(m_speechStopButton, &QToolButton::clicked, m_speech, &SpeechController::stop);
-    connect(m_speech, &SpeechController::stateChanged, this, [this]() { updateSpeechButtons(); });
+    connect(m_speech, &SpeechController::stateChanged, this,
+            [this](SpeechController::State state) {
+                updateSpeechButtons();
+                if (state == SpeechController::State::Idle) {
+                    clearSpeechHighlight();
+                }
+            });
+    connect(m_speech, &SpeechController::chunkStarted, this,
+            &ReaderPage::highlightSpeechChunk);
     connect(m_speech, &SpeechController::speechUnavailable, this, [this](const QString &message) {
         m_speakButton->setEnabled(false);
         m_speakButton->setToolTip(message);
@@ -510,6 +532,7 @@ void ReaderPage::buildUi()
     connect(m_positionTimer, &QTimer::timeout, this, &ReaderPage::flushReadingPosition);
 
     m_bookmarkPanel = buildBookmarkSidebar();
+    m_searchBar = buildSearchBar();
 
     auto *readingArea = new QSplitter(Qt::Horizontal, this);
     readingArea->setObjectName(QStringLiteral("readerArea"));
@@ -520,14 +543,36 @@ void ReaderPage::buildUi()
     readingArea->setStretchFactor(1, 0);
     readingArea->setSizes({900, 240});
 
+    m_progress = new QProgressBar(this);
+    m_progress->setObjectName(QStringLiteral("readerProgress"));
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    m_progress->setMaximumHeight(16);
+    m_progress->setAccessibleName(QStringLiteral("Reading progress"));
+    m_progress->setAccessibleDescription(
+        QStringLiteral("How far through the document you have read."));
+
     layout->addWidget(toolbar);
+    layout->addWidget(m_searchBar);
     layout->addWidget(readingArea, 1);
+    layout->addWidget(m_progress);
+
+    auto *findShortcut = new QShortcut(QKeySequence::Find, this);
+    findShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(findShortcut, &QShortcut::activated, this, &ReaderPage::showSearchBar);
 
     QWidget::setTabOrder(m_fontCombo, m_fontSize);
     QWidget::setTabOrder(m_fontSize, m_lineHeight);
     QWidget::setTabOrder(m_lineHeight, m_margin);
     QWidget::setTabOrder(m_margin, m_themeCombo);
-    QWidget::setTabOrder(m_themeCombo, m_textView);
+    QWidget::setTabOrder(m_themeCombo, m_searchEdit);
+    QWidget::setTabOrder(m_searchEdit, m_searchCaseCheck);
+    QWidget::setTabOrder(m_searchCaseCheck, m_searchWholeWordCheck);
+    QWidget::setTabOrder(m_searchWholeWordCheck, m_searchRegexCheck);
+    QWidget::setTabOrder(m_searchRegexCheck, m_searchPreviousButton);
+    QWidget::setTabOrder(m_searchPreviousButton, m_searchNextButton);
+    QWidget::setTabOrder(m_searchNextButton, m_searchCloseButton);
+    QWidget::setTabOrder(m_searchCloseButton, m_textView);
     QWidget::setTabOrder(m_textView, m_bookmarkList);
     QWidget::setTabOrder(m_bookmarkList, m_addBookmarkButton);
     QWidget::setTabOrder(m_addBookmarkButton, m_renameBookmarkButton);
@@ -557,11 +602,11 @@ void ReaderPage::buildUi()
     });
 
     connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
-        updatePositionLabel(m_positionLabel, m_document, m_textView);
+        updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
         scheduleReadingPositionSave();
     });
     connect(m_textView->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int) {
-        updatePositionLabel(m_positionLabel, m_document, m_textView);
+        updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
     });
     connect(m_textView, &QTextBrowser::selectionChanged, this, &ReaderPage::updateBookmarkActions);
     connect(m_textView, &QTextBrowser::cursorPositionChanged, this,
@@ -645,6 +690,260 @@ QWidget *ReaderPage::buildBookmarkSidebar()
     return panel;
 }
 
+QWidget *ReaderPage::buildSearchBar()
+{
+    auto *bar = new QWidget(this);
+    bar->setObjectName(QStringLiteral("readerSearchBar"));
+
+    auto *layout = new QHBoxLayout(bar);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(6);
+
+    auto *findLabel = new QLabel(QStringLiteral("Find"), bar);
+    m_searchEdit = new QLineEdit(bar);
+    m_searchEdit->setAccessibleName(QStringLiteral("Search text"));
+    m_searchEdit->setPlaceholderText(QStringLiteral("Find in document"));
+    m_searchEdit->setClearButtonEnabled(true);
+    m_searchEdit->setMinimumWidth(180);
+    findLabel->setBuddy(m_searchEdit);
+    layout->addWidget(findLabel);
+    layout->addWidget(m_searchEdit, 1);
+
+    m_searchCountLabel = new QLabel(bar);
+    m_searchCountLabel->setObjectName(QStringLiteral("subtle"));
+    m_searchCountLabel->setAccessibleName(QStringLiteral("Search results"));
+    m_searchCountLabel->setMinimumWidth(110);
+    layout->addWidget(m_searchCountLabel);
+
+    m_searchCaseCheck = new QCheckBox(QStringLiteral("Match case"), bar);
+    m_searchCaseCheck->setAccessibleName(QStringLiteral("Match case"));
+    m_searchWholeWordCheck = new QCheckBox(QStringLiteral("Whole word"), bar);
+    m_searchWholeWordCheck->setAccessibleName(QStringLiteral("Whole word"));
+    m_searchRegexCheck = new QCheckBox(QStringLiteral("Regex"), bar);
+    m_searchRegexCheck->setAccessibleName(QStringLiteral("Regular expression"));
+    layout->addWidget(m_searchCaseCheck);
+    layout->addWidget(m_searchWholeWordCheck);
+    layout->addWidget(m_searchRegexCheck);
+
+    m_searchPreviousButton = new QToolButton(bar);
+    m_searchPreviousButton->setText(QStringLiteral("Previous"));
+    m_searchPreviousButton->setToolTip(QStringLiteral("Previous match"));
+    m_searchPreviousButton->setAccessibleName(QStringLiteral("Previous match"));
+    m_searchNextButton = new QToolButton(bar);
+    m_searchNextButton->setText(QStringLiteral("Next"));
+    m_searchNextButton->setToolTip(QStringLiteral("Next match"));
+    m_searchNextButton->setAccessibleName(QStringLiteral("Next match"));
+    m_searchCloseButton = new QToolButton(bar);
+    m_searchCloseButton->setText(QStringLiteral("Close"));
+    m_searchCloseButton->setToolTip(QStringLiteral("Close search"));
+    m_searchCloseButton->setAccessibleName(QStringLiteral("Close search"));
+    layout->addWidget(m_searchPreviousButton);
+    layout->addWidget(m_searchNextButton);
+    layout->addWidget(m_searchCloseButton);
+
+    m_searchTimer = new QTimer(bar);
+    m_searchTimer->setSingleShot(true);
+    m_searchTimer->setInterval(150);
+    connect(m_searchTimer, &QTimer::timeout, this, &ReaderPage::runSearch);
+
+    connect(m_searchEdit, &QLineEdit::textChanged, this, [this]() { m_searchTimer->start(); });
+    connect(m_searchEdit, &QLineEdit::returnPressed, this, &ReaderPage::nextSearchMatch);
+    connect(m_searchCaseCheck, &QCheckBox::toggled, this, [this]() { runSearch(); });
+    connect(m_searchWholeWordCheck, &QCheckBox::toggled, this, [this]() { runSearch(); });
+    connect(m_searchRegexCheck, &QCheckBox::toggled, this, [this]() { runSearch(); });
+    connect(m_searchPreviousButton, &QToolButton::clicked, this,
+            &ReaderPage::previousSearchMatch);
+    connect(m_searchNextButton, &QToolButton::clicked, this, &ReaderPage::nextSearchMatch);
+    connect(m_searchCloseButton, &QToolButton::clicked, this, &ReaderPage::closeSearch);
+
+    auto *escape = new QShortcut(QKeySequence(Qt::Key_Escape), bar);
+    escape->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(escape, &QShortcut::activated, this, &ReaderPage::closeSearch);
+
+    bar->hide();
+    return bar;
+}
+
+void ReaderPage::showSearchBar()
+{
+    if (m_searchBar == nullptr || m_searchEdit == nullptr) {
+        return;
+    }
+    m_searchBar->show();
+    m_searchEdit->setFocus();
+    m_searchEdit->selectAll();
+    if (!m_searchEdit->text().isEmpty()) {
+        runSearch();
+    }
+}
+
+void ReaderPage::closeSearch()
+{
+    if (m_searchTimer != nullptr) {
+        m_searchTimer->stop();
+    }
+    if (m_searchBar != nullptr) {
+        m_searchBar->hide();
+    }
+    m_search.clear();
+    applyReaderHighlights();
+    if (m_textView != nullptr) {
+        m_textView->setFocus();
+    }
+}
+
+void ReaderPage::runSearch()
+{
+    if (m_searchEdit == nullptr || m_textView == nullptr) {
+        return;
+    }
+    SearchOptions options;
+    options.caseSensitive = m_searchCaseCheck != nullptr && m_searchCaseCheck->isChecked();
+    options.wholeWord = m_searchWholeWordCheck != nullptr && m_searchWholeWordCheck->isChecked();
+    options.regularExpression = m_searchRegexCheck != nullptr && m_searchRegexCheck->isChecked();
+    m_search.search(m_textView->toPlainText(), m_searchEdit->text(), options);
+    if (m_search.hasMatches()) {
+        gotoSearchMatch(m_search.current());
+    } else {
+        updateSearchResults();
+        applyReaderHighlights();
+    }
+}
+
+void ReaderPage::updateSearchResults()
+{
+    if (m_searchCountLabel == nullptr) {
+        return;
+    }
+    if (!m_search.ok()) {
+        m_searchCountLabel->setText(m_search.errorString());
+        return;
+    }
+    if (m_searchEdit == nullptr || m_searchEdit->text().isEmpty()) {
+        m_searchCountLabel->clear();
+        return;
+    }
+    if (!m_search.hasMatches()) {
+        m_searchCountLabel->setText(QStringLiteral("No matches"));
+        return;
+    }
+    m_searchCountLabel->setText(
+        QStringLiteral("%1 of %2").arg(m_search.current() + 1).arg(m_search.count()));
+}
+
+void ReaderPage::gotoSearchMatch(int index)
+{
+    if (m_textView == nullptr) {
+        return;
+    }
+    m_search.setCurrent(index);
+    const SearchMatch *match = m_search.currentMatch();
+    if (match == nullptr) {
+        updateSearchResults();
+        applyReaderHighlights();
+        return;
+    }
+    QTextCursor cursor(m_textView->document());
+    cursor.setPosition(match->position);
+    cursor.setPosition(match->end(), QTextCursor::KeepAnchor);
+    m_textView->setTextCursor(cursor);
+    m_textView->ensureCursorVisible();
+    updateSearchResults();
+    applyReaderHighlights();
+}
+
+void ReaderPage::nextSearchMatch()
+{
+    if (!m_search.hasMatches()) {
+        return;
+    }
+    gotoSearchMatch(m_search.next());
+}
+
+void ReaderPage::previousSearchMatch()
+{
+    if (!m_search.hasMatches()) {
+        return;
+    }
+    gotoSearchMatch(m_search.previous());
+}
+
+void ReaderPage::applyReaderHighlights()
+{
+    if (m_textView == nullptr) {
+        return;
+    }
+    QList<QTextEdit::ExtraSelection> selections;
+    const QColor currentColor(0xFF, 0xA5, 0x00);
+    const QColor matchColor(0xFF, 0xEB, 0x82);
+    for (int index = 0; index < m_search.count(); ++index) {
+        const SearchMatch &match = m_search.matches().at(index);
+        QTextEdit::ExtraSelection selection;
+        selection.cursor = QTextCursor(m_textView->document());
+        selection.cursor.setPosition(match.position);
+        selection.cursor.setPosition(match.end(), QTextCursor::KeepAnchor);
+        selection.format.setBackground(index == m_search.current() ? currentColor : matchColor);
+        selection.format.setForeground(QColor(0x11, 0x11, 0x11));
+        selections.append(selection);
+    }
+    if (m_speechHighlight.hasSelection()) {
+        QTextEdit::ExtraSelection selection;
+        selection.cursor = m_speechHighlight;
+        selection.format.setBackground(QColor(0x9A, 0xC8, 0xFF));
+        selection.format.setForeground(QColor(0x11, 0x11, 0x11));
+        selections.append(selection);
+    }
+    m_textView->setExtraSelections(selections);
+}
+
+void ReaderPage::highlightSpeechChunk(int index, const QString &text)
+{
+    if (m_textView == nullptr || text.isEmpty()) {
+        return;
+    }
+    QTextDocument *document = m_textView->document();
+    int from = 0;
+    if (index == m_speechChunkIndex) {
+        from = m_speechChunkStart;
+    } else if (index > m_speechChunkIndex) {
+        from = m_speechSearchFrom;
+    }
+    QTextCursor cursor = document->find(text, from);
+    if (cursor.isNull() && from > 0) {
+        cursor = document->find(text);
+    }
+    if (cursor.isNull()) {
+        m_speechHighlight = QTextCursor();
+        applyReaderHighlights();
+        return;
+    }
+    m_speechChunkIndex = index;
+    m_speechChunkStart = cursor.selectionStart();
+    m_speechSearchFrom = cursor.selectionEnd();
+    m_speechHighlight = cursor;
+    m_textView->setTextCursor(cursor);
+    m_textView->ensureCursorVisible();
+    applyReaderHighlights();
+}
+
+void ReaderPage::clearSpeechHighlight()
+{
+    const QTextCursor speech = m_speechHighlight;
+    m_speechHighlight = QTextCursor();
+    m_speechChunkIndex = -1;
+    m_speechChunkStart = 0;
+    m_speechSearchFrom = 0;
+    if (m_textView != nullptr && speech.hasSelection()) {
+        QTextCursor cursor = m_textView->textCursor();
+        if (cursor.hasSelection() && cursor.selectionStart() == speech.selectionStart()
+            && cursor.selectionEnd() == speech.selectionEnd()) {
+            cursor.clearSelection();
+            m_textView->setTextCursor(cursor);
+        }
+    }
+    applyReaderHighlights();
+}
+
 void ReaderPage::updateSpeechButtons()
 {
     if (m_speech == nullptr || m_speakButton == nullptr || m_speechStopButton == nullptr) {
@@ -677,10 +976,19 @@ void ReaderPage::setDocument(const Document &document)
 {
     flushReadingPosition();
     m_document = document;
+    m_search.clear();
+    m_speechHighlight = QTextCursor();
+    m_speechChunkIndex = -1;
+    m_speechChunkStart = 0;
+    m_speechSearchFrom = 0;
     refreshBookmarks();
     if (document.pages.isEmpty()) {
         m_textView->clear();
         m_positionLabel->clear();
+        if (m_progress != nullptr) {
+            m_progress->setValue(0);
+        }
+        applyReaderHighlights();
         return;
     }
 
@@ -698,8 +1006,12 @@ void ReaderPage::setDocument(const Document &document)
     applyLineHeight(m_textView->document(), m_lineHeight->value());
     restoreReadingPosition(pageIndex, location);
     if (m_speech != nullptr) {
-        m_speech->setText(document.plainText());
+        m_speech->setText(m_textView->toPlainText());
         updateSpeechButtons();
+    }
+    if (m_searchBar != nullptr && m_searchBar->isVisible() && m_searchEdit != nullptr
+        && !m_searchEdit->text().isEmpty()) {
+        runSearch();
     }
 }
 
@@ -707,6 +1019,11 @@ void ReaderPage::clearDocument()
 {
     flushReadingPosition();
     m_document = {};
+    m_search.clear();
+    m_speechHighlight = QTextCursor();
+    m_speechChunkIndex = -1;
+    m_speechChunkStart = 0;
+    m_speechSearchFrom = 0;
     if (m_speech != nullptr) {
         m_speech->stop();
         m_speech->setText(QString());
@@ -714,6 +1031,10 @@ void ReaderPage::clearDocument()
     }
     m_textView->clear();
     m_positionLabel->clear();
+    if (m_progress != nullptr) {
+        m_progress->setValue(0);
+    }
+    applyReaderHighlights();
     refreshBookmarks();
 }
 
@@ -747,7 +1068,12 @@ void ReaderPage::applyTypography()
     }
     document->setDocumentMargin(m_margin->value());
     applyLineHeight(document, m_lineHeight->value());
-    updatePositionLabel(m_positionLabel, m_document, m_textView);
+    m_speechHighlight = QTextCursor();
+    m_speechChunkIndex = -1;
+    m_speechChunkStart = 0;
+    m_speechSearchFrom = 0;
+    applyReaderHighlights();
+    updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
 }
 
 void ReaderPage::loadSettings()
@@ -874,7 +1200,7 @@ void ReaderPage::restoreReadingPosition(int pageIndex, const QString &location)
         bar->setValue(qMin(target, bar->maximum()));
         m_pendingRestoreScroll = -1;
     });
-    updatePositionLabel(m_positionLabel, m_document, m_textView);
+    updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
 }
 
 void ReaderPage::refreshBookmarks()
