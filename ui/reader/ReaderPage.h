@@ -12,10 +12,12 @@ class QListWidget;
 class QSlider;
 class QSpinBox;
 class QTextBrowser;
+class QToolButton;
 
 namespace averunie {
 
 class SettingsService;
+class SpeechController;
 
 /// Reflowable reading environment with adjustable typography, margins, and
 /// reading themes. Original-layout reading remains available in the document
@@ -38,6 +40,7 @@ private:
     void applyTypography();
     void loadSettings();
     void saveSettings();
+    void updateSpeechButtons();
 
     SettingsService *m_settings = nullptr;
     Document m_document;
@@ -48,6 +51,9 @@ private:
     QSlider *m_margin = nullptr;
     QComboBox *m_themeCombo = nullptr;
     QLabel *m_positionLabel = nullptr;
+    SpeechController *m_speech = nullptr;
+    QToolButton *m_speakButton = nullptr;
+    QToolButton *m_speechStopButton = nullptr;
 };
 
 } // namespace averunie

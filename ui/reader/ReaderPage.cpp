@@ -16,9 +16,12 @@
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include "core/services/SettingsService.h"
+#include "reader/speech/SpeechController.h"
+#include "reader/speech/SpeechService.h"
 
 namespace averunie {
 namespace {
@@ -392,6 +395,41 @@ void ReaderPage::buildUi()
     addControl(QStringLiteral("Theme"), m_themeCombo);
 
     toolbarLayout->addStretch(1);
+
+    m_speech = new SpeechController(createPlatformSpeechProvider(), this);
+    m_speakButton = new QToolButton(toolbar);
+    m_speakButton->setText(QStringLiteral("Speak"));
+    m_speakButton->setToolTip(QStringLiteral("Read the document aloud using a local voice"));
+    m_speechStopButton = new QToolButton(toolbar);
+    m_speechStopButton->setText(QStringLiteral("Stop"));
+    m_speechStopButton->setEnabled(false);
+    toolbarLayout->addWidget(m_speakButton);
+    toolbarLayout->addWidget(m_speechStopButton);
+
+    connect(m_speakButton, &QToolButton::clicked, this, [this]() {
+        switch (m_speech->state()) {
+        case SpeechController::State::Idle:
+            m_speech->speak();
+            break;
+        case SpeechController::State::Speaking:
+            m_speech->pause();
+            break;
+        case SpeechController::State::Paused:
+            m_speech->resume();
+            break;
+        }
+    });
+    connect(m_speechStopButton, &QToolButton::clicked, m_speech, &SpeechController::stop);
+    connect(m_speech, &SpeechController::stateChanged, this, [this]() { updateSpeechButtons(); });
+    connect(m_speech, &SpeechController::speechUnavailable, this, [this](const QString &message) {
+        m_speakButton->setEnabled(false);
+        m_speakButton->setToolTip(message);
+    });
+    if (!m_speech->available()) {
+        m_speakButton->setEnabled(false);
+        m_speakButton->setToolTip(QStringLiteral("No local text-to-speech voice is available."));
+    }
+
     m_positionLabel = new QLabel(toolbar);
     m_positionLabel->setObjectName(QStringLiteral("subtle"));
     m_positionLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -445,6 +483,28 @@ void ReaderPage::buildUi()
     });
 }
 
+void ReaderPage::updateSpeechButtons()
+{
+    if (m_speech == nullptr || m_speakButton == nullptr || m_speechStopButton == nullptr) {
+        return;
+    }
+    switch (m_speech->state()) {
+    case SpeechController::State::Idle:
+        m_speakButton->setText(QStringLiteral("Speak"));
+        m_speakButton->setEnabled(m_speech->available() && !m_speech->chunks().isEmpty());
+        break;
+    case SpeechController::State::Speaking:
+        m_speakButton->setText(QStringLiteral("Pause"));
+        m_speakButton->setEnabled(true);
+        break;
+    case SpeechController::State::Paused:
+        m_speakButton->setText(QStringLiteral("Resume"));
+        m_speakButton->setEnabled(true);
+        break;
+    }
+    m_speechStopButton->setEnabled(m_speech->state() != SpeechController::State::Idle);
+}
+
 void ReaderPage::setDocument(const Document &document)
 {
     m_document = document;
@@ -458,11 +518,20 @@ void ReaderPage::setDocument(const Document &document)
     applyLineHeight(m_textView->document(), m_lineHeight->value());
     m_textView->verticalScrollBar()->setValue(0);
     updatePositionLabel(m_positionLabel, m_document, m_textView);
+    if (m_speech != nullptr) {
+        m_speech->setText(document.plainText());
+        updateSpeechButtons();
+    }
 }
 
 void ReaderPage::clearDocument()
 {
     m_document = {};
+    if (m_speech != nullptr) {
+        m_speech->stop();
+        m_speech->setText(QString());
+        updateSpeechButtons();
+    }
     m_textView->clear();
     m_positionLabel->clear();
 }
