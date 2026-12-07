@@ -5,7 +5,7 @@
     "name": "Averunie",
     "version": "0.1.0",
     "license": "GPL-3.0-or-later",
-    "sourceUrl": "https://github.com/averunie/averunie",
+    "sourceUrl": "https://github.com/richie-rich90454/averunie",
     "licenseFile": "LICENSE"
   },
   "dependencies": [
@@ -18,7 +18,7 @@
       "role": "bundled-runtime",
       "category": "qt",
       "searchRoots": [".deps/Qt", ".deps/prefix"],
-      "licenseFilePatterns": ["LICENSE.LGPL3", "LICENSE.GPL3", "LICENSE.GPL2", "LICENSE.FDL", "LICENSE.GPL3-EXCEPT"]
+      "licenseFilePatterns": ["LICENSE*"]
     },
     {
       "id": "qt6-pdf",
@@ -29,7 +29,7 @@
       "role": "bundled-runtime",
       "category": "qt",
       "searchRoots": [".deps/Qt", ".deps/prefix"],
-      "licenseFilePatterns": ["LICENSE.LGPL3", "LICENSE.GPL2", "LICENSE.GPL3", "LICENSE.FDL"]
+      "licenseFilePatterns": ["LICENSE*"]
     },
     {
       "id": "qpdf",
@@ -87,9 +87,20 @@
       "licenseFilePatterns": ["LICENSE*", "COPYING*"]
     },
     {
+      "id": "zlib",
+      "name": "zlib",
+      "version": "1.3.1",
+      "license": "Zlib",
+      "sourceUrl": "https://zlib.net/",
+      "role": "bundled-library",
+      "category": "other",
+      "searchRoots": ["third_party/zlib"],
+      "licenseFilePatterns": ["LICENSE*", "README"]
+    },
+    {
       "id": "minizip-ng",
       "name": "Minizip-ng",
-      "version": "unpinned",
+      "version": "4.0.10",
       "license": "Zlib",
       "sourceUrl": "https://github.com/zlib-ng/minizip-ng",
       "role": "bundled-library",
