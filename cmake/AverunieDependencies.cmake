@@ -7,45 +7,86 @@
 # unavailable instead of pretending to support it.
 
 # qpdf: structural PDF processing.
-find_path(QPDF_INCLUDE_DIR qpdf/QPDF.hh)
-find_library(QPDF_LIBRARY NAMES qpdf)
-if(QPDF_INCLUDE_DIR AND QPDF_LIBRARY)
+find_package(qpdf CONFIG QUIET)
+if(qpdf_FOUND AND TARGET qpdf::libqpdf)
     set(AVERUNIE_HAVE_QPDF ON)
-    add_library(averunie_qpdf UNKNOWN IMPORTED)
-    set_target_properties(averunie_qpdf PROPERTIES
-        IMPORTED_LOCATION "${QPDF_LIBRARY}"
-        INTERFACE_INCLUDE_DIRECTORIES "${QPDF_INCLUDE_DIR}"
-    )
-    message(STATUS "qpdf found: ${QPDF_LIBRARY}")
+    add_library(averunie_qpdf INTERFACE)
+    target_link_libraries(averunie_qpdf INTERFACE qpdf::libqpdf)
+    # qpdf's exported target names its zlib dependency as a bare library
+    # (libzs/libzsd), so the dependency prefix must be on the link path.
+    get_filename_component(_averunie_qpdf_prefix "${qpdf_DIR}/../.." ABSOLUTE)
+    target_link_directories(averunie_qpdf INTERFACE
+        "${_averunie_qpdf_prefix}/lib"
+        "${_averunie_qpdf_prefix}/debug/lib")
+    unset(_averunie_qpdf_prefix)
+    message(STATUS "qpdf found: ${qpdf_DIR}")
 else()
-    set(AVERUNIE_HAVE_QPDF OFF)
-    message(STATUS "qpdf not found: structural PDF processing is disabled")
+    find_path(QPDF_INCLUDE_DIR qpdf/QPDF.hh)
+    find_library(QPDF_LIBRARY NAMES qpdf)
+    if(QPDF_INCLUDE_DIR AND QPDF_LIBRARY)
+        set(AVERUNIE_HAVE_QPDF ON)
+        add_library(averunie_qpdf UNKNOWN IMPORTED)
+        set_target_properties(averunie_qpdf PROPERTIES
+            IMPORTED_LOCATION "${QPDF_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${QPDF_INCLUDE_DIR}"
+        )
+        message(STATUS "qpdf found: ${QPDF_LIBRARY}")
+    else()
+        set(AVERUNIE_HAVE_QPDF OFF)
+        message(STATUS "qpdf not found: structural PDF processing is disabled")
+    endif()
 endif()
 
-# Tesseract: primary OCR engine.
-find_path(TESSERACT_INCLUDE_DIR tesseract/baseapi.h)
-find_library(TESSERACT_LIBRARY NAMES tesseract)
-find_path(LEPTONICA_INCLUDE_DIR leptonica/allheaders.h)
-find_library(LEPTONICA_LIBRARY NAMES leptonica leptonica-1.8x)
-if(TESSERACT_INCLUDE_DIR AND TESSERACT_LIBRARY)
+# Tesseract: primary OCR engine. Leptonica comes in transitively through the
+# Tesseract CMake package when it is available.
+find_package(Leptonica CONFIG QUIET)
+find_package(Tesseract CONFIG QUIET)
+if(Tesseract_FOUND AND TARGET Tesseract::libtesseract)
     set(AVERUNIE_HAVE_TESSERACT ON)
-    add_library(averunie_tesseract UNKNOWN IMPORTED)
-    set_target_properties(averunie_tesseract PROPERTIES
-        IMPORTED_LOCATION "${TESSERACT_LIBRARY}"
-        INTERFACE_INCLUDE_DIRECTORIES "${TESSERACT_INCLUDE_DIR}"
-    )
-    if(LEPTONICA_INCLUDE_DIR AND LEPTONICA_LIBRARY)
-        add_library(averunie_leptonica UNKNOWN IMPORTED)
-        set_target_properties(averunie_leptonica PROPERTIES
-            IMPORTED_LOCATION "${LEPTONICA_LIBRARY}"
-            INTERFACE_INCLUDE_DIRECTORIES "${LEPTONICA_INCLUDE_DIR}"
-        )
-        target_link_libraries(averunie_tesseract INTERFACE averunie_leptonica)
+    add_library(averunie_tesseract INTERFACE)
+    target_link_libraries(averunie_tesseract INTERFACE Tesseract::libtesseract)
+    # vcpkg's LibArchive config references several codec libraries by bare
+    # name; provide them explicitly for both configurations.
+    get_filename_component(_averunie_tess_prefix "${Tesseract_DIR}/../.." ABSOLUTE)
+    target_link_directories(averunie_tesseract INTERFACE
+        "${_averunie_tess_prefix}/lib"
+        "${_averunie_tess_prefix}/debug/lib")
+    target_link_libraries(averunie_tesseract INTERFACE
+        $<$<CONFIG:Debug>:bz2d> $<$<NOT:$<CONFIG:Debug>>:bz2>
+        $<$<CONFIG:Debug>:lz4d> $<$<NOT:$<CONFIG:Debug>>:lz4>
+        zstd
+        xmllite)
+    unset(_averunie_tess_prefix)
+    if(TARGET leptonica)
+        add_library(averunie_leptonica INTERFACE)
+        target_link_libraries(averunie_leptonica INTERFACE leptonica)
     endif()
-    message(STATUS "Tesseract found: ${TESSERACT_LIBRARY}")
+    message(STATUS "Tesseract found: ${Tesseract_DIR}")
 else()
-    set(AVERUNIE_HAVE_TESSERACT OFF)
-    message(STATUS "Tesseract not found: OCR is disabled")
+    find_path(TESSERACT_INCLUDE_DIR tesseract/baseapi.h)
+    find_library(TESSERACT_LIBRARY NAMES tesseract tesseract55)
+    find_path(LEPTONICA_INCLUDE_DIR leptonica/allheaders.h)
+    find_library(LEPTONICA_LIBRARY NAMES leptonica leptonica-1.87.0 leptonica-1.8x)
+    if(TESSERACT_INCLUDE_DIR AND TESSERACT_LIBRARY)
+        set(AVERUNIE_HAVE_TESSERACT ON)
+        add_library(averunie_tesseract UNKNOWN IMPORTED)
+        set_target_properties(averunie_tesseract PROPERTIES
+            IMPORTED_LOCATION "${TESSERACT_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${TESSERACT_INCLUDE_DIR}"
+        )
+        if(LEPTONICA_INCLUDE_DIR AND LEPTONICA_LIBRARY)
+            add_library(averunie_leptonica UNKNOWN IMPORTED)
+            set_target_properties(averunie_leptonica PROPERTIES
+                IMPORTED_LOCATION "${LEPTONICA_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${LEPTONICA_INCLUDE_DIR}"
+            )
+            target_link_libraries(averunie_tesseract INTERFACE averunie_leptonica)
+        endif()
+        message(STATUS "Tesseract found: ${TESSERACT_LIBRARY}")
+    else()
+        set(AVERUNIE_HAVE_TESSERACT OFF)
+        message(STATUS "Tesseract not found: OCR is disabled")
+    endif()
 endif()
 
 # ONNX Runtime: secondary OCR engine.

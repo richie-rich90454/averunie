@@ -15,7 +15,6 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 include(CompilerOptions)
-include(AverunieDependencies)
 
 option(AVERUNIE_BUILD_TESTS "Build the test suite" ON)
 option(AVERUNIE_BUILD_CLI "Build the command-line interface" ON)
@@ -35,9 +34,17 @@ if(NOT Qt6_DIR AND NOT DEFINED ENV{QT_ROOT})
         list(APPEND CMAKE_PREFIX_PATH "${_averunie_qt_dir}")
     endif()
 endif()
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/prefix")
-    list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/.deps/prefix")
-endif()
+foreach(_averunie_dep_prefix
+        ".deps/prefix"
+        ".deps/vcpkg/installed/x64-windows-static-md"
+        ".deps/vcpkg/installed/x64-windows")
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_averunie_dep_prefix}")
+        list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${_averunie_dep_prefix}")
+    endif()
+endforeach()
+unset(_averunie_dep_prefix)
+
+include(AverunieDependencies)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
 qt_standard_project_setup(REQUIRES 6.5)
