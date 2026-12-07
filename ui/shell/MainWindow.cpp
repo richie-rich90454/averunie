@@ -7,6 +7,7 @@
 #include "core/errors/Result.h"
 #include "core/services/BookmarkService.h"
 #include "core/services/SearchService.h"
+#include "core/services/SessionService.h"
 #include "core/services/SettingsService.h"
 #include "document/detection/FormatDetector.h"
 #include "formats/DocumentAdapter.h"
@@ -52,9 +53,11 @@
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QMimeData>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QStyle>
+#include <QTabBar>
 #include <QToolBar>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -292,6 +295,7 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     m_searchService = std::make_unique<SearchService>(m_searchDatabasePath);
     (void)m_searchService->open();
     m_workerService = new ProcessingWorkerService(QString(), this);
+    m_sessionService = std::make_unique<SessionService>(m_settings);
 
     auto *central = new QWidget(this);
     auto *layout = new QHBoxLayout(central);
@@ -303,9 +307,30 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     m_navigation->setFixedWidth(176);
     m_navigation->setFocusPolicy(Qt::StrongFocus);
 
-    m_pages = new QStackedWidget(central);
+    auto *rightSide = new QWidget(central);
+    auto *rightLayout = new QVBoxLayout(rightSide);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(0);
+
+    m_documentTabs = new QTabBar(rightSide);
+    m_documentTabs->setObjectName(QStringLiteral("documentTabs"));
+    m_documentTabs->setAccessibleName(QStringLiteral("Open documents"));
+    m_documentTabs->setAccessibleDescription(
+        QStringLiteral("Switch between open documents. Ctrl+Tab goes to the next tab, "
+                       "Ctrl+Shift+Tab to the previous one, and Ctrl+W closes the current tab."));
+    m_documentTabs->setTabsClosable(true);
+    m_documentTabs->setMovable(false);
+    m_documentTabs->setExpanding(false);
+    m_documentTabs->setElideMode(Qt::ElideRight);
+    m_documentTabs->setUsesScrollButtons(true);
+    m_documentTabs->hide();
+
+    m_pages = new QStackedWidget(rightSide);
+    rightLayout->addWidget(m_documentTabs);
+    rightLayout->addWidget(m_pages, 1);
+
     layout->addWidget(m_navigation);
-    layout->addWidget(m_pages, 1);
+    layout->addWidget(rightSide, 1);
     setCentralWidget(central);
 
     m_homePage = new HomePage(m_pages);
@@ -325,6 +350,14 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     m_pages->addWidget(m_pdfToolsPage);
     m_pages->addWidget(m_batchPage);
     m_pages->addWidget(m_settingsPage);
+
+    connect(m_documentTabs, &QTabBar::tabCloseRequested, this, &MainWindow::closeDocumentTab);
+    connect(m_documentTabs, &QTabBar::currentChanged, this, &MainWindow::activateDocumentTab);
+    connect(m_workspace, &DocumentWorkspace::pageChanged, this, [this](int page, int) {
+        if (m_activeDocument >= 0 && m_activeDocument < m_openDocuments.size()) {
+            m_openDocuments[m_activeDocument].pageIndex = page;
+        }
+    });
 
     createNavigation();
     createMenus();
@@ -359,6 +392,7 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     refreshHome();
     restoreWindowState();
     showSection(Section::Home);
+    restoreSession();
 }
 
 void MainWindow::configureBatch()
@@ -390,6 +424,7 @@ void MainWindow::createNavigation()
         if (row >= 0 && row < m_pages->count()) {
             m_pages->setCurrentIndex(row);
         }
+        updateDocumentTabVisibility();
     });
 }
 
@@ -402,7 +437,7 @@ void MainWindow::createMenus()
     openFolderAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
     QAction *printAction = fileMenu->addAction(QStringLiteral("Print"));
     printAction->setShortcut(QKeySequence::Print);
-    QAction *closeAction = fileMenu->addAction(QStringLiteral("Close document"));
+    QAction *closeAction = fileMenu->addAction(QStringLiteral("Close document tab"));
     closeAction->setShortcut(QKeySequence::Close);
     fileMenu->addSeparator();
     QAction *quitAction = fileMenu->addAction(QStringLiteral("Quit"));
@@ -413,6 +448,12 @@ void MainWindow::createMenus()
     m_searchAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
     m_searchAction->setStatusTip(
         QStringLiteral("Search every indexed document and open a result"));
+    QAction *nextTabAction = viewMenu->addAction(QStringLiteral("Next document tab"));
+    nextTabAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Tab")));
+    nextTabAction->setStatusTip(QStringLiteral("Show the next open document"));
+    QAction *previousTabAction = viewMenu->addAction(QStringLiteral("Previous document tab"));
+    previousTabAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+Tab")));
+    previousTabAction->setStatusTip(QStringLiteral("Show the previous open document"));
     viewMenu->addSeparator();
     QMenu *themeMenu = viewMenu->addMenu(QStringLiteral("Theme"));
     for (const auto &[label, theme] : {QPair<QString, Theme>{QStringLiteral("Light"), Theme::Light},
@@ -470,10 +511,20 @@ void MainWindow::createMenus()
     connect(openAction, &QAction::triggered, this, &MainWindow::openDocumentDialog);
     connect(openFolderAction, &QAction::triggered, this, &MainWindow::openFolderDialog);
     connect(printAction, &QAction::triggered, m_workspace, &DocumentWorkspace::printDocument);
-    connect(closeAction, &QAction::triggered, this, [this]() {
-        m_workspace->clear();
-        m_documentService->close();
-        showSection(Section::Home);
+    connect(closeAction, &QAction::triggered, this, &MainWindow::closeCurrentDocumentTab);
+    connect(nextTabAction, &QAction::triggered, this, [this]() {
+        if (m_openDocuments.isEmpty()) {
+            return;
+        }
+        activateDocumentTab((m_activeDocument + 1) % m_openDocuments.size());
+    });
+    connect(previousTabAction, &QAction::triggered, this, [this]() {
+        const int count = m_openDocuments.size();
+        if (count == 0) {
+            return;
+        }
+        const int previous = m_activeDocument < 0 ? count - 1 : (m_activeDocument + count - 1) % count;
+        activateDocumentTab(previous);
     });
     connect(quitAction, &QAction::triggered, this, &QWidget::close);
     connect(aboutAction, &QAction::triggered, this, [this]() {
@@ -605,6 +656,7 @@ void MainWindow::showSection(Section section)
 {
     m_navigation->setCurrentRow(static_cast<int>(section));
     m_pages->setCurrentIndex(static_cast<int>(section));
+    updateDocumentTabVisibility();
 }
 
 void MainWindow::openDocumentDialog()
@@ -618,38 +670,46 @@ void MainWindow::openDocumentDialog()
 
 void MainWindow::openDocument(const QString &path)
 {
-    LoadOptions options;
-    Result<Document> result = m_documentService->open(path, options);
-
-    int attempts = 0;
-    while (!result && result.error().code == ErrorCode::PasswordRequired && attempts < 3) {
-        bool accepted = false;
-        const QString password = QInputDialog::getText(
-            this, QStringLiteral("Password required"),
-            QStringLiteral("This document is protected. Enter its password:"),
-            QLineEdit::Password, QString(), &accepted);
-        if (!accepted) {
-            return;
-        }
-        options.password = password;
-        result = m_documentService->open(path, options);
-        ++attempts;
-    }
-
-    if (!result) {
-        QMessageBox::warning(this, QStringLiteral("Could not open document"), result.error().toString());
-        m_statusLabel->setText(QStringLiteral("Could not open %1").arg(QFileInfo(path).fileName()));
+    const int existing = documentTabIndex(path);
+    if (existing >= 0) {
+        activateDocumentTab(existing);
+        showSection(Section::Document);
+        m_statusLabel->setText(
+            QStringLiteral("%1 is already open").arg(QFileInfo(path).fileName()));
         return;
     }
 
-    const Document &document = *result;
-    m_workspace->display(document);
-    m_readerPage->setDocument(document);
-    m_accessibilityPage->setDocument(document);
-    m_ocrPage->setDocument(document);
-    indexDocumentInBackground(document);
+    OpenDocument document;
+    document.path = SessionService::normalizedPath(path);
+    {
+        const QSignalBlocker blocker(m_documentTabs);
+        m_openDocuments.append(document);
+        const int index = m_openDocuments.size() - 1;
+        m_documentTabs->addTab(QFileInfo(document.path).fileName());
+        m_documentTabs->setTabToolTip(index, document.path);
+        m_documentTabs->setTabData(index, document.path);
+        m_documentTabs->setCurrentIndex(index);
+    }
+
+    const int index = m_openDocuments.size() - 1;
+    activateDocumentTab(index);
+    if (m_activeDocument != index) {
+        // The document could not be loaded (or the password prompt was
+        // cancelled), so the tab that was never shown is dropped again.
+        const QSignalBlocker blocker(m_documentTabs);
+        m_openDocuments.removeAt(index);
+        m_documentTabs->removeTab(index);
+        if (m_activeDocument >= 0) {
+            m_documentTabs->setCurrentIndex(m_activeDocument);
+        }
+        updateDocumentTabVisibility();
+        return;
+    }
+
+    updateDocumentTabVisibility();
     showSection(Section::Document);
-    m_statusLabel->setText(QStringLiteral("Opened %1").arg(document.displayName));
+    m_statusLabel->setText(
+        QStringLiteral("Opened %1").arg(QFileInfo(document.path).fileName()));
     refreshHome();
 }
 
@@ -773,6 +833,253 @@ void MainWindow::dropEvent(QDropEvent *event)
     event->acceptProposedAction();
 }
 
+int MainWindow::documentTabIndex(const QString &path) const
+{
+    for (int index = 0; index < m_openDocuments.size(); ++index) {
+        if (SessionService::samePath(m_openDocuments.at(index).path, path)) {
+            return index;
+        }
+    }
+    return -1;
+}
+
+void MainWindow::updateDocumentTabVisibility()
+{
+    if (m_documentTabs == nullptr || m_pages == nullptr) {
+        return;
+    }
+    const int section = m_pages->currentIndex();
+    const bool documentSection = section == static_cast<int>(Section::Document)
+        || section == static_cast<int>(Section::Reader)
+        || section == static_cast<int>(Section::Accessibility)
+        || section == static_cast<int>(Section::Ocr);
+    m_documentTabs->setVisible(documentSection && !m_openDocuments.isEmpty());
+}
+
+void MainWindow::captureActiveDocumentPosition()
+{
+    if (m_activeDocument < 0 || m_activeDocument >= m_openDocuments.size()) {
+        return;
+    }
+    m_openDocuments[m_activeDocument].pageIndex = m_workspace->currentPage();
+}
+
+void MainWindow::activateDocumentTab(int index)
+{
+    if (index < 0 || index >= m_openDocuments.size() || index == m_activeDocument) {
+        return;
+    }
+
+    captureActiveDocumentPosition();
+    const int previous = m_activeDocument;
+    m_activeDocument = index;
+    {
+        const QSignalBlocker blocker(m_documentTabs);
+        m_documentTabs->setCurrentIndex(index);
+    }
+
+    if (loadDocumentForTab(index)) {
+        return;
+    }
+
+    m_activeDocument = previous;
+    if (previous >= 0) {
+        const QSignalBlocker blocker(m_documentTabs);
+        m_documentTabs->setCurrentIndex(previous);
+    } else {
+        clearDocumentViews();
+        m_documentService->close();
+    }
+}
+
+bool MainWindow::loadDocumentForTab(int index)
+{
+    if (index < 0 || index >= m_openDocuments.size()) {
+        return false;
+    }
+    // A copy: displaying the document resets the workspace page and the
+    // pageChanged signal rewrites the stored entry while it loads.
+    const OpenDocument entry = m_openDocuments.at(index);
+
+    LoadOptions options;
+    Result<Document> result = m_documentService->open(entry.path, options);
+
+    int attempts = 0;
+    while (!result && result.error().code == ErrorCode::PasswordRequired && attempts < 3) {
+        bool accepted = false;
+        const QString password = QInputDialog::getText(
+            this, QStringLiteral("Password required"),
+            QStringLiteral("This document is protected. Enter its password:"),
+            QLineEdit::Password, QString(), &accepted);
+        if (!accepted) {
+            return false;
+        }
+        options.password = password;
+        result = m_documentService->open(entry.path, options);
+        ++attempts;
+    }
+
+    if (!result) {
+        QMessageBox::warning(this, QStringLiteral("Could not open document"), result.error().toString());
+        m_statusLabel->setText(
+            QStringLiteral("Could not open %1").arg(QFileInfo(entry.path).fileName()));
+        return false;
+    }
+
+    const Document &document = *result;
+    m_workspace->display(document);
+    m_readerPage->setDocument(document);
+    m_accessibilityPage->setDocument(document);
+    m_ocrPage->setDocument(document);
+
+    if (entry.pageIndex > 0) {
+        m_workspace->goToPage(entry.pageIndex);
+    }
+    if (!m_indexedPaths.contains(entry.path)) {
+        m_indexedPaths.insert(entry.path);
+        indexDocumentInBackground(document);
+    }
+    return true;
+}
+
+bool MainWindow::documentHasUnsavedChanges(int index) const
+{
+    // Documents are read-only today. An editable workspace must report its
+    // unsaved state here so closeDocumentTab can ask before discarding it.
+    Q_UNUSED(index)
+    return false;
+}
+
+void MainWindow::closeDocumentTab(int index)
+{
+    if (index < 0 || index >= m_openDocuments.size()) {
+        return;
+    }
+    const bool wasActive = index == m_activeDocument;
+    if (wasActive) {
+        captureActiveDocumentPosition();
+    }
+    if (documentHasUnsavedChanges(index)) {
+        const auto answer = QMessageBox::question(
+            this, QStringLiteral("Close document"),
+            QStringLiteral("Discard unsaved changes to %1?")
+                .arg(QFileInfo(m_openDocuments.at(index).path).fileName()),
+            QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Cancel);
+        if (answer != QMessageBox::Discard) {
+            return;
+        }
+    }
+
+    {
+        const QSignalBlocker blocker(m_documentTabs);
+        m_openDocuments.removeAt(index);
+        m_documentTabs->removeTab(index);
+    }
+
+    if (m_openDocuments.isEmpty()) {
+        m_activeDocument = -1;
+        clearDocumentViews();
+        m_documentService->close();
+        updateDocumentTabVisibility();
+        showSection(Section::Home);
+        return;
+    }
+
+    if (!wasActive) {
+        if (index < m_activeDocument) {
+            --m_activeDocument;
+        }
+        const QSignalBlocker blocker(m_documentTabs);
+        m_documentTabs->setCurrentIndex(m_activeDocument);
+        updateDocumentTabVisibility();
+        return;
+    }
+
+    m_activeDocument = -1;
+    const int next = qMin(index, m_openDocuments.size() - 1);
+    activateDocumentTab(next);
+    updateDocumentTabVisibility();
+}
+
+void MainWindow::closeCurrentDocumentTab()
+{
+    if (m_activeDocument >= 0) {
+        closeDocumentTab(m_activeDocument);
+    }
+}
+
+void MainWindow::clearDocumentViews()
+{
+    m_workspace->clear();
+    m_readerPage->clearDocument();
+    m_accessibilityPage->clearDocument();
+    m_ocrPage->clear();
+}
+
+void MainWindow::restoreSession()
+{
+    if (m_sessionService == nullptr) {
+        return;
+    }
+    const SessionState state = m_sessionService->load();
+    if (state.documents.isEmpty()) {
+        return;
+    }
+
+    {
+        const QSignalBlocker blocker(m_documentTabs);
+        for (const SessionDocument &document : state.documents) {
+            OpenDocument entry;
+            entry.path = document.path;
+            entry.pageIndex = document.pageIndex;
+            entry.location = document.location;
+            m_openDocuments.append(entry);
+            const int index = m_openDocuments.size() - 1;
+            m_documentTabs->addTab(QFileInfo(entry.path).fileName());
+            m_documentTabs->setTabToolTip(index, entry.path);
+            m_documentTabs->setTabData(index, entry.path);
+        }
+    }
+
+    int active = 0;
+    for (int index = 0; index < m_openDocuments.size(); ++index) {
+        if (SessionService::samePath(m_openDocuments.at(index).path, state.activePath)) {
+            active = index;
+            break;
+        }
+    }
+
+    activateDocumentTab(active);
+    if (m_activeDocument >= 0) {
+        showSection(Section::Document);
+    }
+    if (!state.missingPaths.isEmpty()) {
+        m_statusLabel->setText(
+            QStringLiteral("%1 document(s) from the previous session are no longer available")
+                .arg(state.missingPaths.size()));
+    }
+    updateDocumentTabVisibility();
+}
+
+void MainWindow::saveSession()
+{
+    if (m_sessionService == nullptr) {
+        return;
+    }
+    SessionState state;
+    for (const OpenDocument &document : m_openDocuments) {
+        SessionDocument entry;
+        entry.path = document.path;
+        entry.pageIndex = document.pageIndex;
+        entry.location = document.location;
+        state.documents.append(entry);
+    }
+    if (m_activeDocument >= 0 && m_activeDocument < m_openDocuments.size()) {
+        state.activePath = m_openDocuments.at(m_activeDocument).path;
+    }
+    m_sessionService->save(state);
+}
+
 void MainWindow::restoreWindowState()
 {
     const QString geometry = m_settings->stringValue(QStringLiteral("window/geometry"));
@@ -793,6 +1100,8 @@ void MainWindow::saveWindowState()
 
 void MainWindow::closeEvent(QCloseEvent *event)
 {
+    captureActiveDocumentPosition();
+    saveSession();
     saveWindowState();
     m_documentService->close();
     QMainWindow::closeEvent(event);

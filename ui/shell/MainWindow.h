@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QMainWindow>
+#include <QSet>
+#include <QVector>
 
 #include <memory>
 #include <thread>
@@ -10,6 +12,7 @@ class QDockWidget;
 class QLabel;
 class QListWidget;
 class QStackedWidget;
+class QTabBar;
 class QToolBar;
 
 namespace averunie {
@@ -26,14 +29,16 @@ class ProcessingWorkerService;
 class ReaderPage;
 class SearchResultsPanel;
 class SearchService;
+class SessionService;
 class SettingsPage;
 class SettingsService;
 class ThemeManager;
 
 struct Document;
 
-/// The application shell: a navigation rail, a page stack, menus, a toolbar,
-/// a search dock, and document lifecycle handling shared by every workspace.
+/// The application shell: a navigation rail, a page stack, document tabs,
+/// menus, a toolbar, a search dock, and document lifecycle handling shared by
+/// every workspace.
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -63,6 +68,7 @@ public:
 public slots:
     void openDocumentDialog();
     void openFolderDialog();
+    void closeCurrentDocumentTab();
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -70,6 +76,15 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
+    /// An open document tab. Only the active document keeps loaded pages; the
+    /// others hold their path and reading position and are reloaded on demand.
+    struct OpenDocument
+    {
+        QString path;
+        int pageIndex = 0;
+        QString location;
+    };
+
     void createNavigation();
     void createMenus();
     void createToolBar();
@@ -84,12 +99,24 @@ private:
     void indexDocumentInBackground(const Document &document);
     [[nodiscard]] bool openFolderPath(const QString &path);
 
+    void updateDocumentTabVisibility();
+    void activateDocumentTab(int index);
+    void closeDocumentTab(int index);
+    void captureActiveDocumentPosition();
+    [[nodiscard]] bool loadDocumentForTab(int index);
+    [[nodiscard]] int documentTabIndex(const QString &path) const;
+    [[nodiscard]] bool documentHasUnsavedChanges(int index) const;
+    void clearDocumentViews();
+    void restoreSession();
+    void saveSession();
+
     DocumentService *m_documentService = nullptr;
     SettingsService *m_settings = nullptr;
     ThemeManager *m_themeManager = nullptr;
 
     QListWidget *m_navigation = nullptr;
     QStackedWidget *m_pages = nullptr;
+    QTabBar *m_documentTabs = nullptr;
     QLabel *m_statusLabel = nullptr;
     QAction *m_searchAction = nullptr;
     QDockWidget *m_searchDock = nullptr;
@@ -97,8 +124,13 @@ private:
     ProcessingWorkerService *m_workerService = nullptr;
 
     std::unique_ptr<SearchService> m_searchService;
+    std::unique_ptr<SessionService> m_sessionService;
     QString m_searchDatabasePath;
     std::jthread m_indexThread;
+    QSet<QString> m_indexedPaths;
+
+    QVector<OpenDocument> m_openDocuments;
+    int m_activeDocument = -1;
 
     HomePage *m_homePage = nullptr;
     DocumentWorkspace *m_workspace = nullptr;
