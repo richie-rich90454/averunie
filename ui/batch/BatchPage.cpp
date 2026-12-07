@@ -180,6 +180,7 @@ void BatchPage::buildUi()
     m_operationCombo->setMinimumWidth(150);
     m_outputEdit = new QLineEdit(this);
     m_outputEdit->setPlaceholderText(tr("Output directory (optional)"));
+    m_outputEdit->setAccessibleName(tr("Output directory"));
     auto *browseOutputButton = new QPushButton(tr("Browse"), this);
     m_concurrencySpin = new QSpinBox(this);
     m_concurrencySpin->setRange(1, 32);
@@ -326,9 +327,9 @@ void BatchPage::setOutputDirectory(const QString &path)
 
 QString BatchPage::currentOperationId() const
 {
-    const QVariant data = m_operationCombo->currentData();
-    if (data.isValid()) {
-        return data.toString();
+    const QVariant operationData = m_operationCombo->currentData();
+    if (operationData.isValid()) {
+        return operationData.toString();
     }
     return m_operationCombo->currentText().trimmed();
 }

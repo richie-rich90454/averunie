@@ -40,6 +40,7 @@ QWidget *makePathRow(QWidget *parent, QLineEdit *&editor, const QString &placeho
     layout->setSpacing(6);
     editor = new QLineEdit(row);
     editor->setPlaceholderText(placeholder);
+    editor->setAccessibleName(placeholder);
     auto *browse = new QPushButton(QStringLiteral("Browse"), row);
     layout->addWidget(editor, 1);
     layout->addWidget(browse);
