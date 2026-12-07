@@ -1,5 +1,6 @@
 #include "Application.h"
 
+#include "core/crash/CrashHandler.h"
 #include "core/logging/Logger.h"
 #include "core/services/BookmarkService.h"
 #include "core/services/SettingsService.h"
@@ -31,6 +32,7 @@ bool Application::initialize()
 {
     AppPaths::initialize(m_options.dataDirectory, m_options.portable);
     Logger::install(AppPaths::logDirectory());
+    CrashHandler::install();
 
     if (!initializeStorage()) {
         return false;
@@ -113,6 +115,7 @@ void Application::shutdown()
         m_database->close();
     }
     m_database.reset();
+    CrashHandler::uninstall();
     AppPaths::shutdown();
     Logger::shutdown();
     m_initialized = false;
