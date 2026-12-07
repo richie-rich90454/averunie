@@ -2,6 +2,11 @@
 
 #include <QMainWindow>
 
+#include <memory>
+#include <thread>
+
+class QAction;
+class QDockWidget;
 class QLabel;
 class QListWidget;
 class QStackedWidget;
@@ -17,13 +22,18 @@ class DocumentWorkspace;
 class HomePage;
 class OcrPage;
 class PdfToolsPage;
+class ProcessingWorkerService;
 class ReaderPage;
+class SearchResultsPanel;
+class SearchService;
 class SettingsPage;
 class SettingsService;
 class ThemeManager;
 
+struct Document;
+
 /// The application shell: a navigation rail, a page stack, menus, a toolbar,
-/// and document lifecycle handling shared by every workspace.
+/// a search dock, and document lifecycle handling shared by every workspace.
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -44,6 +54,7 @@ public:
     MainWindow(DocumentService *documentService, SettingsService *settings,
                ThemeManager *themeManager, BookmarkService *bookmarkService,
                QWidget *parent = nullptr);
+    ~MainWindow() override;
 
     void openDocument(const QString &path);
     void openDocuments(const QStringList &paths);
@@ -63,10 +74,14 @@ private:
     void createMenus();
     void createToolBar();
     void createStatusBar();
+    void createSearchDock();
     void configureBatch();
     void refreshHome();
     void restoreWindowState();
     void saveWindowState();
+    void openSearch();
+    void activateSearchResult(const QString &path, int pageIndex);
+    void indexDocumentInBackground(const Document &document);
     [[nodiscard]] bool openFolderPath(const QString &path);
 
     DocumentService *m_documentService = nullptr;
@@ -76,6 +91,14 @@ private:
     QListWidget *m_navigation = nullptr;
     QStackedWidget *m_pages = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QAction *m_searchAction = nullptr;
+    QDockWidget *m_searchDock = nullptr;
+    SearchResultsPanel *m_searchPanel = nullptr;
+    ProcessingWorkerService *m_workerService = nullptr;
+
+    std::unique_ptr<SearchService> m_searchService;
+    QString m_searchDatabasePath;
+    std::jthread m_indexThread;
 
     HomePage *m_homePage = nullptr;
     DocumentWorkspace *m_workspace = nullptr;

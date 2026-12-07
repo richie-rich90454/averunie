@@ -6,6 +6,7 @@
 #include "core/domain/DocumentModel.h"
 #include "core/errors/Result.h"
 #include "core/services/BookmarkService.h"
+#include "core/services/SearchService.h"
 #include "core/services/SettingsService.h"
 #include "document/detection/FormatDetector.h"
 #include "formats/DocumentAdapter.h"
@@ -13,9 +14,11 @@
 #include "processing/accessibility/AccessibilityEngine.h"
 #include "processing/export/DocumentExporter.h"
 #include "services/DocumentService.h"
+#include "services/ProcessingWorkerService.h"
 #include "storage/filesystem/AppPaths.h"
 #include "ui/accessibility/AccessibilityPage.h"
 #include "ui/batch/BatchPage.h"
+#include "ui/components/SearchResultsPanel.h"
 #include "ui/home/HomePage.h"
 #include "ui/ocr/OcrPage.h"
 #include "ui/pdf/PdfToolsPage.h"
@@ -24,6 +27,7 @@
 #include "ui/shell/ShortcutCatalog.h"
 #include "ui/theme/ThemeManager.h"
 #include "ui/workspace/DocumentWorkspace.h"
+#include "workers/protocol/MessageProtocol.h"
 
 #include <QAction>
 #include <QApplication>
@@ -32,18 +36,21 @@
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QDirIterator>
+#include <QDockWidget>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QJsonObject>
 #include <QKeySequence>
 #include <QLabel>
 #include <QMenu>
 #include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QMimeData>
 #include <QStackedWidget>
 #include <QStatusBar>
@@ -52,7 +59,219 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <stop_token>
+
+#include <atomic>
+#include <functional>
+
 namespace averunie {
+
+namespace {
+
+/// The worker protocol names presets in lowercase without spaces ("small" for
+/// the small-file preset).
+QString presetKey(CompressionPreset preset)
+{
+    switch (preset) {
+    case CompressionPreset::Lossless:
+        return QStringLiteral("lossless");
+    case CompressionPreset::Balanced:
+        return QStringLiteral("balanced");
+    case CompressionPreset::SmallFile:
+        return QStringLiteral("small");
+    case CompressionPreset::Maximum:
+        return QStringLiteral("maximum");
+    case CompressionPreset::Custom:
+        return QStringLiteral("custom");
+    }
+    return QStringLiteral("lossless");
+}
+
+/// Runs PDF compression in the processing worker when AverunieWorker.exe is
+/// available, and in the in-process engine otherwise. The worker path never
+/// invents progress: only percentages reported by the worker are forwarded.
+///
+/// This is called from a batch thread, so it waits on a condition variable
+/// while the GUI thread owns the worker process.
+Result<QString> compressPdfWithWorkerFallback(ProcessingWorkerService *worker,
+                                              QLabel *statusLabel, const QString &inputPath,
+                                              const QString &outputPath,
+                                              const CompressionSettings &settings,
+                                              const QString &ghostscriptExecutable,
+                                              const std::function<void(int)> &progress,
+                                              std::stop_token token)
+{
+    const QString fileName = QFileInfo(inputPath).fileName();
+    bool workerAttempted = false;
+
+    if (worker != nullptr && worker->isWorkerAvailable()) {
+        static std::atomic<int> jobCounter{0};
+        Request workerRequest;
+        workerRequest.jobId = QStringLiteral("pdf-compress-%1").arg(++jobCounter);
+        workerRequest.operation = QStringLiteral("pdf-compress");
+        workerRequest.inputPath = inputPath;
+        workerRequest.outputPath = outputPath;
+        workerRequest.parameters = QJsonObject{
+            {QStringLiteral("preset"), presetKey(settings.preset)},
+            {QStringLiteral("jpegQuality"), settings.jpegQuality},
+            {QStringLiteral("colorDpi"), settings.colorImageDpi},
+            {QStringLiteral("grayDpi"), settings.grayImageDpi},
+            {QStringLiteral("monoDpi"), settings.monoImageDpi},
+            {QStringLiteral("optimizeImages"), settings.optimizeImages},
+            {QStringLiteral("objectStreams"), settings.generateObjectStreams},
+            {QStringLiteral("recompress"), settings.recompressStreams},
+            {QStringLiteral("linearize"), settings.linearize},
+            {QStringLiteral("flateLevel"), settings.flateCompressionLevel},
+            {QStringLiteral("ghostscriptExecutable"), ghostscriptExecutable},
+        };
+
+        workerAttempted = true;
+
+        struct WaitState
+        {
+            std::mutex mutex;
+            std::condition_variable condition;
+            bool done = false;
+            bool succeeded = false;
+            QString resultPath;
+            QString failureMessage;
+        };
+        auto state = std::make_shared<WaitState>();
+        const QString jobId = workerRequest.jobId;
+
+        // Connect before submitting: the worker may answer immediately.
+        const QMetaObject::Connection finishedConnection = QObject::connect(
+            worker, &ProcessingWorkerService::finished, worker,
+            [state, jobId, outputPath](const QString &id, const QJsonObject &result) {
+                if (id != jobId) {
+                    return;
+                }
+                const std::lock_guard lock(state->mutex);
+                state->succeeded = true;
+                state->resultPath =
+                    result.value(QStringLiteral("outputPath")).toString(outputPath);
+                state->done = true;
+                state->condition.notify_all();
+            },
+            Qt::DirectConnection);
+        const QMetaObject::Connection failedConnection = QObject::connect(
+            worker, &ProcessingWorkerService::failed, worker,
+            [state, jobId](const QString &id, const QString &code, const QString &message) {
+                if (id != jobId) {
+                    return;
+                }
+                const std::lock_guard lock(state->mutex);
+                state->failureMessage =
+                    message.isEmpty() ? code : QStringLiteral("%1 (%2)").arg(message, code);
+                state->done = true;
+                state->condition.notify_all();
+            },
+            Qt::DirectConnection);
+        const QMetaObject::Connection progressConnection = QObject::connect(
+            worker, &ProcessingWorkerService::progress, worker,
+            [jobId, progress](const QString &id, int percent) {
+                if (id == jobId) {
+                    progress(percent);
+                }
+            },
+            Qt::DirectConnection);
+
+        Status submitted;
+        // WorkerProcess lives in the GUI thread, so submission is marshalled
+        // there while this batch thread waits.
+        QMetaObject::invokeMethod(
+            worker, [&submitted, worker, &workerRequest] {
+                submitted = worker->submit(workerRequest);
+            },
+            Qt::BlockingQueuedConnection);
+
+        bool succeeded = false;
+        QString resultPath = outputPath;
+        QString failureMessage;
+        {
+            std::unique_lock lock(state->mutex);
+            if (submitted) {
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+                while (!state->done && !token.stop_requested()
+                       && std::chrono::steady_clock::now() < deadline) {
+                    state->condition.wait_for(lock, std::chrono::milliseconds(200));
+                }
+            }
+            succeeded = state->succeeded;
+            if (!state->resultPath.isEmpty()) {
+                resultPath = state->resultPath;
+            }
+            failureMessage = state->failureMessage;
+        }
+        QObject::disconnect(finishedConnection);
+        QObject::disconnect(failedConnection);
+        QObject::disconnect(progressConnection);
+
+        if (succeeded) {
+            progress(100);
+            return resultPath;
+        }
+
+        if (token.stop_requested()) {
+            QMetaObject::invokeMethod(
+                worker, [worker, jobId] { worker->cancel(jobId); }, Qt::QueuedConnection);
+            return fail(QStringLiteral("The job was cancelled"));
+        }
+
+        const QString reason = !submitted
+            ? submitted.error().toString()
+            : (failureMessage.isEmpty() ? QStringLiteral("no answer from the worker")
+                                        : failureMessage);
+        if (statusLabel != nullptr) {
+            QMetaObject::invokeMethod(
+                statusLabel,
+                [statusLabel, fileName, reason] {
+                    statusLabel->setText(
+                        QStringLiteral("The processing worker could not compress %1 (%2); "
+                                       "using the in-process engine.")
+                            .arg(fileName, reason));
+                },
+                Qt::QueuedConnection);
+        }
+    } else if (statusLabel != nullptr) {
+        QMetaObject::invokeMethod(
+            statusLabel,
+            [statusLabel, fileName] {
+                statusLabel->setText(
+                    QStringLiteral("AverunieWorker was not found; compressing %1 with the "
+                                   "in-process engine.")
+                        .arg(fileName));
+            },
+            Qt::QueuedConnection);
+    }
+
+    if (workerAttempted) {
+        // A failed worker may have left a partial file behind; never let it
+        // shadow the in-process result.
+        QFile::remove(outputPath);
+    }
+
+    CompressionRequest request;
+    request.inputPath = inputPath;
+    request.outputPath = outputPath;
+    request.settings = settings;
+    request.ghostscriptExecutable = ghostscriptExecutable;
+
+    PdfCompressor compressor;
+    const Result<CompressionReport> report = compressor.compress(request);
+    if (!report) {
+        return std::unexpected(report.error());
+    }
+    progress(100);
+    return outputPath;
+}
+
+} // namespace
+
+MainWindow::~MainWindow() = default;
 
 MainWindow::MainWindow(DocumentService *documentService, SettingsService *settings,
                        ThemeManager *themeManager, BookmarkService *bookmarkService,
@@ -66,6 +285,13 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     setAcceptDrops(true);
     resize(1280, 820);
     setMinimumSize(900, 600);
+
+    m_searchDatabasePath =
+        QDir(AppPaths::dataDirectory()).filePath(QStringLiteral("search-index.sqlite"));
+    QDir().mkpath(AppPaths::dataDirectory());
+    m_searchService = std::make_unique<SearchService>(m_searchDatabasePath);
+    (void)m_searchService->open();
+    m_workerService = new ProcessingWorkerService(QString(), this);
 
     auto *central = new QWidget(this);
     auto *layout = new QHBoxLayout(central);
@@ -104,6 +330,7 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     createMenus();
     createToolBar();
     createStatusBar();
+    createSearchDock();
 
     connect(m_homePage, &HomePage::openDocumentRequested, this, &MainWindow::openDocumentDialog);
     connect(m_homePage, &HomePage::openFolderRequested, this, &MainWindow::openFolderDialog);
@@ -136,125 +363,11 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
 
 void MainWindow::configureBatch()
 {
-    m_batchPage->setOperations({
-        {QStringLiteral("text"), QStringLiteral("Extract text")},
-        {QStringLiteral("html"), QStringLiteral("Export accessible HTML")},
-        {QStringLiteral("markdown"), QStringLiteral("Export Markdown")},
-        {QStringLiteral("json"), QStringLiteral("Export JSON")},
-        {QStringLiteral("accessibility"), QStringLiteral("Accessibility report")},
-        {QStringLiteral("compress"), QStringLiteral("Compress PDF")},
-    });
-
     const QString defaultOutput = QDir(AppPaths::dataDirectory()).filePath(QStringLiteral("output"));
-    QDir().mkpath(defaultOutput);
+    if (!QDir().mkpath(defaultOutput)) {
+        qWarning() << "Could not create the batch output directory" << defaultOutput;
+    }
     m_batchPage->setOutputDirectory(defaultOutput);
-
-    m_batchPage->setProcessor(
-        [this](BatchItem &item, BatchScheduler::ProgressCallback progress,
-               std::stop_token token) -> Result<QString> {
-            if (token.stop_requested()) {
-                return fail(QStringLiteral("The job was cancelled"));
-            }
-            progress(2);
-
-            auto registry = createDefaultFormatRegistry();
-            auto loaded = registry->load(item.inputPath);
-            if (!loaded) {
-                return std::unexpected(loaded.error());
-            }
-            const Document &document = *loaded;
-            progress(30);
-
-            const QFileInfo input(item.inputPath);
-            QString output = item.outputPath;
-            if (output.isEmpty()) {
-                output = QDir(input.absolutePath()).filePath(input.completeBaseName());
-            }
-            const QFileInfo outputInfo(output);
-            const QString base = outputInfo.absolutePath() + QLatin1Char('/')
-                + outputInfo.completeBaseName();
-
-            if (token.stop_requested()) {
-                return fail(QStringLiteral("The job was cancelled"));
-            }
-
-            if (item.operationId == QStringLiteral("compress")) {
-                CompressionRequest request;
-                request.inputPath = input.absoluteFilePath();
-                request.outputPath = base + QStringLiteral(".pdf");
-                if (QFileInfo(request.outputPath) == input) {
-                    request.outputPath = base + QStringLiteral("-compressed.pdf");
-                }
-                const QString presetName = m_settings->stringValue(
-                    SettingsService::kCompressionPreset, QStringLiteral("lossless"));
-                CompressionPreset preset = CompressionPreset::Lossless;
-                if (presetName == QStringLiteral("balanced")) {
-                    preset = CompressionPreset::Balanced;
-                } else if (presetName == QStringLiteral("small")) {
-                    preset = CompressionPreset::SmallFile;
-                } else if (presetName == QStringLiteral("maximum")) {
-                    preset = CompressionPreset::Maximum;
-                }
-                request.settings = CompressionSettings::forPreset(preset);
-                request.ghostscriptExecutable = m_settings->stringValue(
-                    SettingsService::kGhostscriptPath);
-
-                PdfCompressor compressor;
-                auto report = compressor.compress(request);
-                if (!report) {
-                    return std::unexpected(report.error());
-                }
-                progress(100);
-                return request.outputPath;
-            }
-
-            if (item.operationId == QStringLiteral("accessibility")) {
-                AccessibilityEngine engine;
-                const QVector<AccessibilityFinding> findings = engine.evaluate(document);
-                const QString reportPath = base + QStringLiteral(".accessibility.md");
-                QFile file(reportPath);
-                if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                    return fail(QStringLiteral("Could not write the accessibility report"),
-                                file.errorString());
-                }
-                QString text = QStringLiteral("# Accessibility report\n\nDocument: %1\n\n")
-                                   .arg(document.displayName);
-                text += QStringLiteral("| Rule | Status | Severity | Page | Evidence |\n")
-                    + QStringLiteral("| --- | --- | --- | --- | --- |\n");
-                for (const AccessibilityFinding &finding : findings) {
-                    text += QStringLiteral("| %1 | %2 | %3 | %4 | %5 |\n")
-                                 .arg(finding.ruleId, findingStatusName(finding.status),
-                                      findingSeverityName(finding.severity),
-                                      finding.pageIndex >= 0 ? QString::number(finding.pageIndex + 1)
-                                                             : QStringLiteral("document"),
-                                      QString(finding.evidence).replace(QLatin1Char('|'), QLatin1Char('/')));
-                }
-                text += QStringLiteral("\nThis automated report does not certify PDF/UA or any other ")
-                    + QStringLiteral("accessibility standard. Findings marked as needing review require ")
-                    + QStringLiteral("a person to decide.\n");
-                file.write(text.toUtf8());
-                progress(100);
-                return reportPath;
-            }
-
-            ExportFormat format = ExportFormat::PlainText;
-            if (item.operationId == QStringLiteral("html")) {
-                format = ExportFormat::AccessibleHtml;
-            } else if (item.operationId == QStringLiteral("markdown")) {
-                format = ExportFormat::Markdown;
-            } else if (item.operationId == QStringLiteral("json")) {
-                format = ExportFormat::Json;
-            }
-            const QString exportPath = base + QLatin1Char('.') + DocumentExporter::defaultExtension(format);
-            DocumentExporter exporter;
-            const ExportResult exportResult = exporter.exportDocument(document, format, exportPath);
-            if (!exportResult.succeeded()) {
-                return fail(QStringLiteral("Export failed"),
-                            exportResult.validation.failures.join(QStringLiteral("; ")));
-            }
-            progress(100);
-            return exportPath;
-        });
 }
 
 void MainWindow::createNavigation()
@@ -296,6 +409,11 @@ void MainWindow::createMenus()
     quitAction->setShortcut(QKeySequence::Quit);
 
     QMenu *viewMenu = menuBar()->addMenu(QStringLiteral("View"));
+    m_searchAction = viewMenu->addAction(QStringLiteral("Search all documents"));
+    m_searchAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+F")));
+    m_searchAction->setStatusTip(
+        QStringLiteral("Search every indexed document and open a result"));
+    viewMenu->addSeparator();
     QMenu *themeMenu = viewMenu->addMenu(QStringLiteral("Theme"));
     for (const auto &[label, theme] : {QPair<QString, Theme>{QStringLiteral("Light"), Theme::Light},
                                       {QStringLiteral("Dark"), Theme::Dark},
@@ -386,6 +504,8 @@ void MainWindow::createToolBar()
     QAction *printAction = toolbar->addAction(
         style()->standardIcon(QStyle::SP_FileDialogDetailedView), QStringLiteral("Print"));
     toolbar->addSeparator();
+    m_searchAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogContentsView));
+    toolbar->addAction(m_searchAction);
     QAction *themeAction = toolbar->addAction(QStringLiteral("Toggle theme"));
 
     connect(openAction, &QAction::triggered, this, &MainWindow::openDocumentDialog);
@@ -410,6 +530,70 @@ void MainWindow::createStatusBar()
         portable->setObjectName(QStringLiteral("subtle"));
         statusBar()->addPermanentWidget(portable);
     }
+}
+
+void MainWindow::createSearchDock()
+{
+    m_searchDock = new QDockWidget(QStringLiteral("Search"), this);
+    m_searchDock->setObjectName(QStringLiteral("searchDock"));
+    m_searchDock->setAllowedAreas(Qt::LeftDockWidgetArea | Qt::RightDockWidgetArea);
+    m_searchDock->setAccessibleName(QStringLiteral("Document search"));
+
+    m_searchPanel = new SearchResultsPanel(m_searchDock);
+    m_searchPanel->setAccessibleName(QStringLiteral("Search indexed documents"));
+    m_searchPanel->setSearchService(m_searchService.get());
+    m_searchDock->setWidget(m_searchPanel);
+    addDockWidget(Qt::RightDockWidgetArea, m_searchDock);
+    m_searchDock->hide();
+
+    connect(m_searchAction, &QAction::triggered, this, &MainWindow::openSearch);
+    connect(m_searchPanel, &SearchResultsPanel::pageActivated,
+            this, &MainWindow::activateSearchResult);
+}
+
+void MainWindow::openSearch()
+{
+    m_searchDock->show();
+    m_searchDock->raise();
+    m_searchPanel->focusSearch();
+}
+
+void MainWindow::activateSearchResult(const QString &path, int pageIndex)
+{
+    if (m_documentService->currentPath() != path) {
+        openDocument(path);
+        if (m_documentService->currentPath() != path) {
+            return;
+        }
+    }
+    showSection(Section::Document);
+    m_workspace->goToPage(pageIndex);
+}
+
+void MainWindow::indexDocumentInBackground(const Document &document)
+{
+    // A separate SearchService connection keeps indexing off the GUI thread
+    // while the search panel keeps reading through its own connection.
+    const QString databasePath = m_searchDatabasePath;
+    m_indexThread = std::jthread([this, databasePath, document](std::stop_token stop) {
+        SearchService index(databasePath);
+        if (!index.open()) {
+            return;
+        }
+        if (stop.stop_requested()) {
+            return;
+        }
+        QString message;
+        if (const Status status = index.indexDocument(document); !status) {
+            message = QStringLiteral("Search indexing failed for %1: %2")
+                          .arg(document.displayName, status.error().toString());
+        } else {
+            message = QStringLiteral("Indexed %1 for search").arg(document.displayName);
+        }
+        index.close();
+        QMetaObject::invokeMethod(
+            this, [this, message] { m_statusLabel->setText(message); }, Qt::QueuedConnection);
+    });
 }
 
 void MainWindow::refreshHome()
@@ -463,6 +647,7 @@ void MainWindow::openDocument(const QString &path)
     m_readerPage->setDocument(document);
     m_accessibilityPage->setDocument(document);
     m_ocrPage->setDocument(document);
+    indexDocumentInBackground(document);
     showSection(Section::Document);
     m_statusLabel->setText(QStringLiteral("Opened %1").arg(document.displayName));
     refreshHome();
