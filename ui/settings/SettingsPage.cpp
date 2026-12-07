@@ -1,10 +1,17 @@
 #include "SettingsPage.h"
 
 #include "core/services/SettingsService.h"
+#include "pdf/compression/PdfCompressor.h"
+#include "processing/ocr/OcrEngine.h"
+#include "storage/filesystem/AppPaths.h"
 #include "ui/theme/ThemeManager.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QComboBox>
+#include <QDesktopServices>
 #include <QFileDialog>
+#include <QUrl>
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QLabel>
@@ -155,6 +162,64 @@ void SettingsPage::buildUi()
         content, m_libreOfficePath, QStringLiteral("Path to the LibreOffice executable (optional)"));
     integrations->addRow(QStringLiteral("Ghostscript"), ghostscriptRow);
     integrations->addRow(QStringLiteral("LibreOffice"), libreOfficeRow);
+
+    QFormLayout *diagnostics = makeSection(layout, QStringLiteral("Diagnostics"));
+    auto *dataLocation = new QWidget(content);
+    auto *dataLocationLayout = new QHBoxLayout(dataLocation);
+    dataLocationLayout->setContentsMargins(0, 0, 0, 0);
+    dataLocationLayout->setSpacing(6);
+    auto *dataPathLabel = new QLabel(AppPaths::dataDirectory(), dataLocation);
+    dataPathLabel->setObjectName(QStringLiteral("subtle"));
+    dataPathLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto *openDataButton = new QPushButton(QStringLiteral("Open"), dataLocation);
+    dataLocationLayout->addWidget(dataPathLabel, 1);
+    dataLocationLayout->addWidget(openDataButton);
+    connect(openDataButton, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl::fromLocalFile(AppPaths::dataDirectory()));
+    });
+
+    OcrEngine ocrEngine;
+    const QString ocrStatus = ocrEngine.isAvailable()
+        ? QStringLiteral("Available")
+        : QStringLiteral("Unavailable: %1").arg(ocrEngine.unavailableReason());
+    const QString qpdfStatus = PdfCompressor::isQpdfAvailable()
+        ? QStringLiteral("Available")
+        : QStringLiteral("Unavailable: qpdf is not present in this build");
+    const QString ghostscript = PdfCompressor::findGhostscript();
+    const QString ghostscriptStatus = ghostscript.isEmpty()
+        ? QStringLiteral("Not found (optional)")
+        : ghostscript;
+
+    QString pdfStatus = QStringLiteral("Unavailable in this build");
+#ifdef AVERUNIE_HAVE_QT_PDF
+    pdfStatus = QStringLiteral("Available");
+#endif
+
+    diagnostics->addRow(QStringLiteral("Version"), new QLabel(QApplication::applicationVersion(), content));
+    diagnostics->addRow(QStringLiteral("Data folder"), dataLocation);
+    diagnostics->addRow(QStringLiteral("Portable mode"),
+                        new QLabel(AppPaths::isPortable() ? QStringLiteral("Enabled") : QStringLiteral("Disabled"), content));
+    diagnostics->addRow(QStringLiteral("PDF rendering"), new QLabel(pdfStatus, content));
+    diagnostics->addRow(QStringLiteral("PDF structure engine"), new QLabel(qpdfStatus, content));
+    diagnostics->addRow(QStringLiteral("Ghostscript"), new QLabel(ghostscriptStatus, content));
+    diagnostics->addRow(QStringLiteral("Text recognition"), new QLabel(ocrStatus, content));
+
+    const QString diagnosticsText = QStringList{
+        QStringLiteral("Averunie %1").arg(QApplication::applicationVersion()),
+        QStringLiteral("Data: %1").arg(AppPaths::dataDirectory()),
+        QStringLiteral("Cache: %1").arg(AppPaths::cacheDirectory()),
+        QStringLiteral("Logs: %1").arg(AppPaths::logDirectory()),
+        QStringLiteral("Portable: %1").arg(AppPaths::isPortable() ? QStringLiteral("yes") : QStringLiteral("no")),
+        QStringLiteral("PDF rendering: %1").arg(pdfStatus),
+        QStringLiteral("PDF structure engine: %1").arg(qpdfStatus),
+        QStringLiteral("Ghostscript: %1").arg(ghostscriptStatus),
+        QStringLiteral("Text recognition: %1").arg(ocrStatus),
+    }.join(QLatin1Char('\n'));
+    auto *copyDiagnostics = new QPushButton(QStringLiteral("Copy diagnostics"), content);
+    connect(copyDiagnostics, &QPushButton::clicked, this, [diagnosticsText]() {
+        QApplication::clipboard()->setText(diagnosticsText);
+    });
+    diagnostics->addRow(QString(), copyDiagnostics);
 
     layout->addStretch(1);
     scroll->setWidget(content);
