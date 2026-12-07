@@ -4,6 +4,7 @@ add_library(averunie_ui STATIC
     shell/ShortcutCatalog.cpp
     home/HomePage.cpp
     workspace/DocumentWorkspace.cpp
+    workspace/PdfSpreadView.cpp
     settings/SettingsPage.cpp
     reader/ReaderPage.cpp
     accessibility/AccessibilityPage.cpp
@@ -16,6 +17,8 @@ add_library(averunie_ui STATIC
     components/FormsPanel.cpp
     components/SignaturesPanel.cpp
     components/ContrastReportWidget.cpp
+    components/AnnotationsPanel.cpp
+    components/AttachmentsPanel.cpp
 )
 
 target_include_directories(averunie_ui PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)

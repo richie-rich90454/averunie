@@ -15,9 +15,14 @@ add_library(averunie_worker_execution STATIC
 target_link_libraries(averunie_worker_execution
     PUBLIC
         averunie_worker_protocol
+        averunie_processing
+        averunie_formats
+        averunie_pdf
         Qt6::Core
+        Qt6::Gui
         averunie_build_options
 )
+target_compile_definitions(averunie_worker_execution PUBLIC AVERUNIE_WORKER_DOCUMENT_OPERATIONS)
 
 add_library(averunie_worker_process STATIC
     process/WorkerProcess.cpp

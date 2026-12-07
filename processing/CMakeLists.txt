@@ -5,6 +5,7 @@ add_library(averunie_processing STATIC
     ocr/ImagePreprocessor.cpp
     ocr/OcrEngine.cpp
     ocr/SearchablePdfWriter.cpp
+    ocr/LanguagePacks.cpp
     export/DocumentExporter.cpp
 )
 

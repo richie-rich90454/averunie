@@ -8,6 +8,9 @@ add_library(averunie_pdf STATIC
     navigation/DocumentOutline.cpp
     forms/PdfFormInspector.cpp
     security/SignatureInspector.cpp
+    annotations/PdfAnnotationInspector.cpp
+    attachments/PdfAttachmentInspector.cpp
+    attachments/PageLabels.cpp
 )
 
 target_include_directories(averunie_pdf PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
