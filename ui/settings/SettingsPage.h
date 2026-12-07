@@ -8,6 +8,7 @@ class QSpinBox;
 
 namespace averunie {
 
+class LanguagePackPanel;
 class SettingsService;
 class ThemeManager;
 
@@ -31,6 +32,12 @@ private:
     void buildUi();
     void loadValues();
     void persistValues();
+    void refreshOcrLanguages();
+
+    void backupSettings();
+    void restoreSettings();
+    void resetSettings();
+    void applyLoadedState();
 
     SettingsService *m_settings = nullptr;
     ThemeManager *m_themeManager = nullptr;
@@ -40,6 +47,7 @@ private:
     QSpinBox *m_readerFontSize = nullptr;
     QComboBox *m_readerThemeCombo = nullptr;
     QComboBox *m_ocrLanguageCombo = nullptr;
+    LanguagePackPanel *m_languagePackPanel = nullptr;
     QComboBox *m_ocrEngineCombo = nullptr;
     QComboBox *m_ocrModeCombo = nullptr;
     QComboBox *m_compressionPresetCombo = nullptr;

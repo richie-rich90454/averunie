@@ -1,9 +1,12 @@
 #include "SettingsPage.h"
 
+#include "core/services/SettingsBackup.h"
 #include "core/services/SettingsService.h"
 #include "pdf/compression/PdfCompressor.h"
+#include "processing/ocr/LanguagePacks.h"
 #include "processing/ocr/OcrEngine.h"
 #include "storage/filesystem/AppPaths.h"
+#include "ui/components/LanguagePackPanel.h"
 #include "ui/theme/ThemeManager.h"
 
 #include <QApplication>
@@ -13,11 +16,15 @@
 #include <QFileDialog>
 #include <QUrl>
 #include <QFormLayout>
+#include <QGroupBox>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QVBoxLayout>
 
@@ -117,14 +124,7 @@ void SettingsPage::buildUi()
 
     QFormLayout *ocr = makeSection(layout, QStringLiteral("Text recognition"));
     m_ocrLanguageCombo = new QComboBox(content);
-    m_ocrLanguageCombo->addItem(QStringLiteral("English"), QStringLiteral("eng"));
-    m_ocrLanguageCombo->addItem(QStringLiteral("Simplified Chinese"), QStringLiteral("chi_sim"));
-    m_ocrLanguageCombo->addItem(QStringLiteral("Traditional Chinese"), QStringLiteral("chi_tra"));
-    m_ocrLanguageCombo->addItem(QStringLiteral("Spanish"), QStringLiteral("spa"));
-    m_ocrLanguageCombo->addItem(QStringLiteral("French"), QStringLiteral("fra"));
-    m_ocrLanguageCombo->addItem(QStringLiteral("German"), QStringLiteral("deu"));
-    m_ocrLanguageCombo->addItem(QStringLiteral("Japanese"), QStringLiteral("jpn"));
-    m_ocrLanguageCombo->addItem(QStringLiteral("Korean"), QStringLiteral("kor"));
+    m_ocrLanguageCombo->setAccessibleName(QStringLiteral("OCR language"));
     m_ocrEngineCombo = new QComboBox(content);
     m_ocrEngineCombo->addItem(QStringLiteral("Automatic"), QStringLiteral("automatic"));
     m_ocrEngineCombo->addItem(QStringLiteral("Tesseract"), QStringLiteral("tesseract"));
@@ -136,6 +136,14 @@ void SettingsPage::buildUi()
     ocr->addRow(QStringLiteral("Language"), m_ocrLanguageCombo);
     ocr->addRow(QStringLiteral("Engine"), m_ocrEngineCombo);
     ocr->addRow(QStringLiteral("Mode"), m_ocrModeCombo);
+
+    auto *languageGroup = new QGroupBox(QStringLiteral("Installed language data"), content);
+    languageGroup->setAccessibleName(QStringLiteral("Installed language data"));
+    auto *languageLayout = new QVBoxLayout(languageGroup);
+    languageLayout->setContentsMargins(12, 16, 12, 12);
+    m_languagePackPanel = new LanguagePackPanel(languageGroup);
+    languageLayout->addWidget(m_languagePackPanel);
+    layout->addWidget(languageGroup);
 
     QFormLayout *pdf = makeSection(layout, QStringLiteral("PDF processing"));
     m_compressionPresetCombo = new QComboBox(content);
@@ -222,6 +230,25 @@ void SettingsPage::buildUi()
     });
     diagnostics->addRow(QString(), copyDiagnostics);
 
+    auto *backupRow = new QWidget(content);
+    auto *backupLayout = new QHBoxLayout(backupRow);
+    backupLayout->setContentsMargins(0, 0, 0, 0);
+    backupLayout->setSpacing(6);
+    auto *backupButton = new QPushButton(QStringLiteral("Backup"), backupRow);
+    backupButton->setToolTip(QStringLiteral("Export the current preferences to a JSON file"));
+    auto *restoreButton = new QPushButton(QStringLiteral("Restore"), backupRow);
+    restoreButton->setToolTip(QStringLiteral("Import preferences from a JSON file"));
+    auto *resetButton = new QPushButton(QStringLiteral("Reset"), backupRow);
+    resetButton->setToolTip(QStringLiteral("Restore the built-in defaults"));
+    backupLayout->addWidget(backupButton);
+    backupLayout->addWidget(restoreButton);
+    backupLayout->addWidget(resetButton);
+    backupLayout->addStretch(1);
+    diagnostics->addRow(QStringLiteral("Preferences"), backupRow);
+    connect(backupButton, &QPushButton::clicked, this, &SettingsPage::backupSettings);
+    connect(restoreButton, &QPushButton::clicked, this, &SettingsPage::restoreSettings);
+    connect(resetButton, &QPushButton::clicked, this, &SettingsPage::resetSettings);
+
     layout->addStretch(1);
     scroll->setWidget(content);
     outer->addWidget(scroll);
@@ -251,6 +278,8 @@ void SettingsPage::buildUi()
     connect(m_cacheBudget, &QSpinBox::valueChanged, this, [this]() { persistValues(); });
     connect(m_ghostscriptPath, &QLineEdit::editingFinished, this, [this]() { persistValues(); });
     connect(m_libreOfficePath, &QLineEdit::editingFinished, this, [this]() { persistValues(); });
+    connect(m_languagePackPanel, &LanguagePackPanel::packsChanged,
+            this, &SettingsPage::refreshOcrLanguages);
 }
 
 void SettingsPage::reload()
@@ -270,9 +299,7 @@ void SettingsPage::loadValues()
         m_settings->stringValue(SettingsService::kReaderTheme, QStringLiteral("light")));
     m_readerThemeCombo->setCurrentIndex(readerThemeIndex >= 0 ? readerThemeIndex : 0);
 
-    const int languageIndex = m_ocrLanguageCombo->findData(
-        m_settings->stringValue(SettingsService::kOcrLanguage, QStringLiteral("eng")));
-    m_ocrLanguageCombo->setCurrentIndex(languageIndex >= 0 ? languageIndex : 0);
+    refreshOcrLanguages();
     const int engineIndex = m_ocrEngineCombo->findData(
         m_settings->stringValue(SettingsService::kOcrEngine, QStringLiteral("automatic")));
     m_ocrEngineCombo->setCurrentIndex(engineIndex >= 0 ? engineIndex : 0);
@@ -290,6 +317,30 @@ void SettingsPage::loadValues()
     m_libreOfficePath->setText(m_settings->stringValue(SettingsService::kLibreOfficePath));
 }
 
+void SettingsPage::refreshOcrLanguages()
+{
+    QString configured =
+        m_settings->stringValue(SettingsService::kOcrLanguage, QStringLiteral("eng"));
+    if (configured.isEmpty()) {
+        configured = QStringLiteral("eng");
+    }
+
+    const QSignalBlocker blocker(m_ocrLanguageCombo);
+    m_ocrLanguageCombo->clear();
+    for (const LanguagePack &pack : LanguagePacks::discoverInstalled()) {
+        if (pack.present) {
+            m_ocrLanguageCombo->addItem(pack.displayName, pack.code);
+        }
+    }
+    if (m_ocrLanguageCombo->findData(configured) < 0) {
+        m_ocrLanguageCombo->addItem(
+            QStringLiteral("%1 (not installed)").arg(LanguagePacks::displayName(configured)),
+            configured);
+    }
+    const int index = m_ocrLanguageCombo->findData(configured);
+    m_ocrLanguageCombo->setCurrentIndex(index >= 0 ? index : 0);
+}
+
 void SettingsPage::persistValues()
 {
     m_settings->setValue(SettingsService::kTheme, m_themeCombo->currentData());
@@ -304,6 +355,91 @@ void SettingsPage::persistValues()
     m_settings->setValue(SettingsService::kCacheBudgetMb, m_cacheBudget->value());
     m_settings->setValue(SettingsService::kGhostscriptPath, m_ghostscriptPath->text());
     m_settings->setValue(SettingsService::kLibreOfficePath, m_libreOfficePath->text());
+}
+
+void SettingsPage::applyLoadedState()
+{
+    loadValues();
+    const Theme theme = ThemeManager::themeFromName(
+        m_settings->stringValue(SettingsService::kTheme, QStringLiteral("light")));
+    m_themeManager->apply(theme);
+    emit readerPreferencesChanged();
+}
+
+void SettingsPage::backupSettings()
+{
+    const QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Backup settings"),
+        QStringLiteral("averunie-settings.json"), QStringLiteral("JSON files (*.json);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+
+    SettingsBackup backup(m_settings);
+    const Status status = backup.exportTo(path);
+    if (!status) {
+        QMessageBox::warning(this, QStringLiteral("Settings backup"), status.error().toString());
+        return;
+    }
+    QMessageBox::information(this, QStringLiteral("Settings backup"),
+                             QStringLiteral("Preferences were saved to\n%1").arg(path));
+}
+
+void SettingsPage::restoreSettings()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Restore settings"), QString(),
+        QStringLiteral("JSON files (*.json);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    if (QMessageBox::question(
+            this, QStringLiteral("Restore settings"),
+            QStringLiteral("Replace the current preferences with the values from\n%1?").arg(path),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No)
+        != QMessageBox::Yes) {
+        return;
+    }
+
+    SettingsBackup backup(m_settings);
+    const Result<SettingsBackup::ImportReport> result = backup.importFrom(path);
+    if (!result) {
+        QMessageBox::warning(this, QStringLiteral("Restore settings"), result.error().toString());
+        return;
+    }
+
+    applyLoadedState();
+    QString message = QStringLiteral("%1 preferences were restored.").arg(result->applied);
+    if (!result->unknownKeys.isEmpty()) {
+        message += QStringLiteral("\n\n%1 unrecognized keys were kept: %2")
+                       .arg(result->unknownKeys.size())
+                       .arg(result->unknownKeys.join(QStringLiteral(", ")));
+    }
+    QMessageBox::information(this, QStringLiteral("Restore settings"), message);
+}
+
+void SettingsPage::resetSettings()
+{
+    bool accepted = false;
+    const QString token = QInputDialog::getText(
+        this, QStringLiteral("Reset settings"),
+        QStringLiteral("This restores every preference to its built-in default.\n"
+                       "Type \"%1\" to continue.").arg(QLatin1String(SettingsBackup::kResetConfirmation)),
+        QLineEdit::Normal, QString(), &accepted);
+    if (!accepted) {
+        return;
+    }
+
+    SettingsBackup backup(m_settings);
+    const Status status = backup.resetToDefaults(token);
+    if (!status) {
+        QMessageBox::warning(this, QStringLiteral("Reset settings"), status.error().toString());
+        return;
+    }
+
+    applyLoadedState();
+    QMessageBox::information(this, QStringLiteral("Reset settings"),
+                             QStringLiteral("Preferences were reset to their defaults."));
 }
 
 } // namespace averunie
