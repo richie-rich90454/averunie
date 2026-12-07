@@ -14,6 +14,7 @@
 #ifdef AVERUNIE_HAVE_QPDF
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDFWriter.hh>
 #endif
 
@@ -350,7 +351,8 @@ Result<CompressionReport> PdfCompressor::compressWithQpdf(
         writer.setObjectStreamMode(request.settings.generateObjectStreams
                                        ? qpdf_o_generate
                                        : qpdf_o_preserve);
-        writer.setCompressionLevel(request.settings.flateCompressionLevel);
+        Pl_Flate::setCompressionLevel(request.settings.flateCompressionLevel);
+        writer.setStreamDataMode(qpdf_s_compress);
         writer.setRecompressFlate(request.settings.recompressStreams);
         writer.setLinearization(request.settings.linearize);
         writer.write();
@@ -420,3 +422,4 @@ Result<CompressionReport> PdfCompressor::compressWithGhostscript(
 }
 
 } // namespace averunie
+

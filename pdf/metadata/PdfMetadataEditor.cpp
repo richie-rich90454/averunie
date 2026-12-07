@@ -1,5 +1,6 @@
 #include "PdfMetadataEditor.h"
 
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QTimeZone>
@@ -12,6 +13,7 @@
 
 #ifdef AVERUNIE_HAVE_QPDF
 #include <qpdf/Buffer.hh>
+#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFWriter.hh>
@@ -111,7 +113,7 @@ PdfInfoMetadata readInfoDictionary(QPDF &pdf)
 
 std::optional<QString> readXmpPacket(QPDF &pdf)
 {
-    const QPDFObjectHandle metadata = pdf.getRoot().getKey("/Metadata");
+    QPDFObjectHandle metadata = pdf.getRoot().getKey("/Metadata");
     if (!metadata.isStream()) {
         return std::nullopt;
     }
@@ -136,7 +138,8 @@ Status writeOutput(QPDF &pdf, const QString &outputPath)
     {
         const std::string filename = temporary.toStdString();
         QPDFWriter writer(pdf, filename.c_str());
-        writer.setCompressionLevel(9);
+        Pl_Flate::setCompressionLevel(9);
+        writer.setStreamDataMode(qpdf_s_compress);
         writer.setObjectStreamMode(qpdf_o_generate);
         writer.write();
     }

@@ -220,7 +220,7 @@ Result<PdfMetadataInspection> PdfMetadataInspector::inspect(const PdfInspectionR
                                               : PdfEncryptionState::NotEncrypted;
         result.info = readInfoDictionary(pdf);
 
-        const QPDFObjectHandle metadata = pdf.getRoot().getKey("/Metadata");
+        QPDFObjectHandle metadata = pdf.getRoot().getKey("/Metadata");
         result.xmpChecked = true;
         result.xmpPresent = metadata.isStream();
         if (request.includeXmp && result.xmpPresent) {
@@ -288,3 +288,4 @@ Result<PdfMetadataInspection> PdfMetadataInspector::inspect(const PdfInspectionR
 }
 
 } // namespace averunie
+

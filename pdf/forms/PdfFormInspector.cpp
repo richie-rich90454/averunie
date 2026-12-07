@@ -14,6 +14,7 @@
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDFWriter.hh>
 #endif
 
@@ -622,7 +623,8 @@ Status PdfFormInspector::setFieldValue(const PdfFormValueRequest &request)
 
         const std::string output = request.outputPath.toStdString();
         QPDFWriter writer(pdf, output.c_str());
-        writer.setCompressionLevel(9);
+        Pl_Flate::setCompressionLevel(9);
+        writer.setStreamDataMode(qpdf_s_compress);
         writer.write();
         return {};
     } catch (const std::exception &exception) {
@@ -634,3 +636,4 @@ Status PdfFormInspector::setFieldValue(const PdfFormValueRequest &request)
 }
 
 } // namespace averunie
+

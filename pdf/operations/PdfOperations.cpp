@@ -16,6 +16,7 @@
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
+#include <qpdf/Pl_Flate.hh>
 #include <qpdf/QPDFWriter.hh>
 #endif
 
@@ -70,7 +71,8 @@ void writeOutput(QPDF &pdf, const QString &path)
 {
     const std::string filename = path.toStdString();
     QPDFWriter writer(pdf, filename.c_str());
-    writer.setCompressionLevel(9);
+    Pl_Flate::setCompressionLevel(9);
+    writer.setStreamDataMode(qpdf_s_compress);
     writer.write();
 }
 
@@ -242,7 +244,7 @@ Status PdfOperations::merge(const MergeRequest &request)
                 if (m_cancelRequested.load()) {
                     return canceled();
                 }
-                outputPages.addPage(page);
+                outputPages.addPage(page, false);
             }
         }
 
@@ -297,7 +299,7 @@ Result<QStringList> PdfOperations::split(const SplitRequest &request)
             output.emptyPDF();
             QPDFPageDocumentHelper outputPages(output);
             for (int index = start; index < end; ++index) {
-                outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+                outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
             }
 
             const QString suffix = QStringLiteral("_pages_%1-%2.pdf").arg(start + 1).arg(end);
@@ -343,7 +345,7 @@ Status PdfOperations::extract(const ExtractRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+            outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
         }
         writeOutput(output, request.outputPath);
         return {};
@@ -398,7 +400,7 @@ Status PdfOperations::reorder(const ReorderRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(pages.at(static_cast<std::size_t>(page - 1)));
+            outputPages.addPage(pages.at(static_cast<std::size_t>(page - 1)), false);
         }
         writeOutput(output, request.outputPath);
         return {};
@@ -439,7 +441,7 @@ Status PdfOperations::rotate(const RotateRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page);
+            outputPages.addPage(page, false);
         }
 
         outputPages.pushInheritedAttributesToPage();
@@ -494,7 +496,7 @@ Status PdfOperations::removePages(const DeleteRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+            outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
         }
         writeOutput(output, request.outputPath);
         return {};
@@ -536,13 +538,13 @@ Status PdfOperations::duplicate(const DuplicateRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page);
+            outputPages.addPage(page, false);
             if (request.range.contains(index)) {
                 for (int copy = 0; copy < request.copies; ++copy) {
                     if (m_cancelRequested.load()) {
                         return canceled();
                     }
-                    outputPages.addPage(page);
+                    outputPages.addPage(page, false);
                 }
             }
         }
@@ -592,7 +594,7 @@ Status PdfOperations::insertBlank(const InsertBlankRequest &request)
                 if (m_cancelRequested.load()) {
                     return canceled();
                 }
-                outputPages.addPage(PageHelper(blankPage(output, mediaBox)));
+                outputPages.addPage(PageHelper(blankPage(output, mediaBox)), false);
             }
             return {};
         };
@@ -605,7 +607,7 @@ Status PdfOperations::insertBlank(const InsertBlankRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page);
+            outputPages.addPage(page, false);
         }
         QPDFObjectHandle lastBox;
         if (total > 0) {
@@ -670,7 +672,7 @@ Status PdfOperations::reverse(const ReverseRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(pages.at(static_cast<std::size_t>(index)));
+            outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
         }
         writeOutput(output, request.outputPath);
         return {};
@@ -711,7 +713,7 @@ Status PdfOperations::crop(const CropRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page);
+            outputPages.addPage(page, false);
         }
 
         outputPages.pushInheritedAttributesToPage();
@@ -727,3 +729,5 @@ Status PdfOperations::crop(const CropRequest &request)
 }
 
 } // namespace averunie
+
+
