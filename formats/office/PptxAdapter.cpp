@@ -196,6 +196,13 @@ Result<Document> PptxAdapter::load(const QString &path, const LoadOptions &optio
     if (!package) {
         return std::unexpected(package.error());
     }
+    if (!package->hasPart(QStringLiteral("[Content_Types].xml"))) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The package is missing [Content_Types].xml"));
+    }
+    if (auto status = package->validateXmlParts(); !status) {
+        return std::unexpected(status.error());
+    }
     DocumentBuilder builder(path, QStringLiteral("pptx"), id());
     builder.setMimeType(QStringLiteral("application/vnd.openxmlformats-officedocument.presentationml.presentation"));
     readCoreProperties(*package, builder.metadata());
@@ -255,3 +262,4 @@ Result<Document> PptxAdapter::load(const QString &path, const LoadOptions &optio
 }
 
 } // namespace averunie
+

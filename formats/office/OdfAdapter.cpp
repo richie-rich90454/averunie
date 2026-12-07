@@ -449,6 +449,9 @@ Result<Document> OdfAdapter::load(const QString &path, const LoadOptions &option
     if (!package) {
         return std::unexpected(package.error());
     }
+    if (auto status = package->validateXmlParts(); !status) {
+        return std::unexpected(status.error());
+    }
     OdfKind kind = OdfKind::Text;
     const Result<QString> mimeType = package->readTextPart(QStringLiteral("mimetype"));
     if (mimeType) {
@@ -483,3 +486,4 @@ Result<Document> OdfAdapter::load(const QString &path, const LoadOptions &option
 }
 
 } // namespace averunie
+
