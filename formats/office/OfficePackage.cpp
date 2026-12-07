@@ -146,6 +146,29 @@ QStringList OfficePackage::partNames() const
     return m_archive.entryNames();
 }
 
+Status OfficePackage::validateXmlParts(const QStringList &suffixes, XmlLimits limits) const
+{
+    for (const QString &name : partNames()) {
+        const QString suffix = name.section(QLatin1Char('.'), -1).toLower();
+        if (!suffixes.contains(suffix)) {
+            continue;
+        }
+        const Result<QByteArray> data = readPart(name);
+        if (!data) {
+            return std::unexpected(data.error());
+        }
+        SecureXmlReader reader(*data, limits);
+        while (reader.readNext()) {
+        }
+        if (reader.hasError()) {
+            return fail(ErrorCode::InvalidDocument,
+                        QStringLiteral("The document contains invalid XML"),
+                        name + QStringLiteral(": ") + reader.errorString());
+        }
+    }
+    return {};
+}
+
 Result<QHash<QString, Relationship>> OfficePackage::readRelationships(const QString &sourcePart) const
 {
     QHash<QString, Relationship> relationships;

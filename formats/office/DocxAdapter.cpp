@@ -362,6 +362,13 @@ Result<Document> DocxAdapter::load(const QString &path, const LoadOptions &optio
     if (!package) {
         return std::unexpected(package.error());
     }
+    if (!package->hasPart(QStringLiteral("[Content_Types].xml"))) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The package is missing [Content_Types].xml"));
+    }
+    if (auto status = package->validateXmlParts(); !status) {
+        return std::unexpected(status.error());
+    }
     DocumentBuilder builder(path, QStringLiteral("docx"), id());
     builder.setMimeType(QStringLiteral("application/vnd.openxmlformats-officedocument.wordprocessingml.document"));
     readCoreProperties(*package, builder.metadata());
@@ -395,3 +402,4 @@ Result<Document> DocxAdapter::load(const QString &path, const LoadOptions &optio
 }
 
 } // namespace averunie
+

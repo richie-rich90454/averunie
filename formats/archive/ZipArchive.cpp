@@ -205,7 +205,9 @@ Status ZipArchive::open(const QString &path, const ZipLimits &limits)
     if (impl->reader == nullptr) {
         return fail(ErrorCode::General, QStringLiteral("Could not initialize the ZIP reader"));
     }
-    const QByteArray encoded = QFile::encodeName(path);
+    // Minizip-ng expects UTF-8 on every platform; the local 8-bit encoding is
+    // not UTF-8 on a Chinese Windows installation.
+    const QByteArray encoded = path.toUtf8();
     if (mz_zip_reader_open_file(impl->reader, encoded.constData()) != MZ_OK) {
         mz_zip_reader_delete(&impl->reader);
         return fail(ErrorCode::InvalidDocument, QStringLiteral("Could not open the archive"), path);

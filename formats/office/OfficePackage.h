@@ -88,6 +88,14 @@ public:
     [[nodiscard]] QStringList partNames() const;
     [[nodiscard]] const ZipArchive &archive() const { return m_archive; }
 
+    /// Parses every XML part with the given suffixes through SecureXmlReader
+    /// and fails if any part is malformed or violates the XML limits. Adapters
+    /// use this so a rejected entity declaration can never be silently
+    /// swallowed into an empty document.
+    [[nodiscard]] Status validateXmlParts(
+        const QStringList &suffixes = {QStringLiteral("xml"), QStringLiteral("rels")},
+        XmlLimits limits = {}) const;
+
     /// Reads the relationships part that belongs to `sourcePart` and resolves
     /// internal targets relative to it.
     [[nodiscard]] Result<QHash<QString, Relationship>> readRelationships(const QString &sourcePart) const;
