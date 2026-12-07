@@ -1,6 +1,7 @@
 add_library(averunie_reader STATIC
     speech/SpeechService.cpp
     speech/SpeechController.cpp
+    search/ReaderSearch.cpp
 )
 
 target_include_directories(averunie_reader PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
