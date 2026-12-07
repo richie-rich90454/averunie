@@ -1,0 +1,155 @@
+Averunie performance benchmark results
+======================================
+
+Timestamp:    2026-12-07 16:36 (local, UTC+8); JSON timestamps 2026-12-07T08:36Z
+Preset:       windows-release (Release, Ninja, MSVC)
+Build dir:    build/benchmarks (isolated; -DAVERUNIE_BUILD_TESTS=ON -DAVERUNIE_BUILD_BENCHMARKS=ON)
+Executables:  build/benchmarks/averunie_startup_benchmark.exe
+              build/benchmarks/averunie_memory_benchmark.exe
+Qt:           .deps/Qt/6.12.1/msvc2022_64 (on PATH)
+
+Machine description (printed by the harness)
+--------------------------------------------
+laptop; windows 11; x86_64; Intel64 Family 6 Model 197 Stepping 2, GenuineIntel; Qt 6.12.1
+
+Toolchain
+---------
+MSVC 19.50.35723.0 (Visual Studio 18 Community, MSVC 14.50.35717 toolset)
+CMake 4.4.2
+Ninja
+Windows 11 x86_64
+
+Raw output
+----------
+
+=== averunie_startup_benchmark.exe ===
+Averunie startup and throughput benchmark
+Machine: laptop; windows 11; x86_64; Intel64 Family 6 Model 197 Stepping 2, GenuineIntel; Qt 6.12.1
+
+Benchmark                                Metric                          Value Unit
+----------------------------------------------------------------------------------------
+Application services                     Initialize (median)            10.287 ms
+Format detection                         Throughput                 116821.748 ops/s
+Format detection                         Latency                      8560.050 ns/op
+Document model                           Build 500 pages                27.316 ms
+Document model                           Pages per second            18304.626 pages/s
+Page cache                               Hit latency                    69.102 ns/op
+Page cache                               Miss latency                   41.500 ns/op
+
+Exit code: 0
+
+=== averunie_startup_benchmark.exe --json (second run) ===
+{
+  "benchmark": "startup",
+  "machine": "laptop; windows 11; x86_64; Intel64 Family 6 Model 197 Stepping 2, GenuineIntel; Qt 6.12.1",
+  "timestamp": "2026-12-07T08:36:41Z",
+  "measurements": [
+    { "name": "Application services", "metric": "Initialize (median)", "value": 10.6486, "unit": "ms" },
+    { "name": "Format detection", "metric": "Throughput", "value": 193046.4663, "unit": "ops/s" },
+    { "name": "Format detection", "metric": "Latency", "value": 5180.1, "unit": "ns/op" },
+    { "name": "Document model", "metric": "Build 500 pages", "value": 25.4049, "unit": "ms" },
+    { "name": "Document model", "metric": "Pages per second", "value": 19681.24259, "unit": "pages/s" },
+    { "name": "Page cache", "metric": "Hit latency", "value": 69.93, "unit": "ns/op" },
+    { "name": "Page cache", "metric": "Miss latency", "value": 38.6, "unit": "ns/op" }
+  ]
+}
+
+Exit code: 0
+
+=== averunie_memory_benchmark.exe ===
+Averunie memory benchmark
+Machine: laptop; windows 11; x86_64; Intel64 Family 6 Model 197 Stepping 2, GenuineIntel; Qt 6.12.1
+
+Benchmark                                Metric                          Value Unit
+----------------------------------------------------------------------------------------
+Baseline                                 Private bytes                   2.328 MB
+Baseline                                 Peak working set               11.477 MB
+500-page document                        Private bytes                  12.844 MB
+500-page document                        Peak private bytes             12.844 MB
+500-page document                        Peak working set               21.770 MB
+50 cached pages                          Peak private bytes            145.082 MB
+50 cached pages                          Peak working set              153.781 MB
+Page cache                               Used                          124.512 MB
+Page cache                               Budget                        128.000 MB
+Page cache                               Evictions                          33 count
+Page cache                               Within budget                       1 bool
+
+Inserted 50 of 50 pages; cache held 124.5 MB of 128.0 MB after eviction.
+
+Exit code: 0
+
+=== averunie_memory_benchmark.exe --json (second run) ===
+{
+  "benchmark": "memory",
+  "machine": "laptop; windows 11; x86_64; Intel64 Family 6 Model 197 Stepping 2, GenuineIntel; Qt 6.12.1",
+  "timestamp": "2026-12-07T08:36:42Z",
+  "measurements": [
+    { "name": "Baseline", "metric": "Private bytes", "value": 2.265625, "unit": "MB" },
+    { "name": "Baseline", "metric": "Peak working set", "value": 10.62890625, "unit": "MB" },
+    { "name": "500-page document", "metric": "Private bytes", "value": 12.8125, "unit": "MB" },
+    { "name": "500-page document", "metric": "Peak private bytes", "value": 12.8125, "unit": "MB" },
+    { "name": "500-page document", "metric": "Peak working set", "value": 20.9296875, "unit": "MB" },
+    { "name": "50 cached pages", "metric": "Peak private bytes", "value": 145.0507813, "unit": "MB" },
+    { "name": "50 cached pages", "metric": "Peak working set", "value": 152.9335938, "unit": "MB" },
+    { "name": "Page cache", "metric": "Used", "value": 124.5117188, "unit": "MB" },
+    { "name": "Page cache", "metric": "Budget", "value": 128, "unit": "MB" },
+    { "name": "Page cache", "metric": "Evictions", "value": 33, "unit": "count" },
+    { "name": "Page cache", "metric": "Within budget", "value": 1, "unit": "bool" }
+  ]
+}
+
+Exit code: 0
+
+=== Real GUI process (build/windows-release/Averunie.exe) ===
+Qt on PATH; started with Start-Process; sampled after 3 s warm-up.
+
+Run A (10 samples, 1 s apart, after stabilization):
+  Working set  112.7 MB (constant)
+  Private bytes 55.6 MB (constant)
+  Threads       10
+  Handles       970
+
+Run B (50 samples, 200 ms apart, from launch):
+  Startup peak over 10 s: Working set 116.9 MB, Private bytes 57.9 MB
+  Settled:                Working set 116.9 MB, Private bytes 57.9 MB
+
+Both runs were closed with CloseMainWindow (no forced kill needed).
+
+Summary
+-------
+
+Startup / throughput (median of the first run; second run in parentheses):
+  Application services init ........ 10.287 ms   (10.649 ms)
+  Format detection throughput ...... 116,821.7 ops/s (193,046.5 ops/s)
+  Format detection latency ......... 8,560.1 ns/op (5,180.1 ns/op)
+  Document model, 500 pages ........ 27.316 ms   (25.405 ms)
+  Document model, pages/s .......... 18,304.6     (19,681.2)
+  Page cache hit latency ........... 69.102 ns/op (69.93 ns/op)
+  Page cache miss latency .......... 41.500 ns/op (38.6 ns/op)
+
+Memory (in-process benchmark):
+  Baseline private bytes ........... 2.33 MB
+  500-page document private bytes .. 12.84 MB
+  500-page document peak WS ........ 21.77 MB
+  Peak private bytes (50 pages) .... 145.08 MB
+  Peak working set (50 pages) ...... 153.78 MB
+  Page cache used / budget ......... 124.5 / 128.0 MB
+  Page cache evictions ............. 33
+  Within budget .................... yes (exit code 0)
+
+Memory (real GUI process, idle):
+  Private bytes .................... 55.6-57.9 MB
+  Working set ...................... 112.7-116.9 MB
+
+Notes / concerns:
+- The GUI numbers were taken from the existing build/windows-release/Averunie.exe,
+  which was not rebuilt by this session; it may lag the current source tree.
+- The benchmark executables are emitted into build/benchmarks/ (the build root),
+  not build/benchmarks/tests/performance/ as tests/performance/README.md and
+  tools/performance/run-benchmarks.ps1 assume. The script would fail on its
+  executable-existence check unless that path is fixed.
+- Format-detection throughput roughly doubled between the two runs (117k -> 193k
+  ops/s). This is a short single-pass measurement and is sensitive to warm-up and
+  background load; treat it as order-of-magnitude only.
+- Miss latency being lower than hit latency is expected: a miss is a hash lookup
+  with no image copy or refcount work.

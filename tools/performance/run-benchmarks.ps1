@@ -61,7 +61,7 @@ try {
         throw "Failed to build the benchmarks. Make sure tests/CMakeLists.txt contains 'add_subdirectory(performance)'. $_"
     }
 
-    $benchmarkDir = Join-Path $buildDir 'tests\performance'
+    $benchmarkDir = $buildDir
     $startupExe = Join-Path $benchmarkDir 'averunie_startup_benchmark.exe'
     $memoryExe = Join-Path $benchmarkDir 'averunie_memory_benchmark.exe'
     foreach ($executable in @($startupExe, $memoryExe)) {
