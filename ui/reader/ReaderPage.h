@@ -76,6 +76,10 @@ private:
     void updateContrastLabel();
     void updateReadingRulerGeometry();
 
+    void rebuildTableOfContents();
+    void goToHeading(int index);
+    void printDocument();
+
     void refreshBookmarks();
     void updateBookmarkActions();
     void addBookmark();
@@ -115,10 +119,12 @@ private:
     QSlider *m_textWidth = nullptr;
     QSlider *m_paragraphSpacing = nullptr;
     QComboBox *m_themeCombo = nullptr;
+    QComboBox *m_tocCombo = nullptr;
     QLabel *m_contrastLabel = nullptr;
     QToolButton *m_focusButton = nullptr;
     QToolButton *m_rulerButton = nullptr;
     QToolButton *m_fullScreenButton = nullptr;
+    QToolButton *m_printButton = nullptr;
     QToolButton *m_exitFullScreenButton = nullptr;
     QWidget *m_readingRuler = nullptr;
     bool m_focusMode = false;

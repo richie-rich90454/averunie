@@ -1,6 +1,7 @@
 #include "ReaderPage.h"
 
 #include <QApplication>
+#include <QAbstractTextDocumentLayout>
 #include <QCheckBox>
 #include <QClipboard>
 #include <QColor>
@@ -40,11 +41,21 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <memory>
 
 #include "core/services/BookmarkService.h"
 #include "core/services/SettingsService.h"
+#include "pdf/printing/PrintPipeline.h"
 #include "reader/speech/SpeechController.h"
 #include "reader/speech/SpeechService.h"
+#include "ui/workspace/PrintJob.h"
+
+#ifdef AVERUNIE_HAVE_PRINTSUPPORT
+#include <QAbstractPrintDialog>
+#include <QPrintDialog>
+#include <QPrinter>
+#endif
 
 namespace averunie {
 namespace {
@@ -545,6 +556,19 @@ void ReaderPage::buildUi()
     m_themeCombo->addItem(QStringLiteral("Muted gray"), QStringLiteral("mutedGray"));
     addControl(QStringLiteral("Theme"), m_themeCombo);
 
+    m_tocCombo = new QComboBox(toolbar);
+    m_tocCombo->setAccessibleName(QStringLiteral("Table of contents"));
+    m_tocCombo->setAccessibleDescription(QStringLiteral(
+        "Headings in the document. Choosing one scrolls the reading view to it."));
+    m_tocCombo->setToolTip(QStringLiteral("Jump to a heading (Ctrl+Shift+T)"));
+    m_tocCombo->setMinimumContentsLength(20);
+    m_tocCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    m_tocCombo->setPlaceholderText(QStringLiteral("Contents"));
+    m_tocCombo->setEnabled(false);
+    addControl(QStringLiteral("Contents"), m_tocCombo);
+    connect(m_tocCombo, qOverload<int>(&QComboBox::activated), this,
+            &ReaderPage::goToHeading);
+
     toolbarLayout->addStretch(1);
 
     m_speech = new SpeechController(createPlatformSpeechProvider(), this);
@@ -663,6 +687,12 @@ void ReaderPage::buildUi()
     m_fullScreenButton->setAccessibleName(QStringLiteral("Toggle full-screen reading"));
     readingLayout->addWidget(m_fullScreenButton);
 
+    m_printButton = new QToolButton(readingRow);
+    m_printButton->setText(QStringLiteral("Print"));
+    m_printButton->setToolTip(QStringLiteral("Print the reading view (Ctrl+Shift+P)"));
+    m_printButton->setAccessibleName(QStringLiteral("Print the reading view"));
+    readingLayout->addWidget(m_printButton);
+
     m_toolbar = new QWidget(this);
     auto *toolbarStack = new QVBoxLayout(m_toolbar);
     toolbarStack->setContentsMargins(0, 0, 0, 0);
@@ -749,6 +779,19 @@ void ReaderPage::buildUi()
     fullScreenShortcut->setContext(Qt::WidgetWithChildrenShortcut);
     connect(fullScreenShortcut, &QShortcut::activated, this, &ReaderPage::toggleFullScreen);
 
+    auto *printShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+P")), this);
+    printShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(printShortcut, &QShortcut::activated, this, &ReaderPage::printDocument);
+
+    auto *tocShortcut = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+T")), this);
+    tocShortcut->setContext(Qt::WidgetWithChildrenShortcut);
+    connect(tocShortcut, &QShortcut::activated, this, [this]() {
+        if (m_tocCombo != nullptr && m_tocCombo->isEnabled()) {
+            m_tocCombo->setFocus();
+            m_tocCombo->showPopup();
+        }
+    });
+
     auto *escapeShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), m_textView);
     escapeShortcut->setContext(Qt::WidgetShortcut);
     connect(escapeShortcut, &QShortcut::activated, this, [this]() {
@@ -768,7 +811,8 @@ void ReaderPage::buildUi()
     QWidget::setTabOrder(m_margin, m_textWidth);
     QWidget::setTabOrder(m_textWidth, m_paragraphSpacing);
     QWidget::setTabOrder(m_paragraphSpacing, m_themeCombo);
-    QWidget::setTabOrder(m_themeCombo, m_searchEdit);
+    QWidget::setTabOrder(m_themeCombo, m_tocCombo);
+    QWidget::setTabOrder(m_tocCombo, m_searchEdit);
     QWidget::setTabOrder(m_searchEdit, m_searchCaseCheck);
     QWidget::setTabOrder(m_searchCaseCheck, m_searchWholeWordCheck);
     QWidget::setTabOrder(m_searchWholeWordCheck, m_searchRegexCheck);
@@ -787,6 +831,7 @@ void ReaderPage::buildUi()
     QWidget::setTabOrder(m_speechStopButton, m_focusButton);
     QWidget::setTabOrder(m_focusButton, m_rulerButton);
     QWidget::setTabOrder(m_rulerButton, m_fullScreenButton);
+    QWidget::setTabOrder(m_fullScreenButton, m_printButton);
 
     const auto connectChange = [this](auto sender, auto signal) {
         connect(sender, signal, this, [this] {
@@ -827,6 +872,7 @@ void ReaderPage::buildUi()
     });
     connect(m_fullScreenButton, &QToolButton::clicked, this, &ReaderPage::toggleFullScreen);
     connect(m_exitFullScreenButton, &QToolButton::clicked, this, &ReaderPage::toggleFullScreen);
+    connect(m_printButton, &QToolButton::clicked, this, &ReaderPage::printDocument);
 
     connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
         updatePositionLabel(m_positionLabel, m_progress, m_document, m_textView);
@@ -1248,6 +1294,7 @@ void ReaderPage::setDocument(const Document &document)
     m_textView->setHtml(readerDocumentHtml(document));
     m_textView->document()->setDocumentMargin(m_margin->value());
     applyLineHeight(m_textView->document(), m_lineHeight->value());
+    rebuildTableOfContents();
     restoreReadingPosition(pageIndex, location);
     if (m_speech != nullptr) {
         m_speech->setText(m_textView->toPlainText());
@@ -1274,6 +1321,7 @@ void ReaderPage::clearDocument()
         updateSpeechButtons();
     }
     m_textView->clear();
+    rebuildTableOfContents();
     m_positionLabel->clear();
     if (m_progress != nullptr) {
         m_progress->setValue(0);
@@ -1315,6 +1363,7 @@ void ReaderPage::applyTypography()
     if (!m_document.pages.isEmpty()) {
         const int scroll = m_textView->verticalScrollBar()->value();
         m_textView->setHtml(readerDocumentHtml(m_document));
+        rebuildTableOfContents();
         m_textView->verticalScrollBar()->setValue(scroll);
     }
     document->setDocumentMargin(m_margin->value());
@@ -1440,6 +1489,124 @@ void ReaderPage::updateReadingRulerGeometry()
     }
     m_readingRuler->setGeometry(m_textView->viewport()->rect());
     m_readingRuler->raise();
+}
+
+void ReaderPage::rebuildTableOfContents()
+{
+    if (m_tocCombo == nullptr || m_textView == nullptr) {
+        return;
+    }
+    const QSignalBlocker blocker(m_tocCombo);
+    m_tocCombo->clear();
+
+    QTextDocument *document = m_textView->document();
+    for (QTextBlock block = document->begin(); block.isValid(); block = block.next()) {
+        const int level = block.blockFormat().headingLevel();
+        if (level <= 0) {
+            continue;
+        }
+        const QString text = block.text().trimmed();
+        if (text.isEmpty()) {
+            continue;
+        }
+        m_tocCombo->addItem(QString(2 * (level - 1), QLatin1Char(' ')) + text,
+                            block.position());
+    }
+
+    if (m_tocCombo->count() == 0 && !m_document.outline.empty()) {
+        // Some EPUBs carry a real outline but mark few headings in the text;
+        // fall back to the outline's page targets. Negative data encodes a
+        // page index so heading positions stay non-negative.
+        const std::function<void(const std::vector<OutlineItem> &, int)> addItems =
+            [&](const std::vector<OutlineItem> &items, int depth) {
+                for (const OutlineItem &item : items) {
+                    if (item.pageIndex >= 0 && !item.title.trimmed().isEmpty()) {
+                        m_tocCombo->addItem(QString(2 * depth, QLatin1Char(' '))
+                                                + item.title.trimmed(),
+                                            -(item.pageIndex + 1));
+                    }
+                    addItems(item.children, depth + 1);
+                }
+            };
+        addItems(m_document.outline, 0);
+    }
+
+    m_tocCombo->setEnabled(m_tocCombo->count() > 0);
+    m_tocCombo->setCurrentIndex(-1);
+    m_tocCombo->setToolTip(m_tocCombo->count() > 0
+        ? QStringLiteral("Jump to a heading (Ctrl+Shift+T)")
+        : QStringLiteral("This document has no headings."));
+}
+
+void ReaderPage::goToHeading(int index)
+{
+    if (m_tocCombo == nullptr || m_textView == nullptr || index < 0) {
+        return;
+    }
+    const int value = m_tocCombo->itemData(index).toInt();
+    if (value >= 0) {
+        const QTextBlock block = m_textView->document()->findBlock(value);
+        if (!block.isValid()) {
+            return;
+        }
+        m_textView->setTextCursor(QTextCursor(block));
+        const QRectF rect = m_textView->document()->documentLayout()
+                                ->blockBoundingRect(block);
+        m_textView->verticalScrollBar()->setValue(qMax(0, qRound(rect.top())));
+    } else {
+        const int pageIndex = -value - 1;
+        const int pageCount = static_cast<int>(m_document.pages.size());
+        QScrollBar *bar = m_textView->verticalScrollBar();
+        const int target = pageCount > 1
+            ? bar->maximum() * qBound(0, pageIndex, pageCount - 1) / (pageCount - 1)
+            : 0;
+        bar->setValue(target);
+    }
+    m_textView->setFocus();
+}
+
+void ReaderPage::printDocument()
+{
+#ifndef AVERUNIE_HAVE_PRINTSUPPORT
+    QMessageBox::information(this, QStringLiteral("Print"),
+                             QStringLiteral("Printing is unavailable in this build."));
+#else
+    if (m_textView == nullptr || m_document.pages.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Print"),
+                                 QStringLiteral("Open a document first."));
+        return;
+    }
+    QPrinter printer(QPrinter::HighResolution);
+    QPrintDialog dialog(&printer, this);
+    dialog.setWindowTitle(QStringLiteral("Print reading view"));
+    // The text pipeline lays out the whole document; page ranges apply to PDF
+    // input only, so do not offer a range that would be ignored.
+    dialog.setOption(QAbstractPrintDialog::PrintPageRange, false);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    PrintPipeline pipeline;
+    const std::unique_ptr<QTextDocument> layout(m_textView->document()->clone());
+    const PrintJobOutcome outcome = runPrintJobWithProgress(
+        this, QStringLiteral("Printing"),
+        [&printer, &pipeline, &layout](std::stop_token token) {
+            return pipeline.printText(*layout, printer, token);
+        });
+    if (!outcome.result) {
+        if (outcome.cancelled) {
+            QMessageBox::information(this, QStringLiteral("Print"),
+                                     QStringLiteral("The print job was cancelled."));
+        } else {
+            QMessageBox::critical(
+                this, QStringLiteral("Printing failed"),
+                outcome.result.error().message
+                    + (outcome.result.error().detail.isEmpty()
+                           ? QString()
+                           : QStringLiteral("\n\n") + outcome.result.error().detail));
+        }
+    }
+#endif
 }
 
 void ReaderPage::resizeEvent(QResizeEvent *event)
