@@ -4,6 +4,7 @@
 
 #include "core/domain/DocumentModel.h"
 
+class QComboBox;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
@@ -22,10 +23,13 @@ class QPdfView;
 
 namespace averunie {
 
+class AnnotationsPanel;
+class AttachmentsPanel;
 class BookmarkService;
 class BookmarkPanel;
 class FormsPanel;
 class OutlinePanel;
+class PdfSpreadView;
 class SignaturesPanel;
 
 /// The document canvas: a PDF viewer with thumbnails, search, zoom, and an
@@ -68,6 +72,11 @@ signals:
 private:
     void buildUi();
     void buildToolbar(QWidget *container, QHBoxLayout *layout);
+    void handlePageChange(int page);
+    void applyLayoutMode();
+    void releasePdfViews();
+    int pdfSearchIndex() const;
+    void setPdfSearchIndex(int index);
     void displayPdf(const Document &document);
     void displayGeneric(const Document &document);
     void refreshDetails(const Document &document);
@@ -84,6 +93,7 @@ private:
     QLabel *m_documentSubtitle = nullptr;
     QSpinBox *m_pageSpin = nullptr;
     QLabel *m_pageCountLabel = nullptr;
+    QComboBox *m_layoutSelector = nullptr;
     QLineEdit *m_searchField = nullptr;
     QLabel *m_searchStatus = nullptr;
     QTextBrowser *m_textView = nullptr;
@@ -93,6 +103,8 @@ private:
     BookmarkPanel *m_bookmarkPanel = nullptr;
     FormsPanel *m_formsPanel = nullptr;
     SignaturesPanel *m_signaturesPanel = nullptr;
+    AnnotationsPanel *m_annotationsPanel = nullptr;
+    AttachmentsPanel *m_attachmentsPanel = nullptr;
     BookmarkService *m_bookmarkService = nullptr;
     QLabel *m_imageView = nullptr;
     QWidget *m_emptyView = nullptr;
@@ -103,7 +115,9 @@ private:
 #ifdef AVERUNIE_HAVE_QT_PDF
     QPdfDocument *m_pdfDocument = nullptr;
     QPdfView *m_pdfView = nullptr;
+    PdfSpreadView *m_spreadView = nullptr;
     QPdfSearchModel *m_searchModel = nullptr;
+    bool m_spreadActive = false;
 #endif
 };
 

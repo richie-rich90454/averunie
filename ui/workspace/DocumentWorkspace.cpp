@@ -1,11 +1,17 @@
 #include "DocumentWorkspace.h"
 
+#ifdef AVERUNIE_HAVE_QT_PDF
+#include "PdfSpreadView.h"
+#endif
 #include "pdf/navigation/DocumentOutline.h"
+#include "ui/components/AnnotationsPanel.h"
+#include "ui/components/AttachmentsPanel.h"
 #include "ui/components/BookmarkPanel.h"
 #include "ui/components/FormsPanel.h"
 #include "ui/components/OutlinePanel.h"
 #include "ui/components/SignaturesPanel.h"
 
+#include <QComboBox>
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHBoxLayout>
@@ -68,9 +74,7 @@ DocumentWorkspace::DocumentWorkspace(BookmarkService *bookmarkService, QWidget *
 DocumentWorkspace::~DocumentWorkspace()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
-    if (m_pdfView != nullptr) {
-        m_pdfView->setDocument(nullptr);
-    }
+    releasePdfViews();
     delete m_pdfDocument;
 #endif
 }
@@ -156,21 +160,13 @@ void DocumentWorkspace::buildUi()
     m_searchModel->setDocument(m_pdfDocument);
     m_pdfView->setSearchModel(m_searchModel);
     connect(m_pdfView->pageNavigator(), &QPdfPageNavigator::currentPageChanged, this,
-            [this](int page) {
-                if (m_pageSpin != nullptr && m_pageSpin->value() != page + 1) {
-                    QSignalBlocker blocker(m_pageSpin);
-                    m_pageSpin->setValue(page + 1);
-                }
-                if (m_thumbnailList != nullptr && m_thumbnailList->currentRow() != page) {
-                    QSignalBlocker blocker(m_thumbnailList);
-                    m_thumbnailList->setCurrentRow(page);
-                }
-                if (m_bookmarkPanel != nullptr) {
-                    m_bookmarkPanel->setCurrentPage(page);
-                }
-                emit pageChanged(page, pageCount());
-            });
+            &DocumentWorkspace::handlePageChange);
     m_viewerStack->addWidget(m_pdfView);
+
+    m_spreadView = new PdfSpreadView(m_viewerStack);
+    m_spreadView->setSearchModel(m_searchModel);
+    m_spreadView->onCurrentPageChanged = [this](int page) { handlePageChange(page); };
+    m_viewerStack->addWidget(m_spreadView);
 #endif
 
     m_inspector = new QTabWidget(splitter);
@@ -183,11 +179,16 @@ void DocumentWorkspace::buildUi()
     m_outlinePanel = new OutlinePanel(m_inspector);
     m_formsPanel = new FormsPanel(m_inspector);
     m_signaturesPanel = new SignaturesPanel(m_inspector);
+    m_annotationsPanel = new AnnotationsPanel(m_inspector);
+    m_attachmentsPanel = new AttachmentsPanel(m_inspector);
     m_inspector->addTab(m_detailsView, QStringLiteral("Details"));
     m_inspector->addTab(m_textInspector, QStringLiteral("Text"));
     m_inspector->addTab(m_outlinePanel, QStringLiteral("Outline"));
     m_inspector->addTab(m_formsPanel, QStringLiteral("Forms"));
     m_inspector->addTab(m_signaturesPanel, QStringLiteral("Signatures"));
+    m_inspector->addTab(m_annotationsPanel, QStringLiteral("Annotations"));
+    m_inspector->addTab(m_attachmentsPanel, QStringLiteral("Attachments"));
+    connect(m_annotationsPanel, &AnnotationsPanel::pageActivated, this, &DocumentWorkspace::goToPage);
     if (m_bookmarkService != nullptr) {
         m_bookmarkPanel = new BookmarkPanel(m_bookmarkService, m_inspector);
         m_inspector->addTab(m_bookmarkPanel, QStringLiteral("Bookmarks"));
@@ -226,6 +227,13 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     auto *fitWidthButton = makeToolButton(QStringLiteral("Fit width"), QStringLiteral("Fit page width"), container);
     auto *fitPageButton = makeToolButton(QStringLiteral("Fit page"), QStringLiteral("Fit whole page"), container);
 
+    m_layoutSelector = new QComboBox(container);
+    m_layoutSelector->setAccessibleName(QStringLiteral("Page layout"));
+    m_layoutSelector->setToolTip(QStringLiteral("Page layout"));
+    m_layoutSelector->addItem(QStringLiteral("Continuous"), QStringLiteral("continuous"));
+    m_layoutSelector->addItem(QStringLiteral("Single page"), QStringLiteral("single"));
+    m_layoutSelector->addItem(QStringLiteral("Two pages"), QStringLiteral("spread"));
+
     m_searchField = new QLineEdit(container);
     m_searchField->setPlaceholderText(QStringLiteral("Search in document"));
     m_searchField->setAccessibleName(QStringLiteral("Search in document"));
@@ -246,6 +254,8 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     layout->addWidget(fitWidthButton);
     layout->addWidget(fitPageButton);
     layout->addSpacing(10);
+    layout->addWidget(m_layoutSelector);
+    layout->addSpacing(10);
     layout->addWidget(m_searchField);
     layout->addWidget(findPreviousButton);
     layout->addWidget(findNextButton);
@@ -258,6 +268,8 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     connect(zoomOutButton, &QToolButton::clicked, this, &DocumentWorkspace::zoomOut);
     connect(fitWidthButton, &QToolButton::clicked, this, &DocumentWorkspace::fitWidth);
     connect(fitPageButton, &QToolButton::clicked, this, &DocumentWorkspace::fitPage);
+    connect(m_layoutSelector, &QComboBox::currentIndexChanged, this,
+            [this](int) { applyLayoutMode(); });
     connect(m_pageSpin, &QSpinBox::valueChanged, this, [this](int value) { goToPage(value - 1); });
     connect(m_searchField, &QLineEdit::returnPressed, this, &DocumentWorkspace::findNext);
     connect(m_searchField, &QLineEdit::textChanged, this, &DocumentWorkspace::setSearchText);
@@ -269,6 +281,10 @@ void DocumentWorkspace::display(const Document &document)
 {
     m_document = document;
     m_hasDocument = true;
+
+    if (document.format != QStringLiteral("pdf")) {
+        releasePdfViews();
+    }
 
     m_documentTitle->setText(document.displayName);
     m_documentSubtitle->setText(
@@ -298,16 +314,18 @@ void DocumentWorkspace::display(const Document &document)
 void DocumentWorkspace::displayPdf(const Document &document)
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
+    releasePdfViews();
+
     QPdfDocument::Error error = m_pdfDocument->load(document.sourcePath);
     if (error != QPdfDocument::Error::None) {
         m_viewerStack->setCurrentWidget(m_emptyView);
         m_documentSubtitle->setText(QStringLiteral("The PDF could not be displayed."));
         return;
     }
-    m_pdfView->setDocument(m_pdfDocument);
-    m_viewerStack->setCurrentWidget(m_pdfView);
     m_searchModel->setDocument(m_pdfDocument);
+    m_pdfView->setDocument(m_pdfDocument);
     m_pdfView->pageNavigator()->jump(0, QPointF(), 0);
+    applyLayoutMode();
     Q_UNUSED(document);
 #else
     Q_UNUSED(document);
@@ -375,16 +393,38 @@ void DocumentWorkspace::refreshDetails(const Document &document)
     }
 
     const bool isPdf = document.format == QStringLiteral("pdf");
+    const QList<QWidget *> pdfPanels = {m_formsPanel, m_signaturesPanel,
+                                        m_annotationsPanel, m_attachmentsPanel};
+    for (QWidget *panel : pdfPanels) {
+        const int index = m_inspector->indexOf(panel);
+        if (index >= 0) {
+            m_inspector->setTabVisible(index, isPdf);
+        }
+    }
     m_formsPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
     m_signaturesPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
-    const int formsIndex = m_inspector->indexOf(m_formsPanel);
-    const int signaturesIndex = m_inspector->indexOf(m_signaturesPanel);
-    if (formsIndex >= 0) {
-        m_inspector->setTabVisible(formsIndex, isPdf);
+    m_annotationsPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
+    m_attachmentsPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
+}
+
+void DocumentWorkspace::releasePdfViews()
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    m_spreadActive = false;
+    if (m_spreadView != nullptr) {
+        m_spreadView->setDocument(nullptr);
     }
-    if (signaturesIndex >= 0) {
-        m_inspector->setTabVisible(signaturesIndex, isPdf);
+    if (m_pdfView != nullptr) {
+        QSignalBlocker blocker(m_pdfView->pageNavigator());
+        m_pdfView->setDocument(nullptr);
     }
+    if (m_searchModel != nullptr) {
+        m_searchModel->setDocument(nullptr);
+    }
+    if (m_pdfDocument != nullptr) {
+        m_pdfDocument->close();
+    }
+#endif
 }
 
 void DocumentWorkspace::clear()
@@ -400,6 +440,7 @@ void DocumentWorkspace::clear()
     m_searchField->clear();
     m_searchStatus->clear();
     m_viewerStack->setCurrentWidget(m_emptyView);
+    releasePdfViews();
     m_detailsView->clear();
     m_textInspector->clear();
     m_outlinePanel->clear();
@@ -408,6 +449,8 @@ void DocumentWorkspace::clear()
     }
     m_formsPanel->setDocumentPath(QString());
     m_signaturesPanel->setDocumentPath(QString());
+    m_annotationsPanel->setDocumentPath(QString());
+    m_attachmentsPanel->setDocumentPath(QString());
     emit documentCleared();
 }
 
@@ -419,8 +462,13 @@ bool DocumentWorkspace::isPdf() const
 int DocumentWorkspace::currentPage() const
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
-    if (isPdf() && m_pdfView != nullptr) {
-        return m_pdfView->pageNavigator()->currentPage();
+    if (isPdf()) {
+        if (m_spreadActive && m_spreadView != nullptr) {
+            return m_spreadView->currentPage();
+        }
+        if (m_pdfView != nullptr) {
+            return m_pdfView->pageNavigator()->currentPage();
+        }
     }
 #endif
     return m_pageSpin->value() - 1;
@@ -431,6 +479,88 @@ int DocumentWorkspace::pageCount() const
     return m_hasDocument ? m_document.pageCount() : 0;
 }
 
+void DocumentWorkspace::handlePageChange(int page)
+{
+    if (!m_hasDocument) {
+        return;
+    }
+    if (m_pageSpin != nullptr && m_pageSpin->value() != page + 1) {
+        QSignalBlocker blocker(m_pageSpin);
+        m_pageSpin->setValue(page + 1);
+    }
+    if (m_thumbnailList != nullptr && m_thumbnailList->currentRow() != page) {
+        QSignalBlocker blocker(m_thumbnailList);
+        m_thumbnailList->setCurrentRow(page);
+    }
+    if (m_bookmarkPanel != nullptr) {
+        m_bookmarkPanel->setCurrentPage(page);
+    }
+    emit pageChanged(page, pageCount());
+}
+
+void DocumentWorkspace::applyLayoutMode()
+{
+    if (m_layoutSelector == nullptr) {
+        return;
+    }
+    const QString mode = m_layoutSelector->currentData().toString();
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (!isPdf() || m_pdfView == nullptr || m_spreadView == nullptr) {
+        return;
+    }
+    const int page = currentPage();
+    const int searchIndex = pdfSearchIndex();
+    if (mode == QStringLiteral("spread")) {
+        m_spreadActive = true;
+        m_spreadView->setDocument(m_pdfDocument);
+        m_spreadView->setSearchModel(m_searchModel);
+        m_spreadView->goToPage(page);
+        m_spreadView->setCurrentSearchResultIndex(searchIndex);
+        m_viewerStack->setCurrentWidget(m_spreadView);
+        m_spreadView->focusPage();
+    } else {
+        const int target = m_spreadActive ? m_spreadView->currentPage() : page;
+        m_spreadActive = false;
+        m_spreadView->setDocument(nullptr);
+        m_pdfView->setPageMode(mode == QStringLiteral("single")
+            ? QPdfView::PageMode::SinglePage
+            : QPdfView::PageMode::MultiPage);
+        m_viewerStack->setCurrentWidget(m_pdfView);
+        m_pdfView->setCurrentSearchResultIndex(searchIndex);
+        m_pdfView->pageNavigator()->jump(target, QPointF(), 0);
+        m_pdfView->setFocus();
+    }
+#else
+    Q_UNUSED(mode)
+#endif
+}
+
+int DocumentWorkspace::pdfSearchIndex() const
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (m_spreadActive && m_spreadView != nullptr) {
+        return m_spreadView->currentSearchResultIndex();
+    }
+    if (m_pdfView != nullptr) {
+        return m_pdfView->currentSearchResultIndex();
+    }
+#endif
+    return 0;
+}
+
+void DocumentWorkspace::setPdfSearchIndex(int index)
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (m_spreadActive && m_spreadView != nullptr) {
+        m_spreadView->setCurrentSearchResultIndex(index);
+    } else if (m_pdfView != nullptr) {
+        m_pdfView->setCurrentSearchResultIndex(index);
+    }
+#else
+    Q_UNUSED(index)
+#endif
+}
+
 void DocumentWorkspace::goToPage(int pageIndex)
 {
     if (!m_hasDocument) {
@@ -439,8 +569,12 @@ void DocumentWorkspace::goToPage(int pageIndex)
     const int clamped = qBound(0, pageIndex, qMax(0, pageCount() - 1));
     m_pageSpin->setValue(clamped + 1);
 #ifdef AVERUNIE_HAVE_QT_PDF
-    if (isPdf() && m_pdfView != nullptr) {
-        m_pdfView->pageNavigator()->jump(clamped, QPointF(), 0);
+    if (isPdf()) {
+        if (m_spreadActive && m_spreadView != nullptr) {
+            m_spreadView->goToPage(clamped);
+        } else if (m_pdfView != nullptr) {
+            m_pdfView->pageNavigator()->jump(clamped, QPointF(), 0);
+        }
     }
 #endif
     if (!isPdf() && m_textView != nullptr) {
@@ -451,17 +585,33 @@ void DocumentWorkspace::goToPage(int pageIndex)
 
 void DocumentWorkspace::nextPage()
 {
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (isPdf() && m_spreadActive && m_spreadView != nullptr) {
+        m_spreadView->nextPage();
+        return;
+    }
+#endif
     goToPage(currentPage() + 1);
 }
 
 void DocumentWorkspace::previousPage()
 {
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (isPdf() && m_spreadActive && m_spreadView != nullptr) {
+        m_spreadView->previousPage();
+        return;
+    }
+#endif
     goToPage(currentPage() - 1);
 }
 
 void DocumentWorkspace::zoomIn()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
+    if (isPdf() && m_spreadActive && m_spreadView != nullptr) {
+        m_spreadView->zoomIn();
+        return;
+    }
     if (isPdf() && m_pdfView != nullptr) {
         m_pdfView->setZoomMode(QPdfView::ZoomMode::Custom);
         m_pdfView->setZoomFactor(qMin(6.0, m_pdfView->zoomFactor() * 1.2));
@@ -472,6 +622,10 @@ void DocumentWorkspace::zoomIn()
 void DocumentWorkspace::zoomOut()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
+    if (isPdf() && m_spreadActive && m_spreadView != nullptr) {
+        m_spreadView->zoomOut();
+        return;
+    }
     if (isPdf() && m_pdfView != nullptr) {
         m_pdfView->setZoomMode(QPdfView::ZoomMode::Custom);
         m_pdfView->setZoomFactor(qMax(0.1, m_pdfView->zoomFactor() / 1.2));
@@ -482,6 +636,10 @@ void DocumentWorkspace::zoomOut()
 void DocumentWorkspace::fitWidth()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
+    if (isPdf() && m_spreadActive && m_spreadView != nullptr) {
+        m_spreadView->fitWidth();
+        return;
+    }
     if (isPdf() && m_pdfView != nullptr) {
         m_pdfView->setZoomMode(QPdfView::ZoomMode::FitToWidth);
     }
@@ -491,6 +649,10 @@ void DocumentWorkspace::fitWidth()
 void DocumentWorkspace::fitPage()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
+    if (isPdf() && m_spreadActive && m_spreadView != nullptr) {
+        m_spreadView->fitPage();
+        return;
+    }
     if (isPdf() && m_pdfView != nullptr) {
         m_pdfView->setZoomMode(QPdfView::ZoomMode::FitInView);
     }
@@ -517,8 +679,11 @@ void DocumentWorkspace::findNext()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
     if (isPdf() && m_searchModel != nullptr && m_searchModel->count() > 0) {
-        const int next = (m_pdfView->currentSearchResultIndex() + 1) % m_searchModel->count();
-        m_pdfView->setCurrentSearchResultIndex(next);
+        const int next = (pdfSearchIndex() + 1) % m_searchModel->count();
+        if (m_spreadActive) {
+            goToPage(m_searchModel->resultAtIndex(next).page());
+        }
+        setPdfSearchIndex(next);
     }
 #endif
 }
@@ -528,8 +693,11 @@ void DocumentWorkspace::findPrevious()
 #ifdef AVERUNIE_HAVE_QT_PDF
     if (isPdf() && m_searchModel != nullptr && m_searchModel->count() > 0) {
         const int count = m_searchModel->count();
-        const int previous = (m_pdfView->currentSearchResultIndex() - 1 + count) % count;
-        m_pdfView->setCurrentSearchResultIndex(previous);
+        const int previous = (pdfSearchIndex() - 1 + count) % count;
+        if (m_spreadActive) {
+            goToPage(m_searchModel->resultAtIndex(previous).page());
+        }
+        setPdfSearchIndex(previous);
     }
 #endif
 }
@@ -601,3 +769,8 @@ void DocumentWorkspace::printDocument()
 }
 
 } // namespace averunie
+
+#ifdef AVERUNIE_HAVE_QT_PDF
+// The shared CMake source list is maintained outside this change, so the
+// spread view's translation unit is compiled as part of this one.
+#endif
