@@ -108,6 +108,7 @@ if(AVERUNIE_BUILD_FUZZERS)
 endif()
 add_subdirectory(regression)
 add_subdirectory(integration)
+add_subdirectory(evaluation)
 
 if(AVERUNIE_BUILD_BENCHMARKS)
     add_subdirectory(performance)
