@@ -1,24 +1,34 @@
 #include "ReaderPage.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QColor>
 #include <QComboBox>
 #include <QFont>
 #include <QFontDatabase>
+#include <QGridLayout>
 #include <QHBoxLayout>
+#include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
 #include <QPalette>
 #include <QScrollBar>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSplitter>
 #include <QSpinBox>
 #include <QTextBlock>
 #include <QTextBlockFormat>
 #include <QTextBrowser>
 #include <QTextCursor>
 #include <QTextDocument>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include "core/services/BookmarkService.h"
 #include "core/services/SettingsService.h"
 #include "reader/speech/SpeechController.h"
 #include "reader/speech/SpeechService.h"
@@ -327,13 +337,60 @@ QString currentThemeId(const QComboBox *combo)
                             : QStringLiteral("light");
 }
 
+constexpr int kBookmarkIdRole = Qt::UserRole;
+constexpr int kBookmarkPageRole = Qt::UserRole + 1;
+constexpr int kBookmarkLocationRole = Qt::UserRole + 2;
+
+QString scrollLocation(int value)
+{
+    return QStringLiteral("scroll:%1").arg(value);
+}
+
+int scrollFromLocation(const QString &location)
+{
+    if (!location.startsWith(QStringLiteral("scroll:"))) {
+        return -1;
+    }
+    bool ok = false;
+    const int value = location.mid(7).toInt(&ok);
+    return ok ? value : -1;
+}
+
+void applyReaderPalette(QWidget *widget, const ThemeColors &colors)
+{
+    if (widget == nullptr) {
+        return;
+    }
+    QPalette palette = widget->palette();
+    palette.setColor(QPalette::Window, colors.background);
+    palette.setColor(QPalette::WindowText, colors.foreground);
+    palette.setColor(QPalette::Base, colors.background);
+    palette.setColor(QPalette::AlternateBase, colors.background);
+    palette.setColor(QPalette::Text, colors.foreground);
+    palette.setColor(QPalette::Button, colors.background);
+    palette.setColor(QPalette::ButtonText, colors.foreground);
+    palette.setColor(QPalette::Highlight, colors.link);
+    palette.setColor(QPalette::HighlightedText, colors.background);
+    palette.setColor(QPalette::Disabled, QPalette::Text, colors.muted);
+    palette.setColor(QPalette::Disabled, QPalette::ButtonText, colors.muted);
+    palette.setColor(QPalette::Disabled, QPalette::WindowText, colors.muted);
+    widget->setPalette(palette);
+    widget->setAutoFillBackground(true);
+}
+
 } // namespace
 
-ReaderPage::ReaderPage(SettingsService *settings, QWidget *parent)
-    : QWidget(parent), m_settings(settings)
+ReaderPage::ReaderPage(SettingsService *settings, QWidget *parent, BookmarkService *bookmarks)
+    : QWidget(parent), m_settings(settings), m_bookmarks(bookmarks)
 {
     buildUi();
     loadSettings();
+    refreshBookmarks();
+}
+
+ReaderPage::~ReaderPage()
+{
+    flushReadingPosition();
 }
 
 void ReaderPage::buildUi()
@@ -447,14 +504,38 @@ void ReaderPage::buildUi()
         "Reflowable document text. Use the arrow keys, Page Up, and Page Down to read."));
     m_textView->setPlaceholderText(QStringLiteral("Open a document to start reading."));
 
+    m_positionTimer = new QTimer(this);
+    m_positionTimer->setSingleShot(true);
+    m_positionTimer->setInterval(400);
+    connect(m_positionTimer, &QTimer::timeout, this, &ReaderPage::flushReadingPosition);
+
+    m_bookmarkPanel = buildBookmarkSidebar();
+
+    auto *readingArea = new QSplitter(Qt::Horizontal, this);
+    readingArea->setObjectName(QStringLiteral("readerArea"));
+    readingArea->setChildrenCollapsible(false);
+    readingArea->addWidget(m_textView);
+    readingArea->addWidget(m_bookmarkPanel);
+    readingArea->setStretchFactor(0, 1);
+    readingArea->setStretchFactor(1, 0);
+    readingArea->setSizes({900, 240});
+
     layout->addWidget(toolbar);
-    layout->addWidget(m_textView, 1);
+    layout->addWidget(readingArea, 1);
 
     QWidget::setTabOrder(m_fontCombo, m_fontSize);
     QWidget::setTabOrder(m_fontSize, m_lineHeight);
     QWidget::setTabOrder(m_lineHeight, m_margin);
     QWidget::setTabOrder(m_margin, m_themeCombo);
     QWidget::setTabOrder(m_themeCombo, m_textView);
+    QWidget::setTabOrder(m_textView, m_bookmarkList);
+    QWidget::setTabOrder(m_bookmarkList, m_addBookmarkButton);
+    QWidget::setTabOrder(m_addBookmarkButton, m_renameBookmarkButton);
+    QWidget::setTabOrder(m_renameBookmarkButton, m_removeBookmarkButton);
+    QWidget::setTabOrder(m_removeBookmarkButton, m_noteButton);
+    QWidget::setTabOrder(m_noteButton, m_copyButton);
+    QWidget::setTabOrder(m_copyButton, m_speakButton);
+    QWidget::setTabOrder(m_speakButton, m_speechStopButton);
 
     const auto connectChange = [this](auto sender, auto signal) {
         connect(sender, signal, this, [this] {
@@ -477,10 +558,91 @@ void ReaderPage::buildUi()
 
     connect(m_textView->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int) {
         updatePositionLabel(m_positionLabel, m_document, m_textView);
+        scheduleReadingPositionSave();
     });
     connect(m_textView->verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int) {
         updatePositionLabel(m_positionLabel, m_document, m_textView);
     });
+    connect(m_textView, &QTextBrowser::selectionChanged, this, &ReaderPage::updateBookmarkActions);
+    connect(m_textView, &QTextBrowser::cursorPositionChanged, this,
+            &ReaderPage::updateBookmarkActions);
+}
+
+QWidget *ReaderPage::buildBookmarkSidebar()
+{
+    auto *panel = new QWidget(this);
+    panel->setObjectName(QStringLiteral("readerBookmarks"));
+    panel->setMinimumWidth(190);
+    panel->setMaximumWidth(340);
+
+    auto *layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(8, 0, 0, 0);
+    layout->setSpacing(6);
+
+    auto *title = new QLabel(QStringLiteral("Bookmarks"), panel);
+    title->setObjectName(QStringLiteral("sectionTitle"));
+    layout->addWidget(title);
+
+    m_bookmarkList = new QListWidget(panel);
+    m_bookmarkList->setObjectName(QStringLiteral("readerBookmarkList"));
+    m_bookmarkList->setAccessibleName(QStringLiteral("Document bookmarks and reader notes"));
+    m_bookmarkList->setAccessibleDescription(QStringLiteral(
+        "Bookmarks and reader notes for this document. Press Enter or double-click an entry "
+        "to return to its reading position."));
+    m_bookmarkList->setSelectionMode(QAbstractItemView::SingleSelection);
+    layout->addWidget(m_bookmarkList, 1);
+
+    m_bookmarkHint = new QLabel(
+        QStringLiteral("Reader notes are saved as bookmarks in the application database. "
+                       "They are not written into the document."),
+        panel);
+    m_bookmarkHint->setObjectName(QStringLiteral("subtle"));
+    m_bookmarkHint->setWordWrap(true);
+    layout->addWidget(m_bookmarkHint);
+
+    auto *actions = new QWidget(panel);
+    auto *actionsLayout = new QGridLayout(actions);
+    actionsLayout->setContentsMargins(0, 0, 0, 0);
+    actionsLayout->setSpacing(4);
+
+    const auto makeButton = [actions](const QString &text, const QString &accessibleName) {
+        auto *button = new QToolButton(actions);
+        button->setText(text);
+        button->setAccessibleName(accessibleName);
+        button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        return button;
+    };
+
+    m_addBookmarkButton = makeButton(QStringLiteral("Add"), QStringLiteral("Add bookmark at the current position"));
+    m_addBookmarkButton->setObjectName(QStringLiteral("readerAddBookmark"));
+    m_renameBookmarkButton = makeButton(QStringLiteral("Rename"), QStringLiteral("Rename the selected bookmark"));
+    m_renameBookmarkButton->setObjectName(QStringLiteral("readerRenameBookmark"));
+    m_removeBookmarkButton = makeButton(QStringLiteral("Remove"), QStringLiteral("Remove the selected bookmark"));
+    m_removeBookmarkButton->setObjectName(QStringLiteral("readerRemoveBookmark"));
+    m_noteButton = makeButton(QStringLiteral("Add note"), QStringLiteral("Add a reader note at the current position"));
+    m_noteButton->setObjectName(QStringLiteral("readerAddNote"));
+    m_copyButton = makeButton(QStringLiteral("Copy selection"), QStringLiteral("Copy the selected text"));
+    m_copyButton->setObjectName(QStringLiteral("readerCopyButton"));
+
+    actionsLayout->addWidget(m_addBookmarkButton, 0, 0);
+    actionsLayout->addWidget(m_renameBookmarkButton, 0, 1);
+    actionsLayout->addWidget(m_removeBookmarkButton, 1, 0);
+    actionsLayout->addWidget(m_noteButton, 1, 1);
+    actionsLayout->addWidget(m_copyButton, 2, 0, 1, 2);
+    layout->addWidget(actions);
+
+    connect(m_addBookmarkButton, &QToolButton::clicked, this, &ReaderPage::addBookmark);
+    connect(m_renameBookmarkButton, &QToolButton::clicked, this, &ReaderPage::renameBookmark);
+    connect(m_removeBookmarkButton, &QToolButton::clicked, this, &ReaderPage::removeBookmark);
+    connect(m_noteButton, &QToolButton::clicked, this, &ReaderPage::addReaderNote);
+    connect(m_copyButton, &QToolButton::clicked, this, &ReaderPage::copySelection);
+    connect(m_bookmarkList, &QListWidget::itemActivated, this, &ReaderPage::activateBookmark);
+    connect(m_bookmarkList, &QListWidget::itemDoubleClicked, this, &ReaderPage::activateBookmark);
+    connect(m_bookmarkList, &QListWidget::itemSelectionChanged, this,
+            &ReaderPage::updateBookmarkActions);
+
+    return panel;
 }
 
 void ReaderPage::updateSpeechButtons()
@@ -513,17 +675,28 @@ void ReaderPage::reloadPreferences()
 
 void ReaderPage::setDocument(const Document &document)
 {
+    flushReadingPosition();
     m_document = document;
+    refreshBookmarks();
     if (document.pages.isEmpty()) {
         m_textView->clear();
         m_positionLabel->clear();
         return;
     }
+
+    int pageIndex = 0;
+    QString location;
+    if (m_bookmarks != nullptr && !document.sourcePath.isEmpty()) {
+        if (const auto saved = m_bookmarks->readingPosition(document.sourcePath)) {
+            pageIndex = saved->first;
+            location = saved->second;
+        }
+    }
+
     m_textView->setHtml(readerDocumentHtml(document));
     m_textView->document()->setDocumentMargin(m_margin->value());
     applyLineHeight(m_textView->document(), m_lineHeight->value());
-    m_textView->verticalScrollBar()->setValue(0);
-    updatePositionLabel(m_positionLabel, m_document, m_textView);
+    restoreReadingPosition(pageIndex, location);
     if (m_speech != nullptr) {
         m_speech->setText(document.plainText());
         updateSpeechButtons();
@@ -532,6 +705,7 @@ void ReaderPage::setDocument(const Document &document)
 
 void ReaderPage::clearDocument()
 {
+    flushReadingPosition();
     m_document = {};
     if (m_speech != nullptr) {
         m_speech->stop();
@@ -540,6 +714,7 @@ void ReaderPage::clearDocument()
     }
     m_textView->clear();
     m_positionLabel->clear();
+    refreshBookmarks();
 }
 
 void ReaderPage::applyTypography()
@@ -559,6 +734,7 @@ void ReaderPage::applyTypography()
     palette.setColor(QPalette::Base, colors.background);
     palette.setColor(QPalette::Text, colors.foreground);
     m_textView->setPalette(palette);
+    applyReaderPalette(m_bookmarkPanel, colors);
 
     QFont font(family);
     font.setPointSize(fontSize);
@@ -629,6 +805,243 @@ void ReaderPage::saveSettings()
                          m_margin->value());
     m_settings->setValue(key(SettingsService::kReaderTheme),
                          m_themeCombo->currentData().toString());
+}
+
+int ReaderPage::currentPageIndex() const
+{
+    const int pageCount = static_cast<int>(m_document.pages.size());
+    if (pageCount <= 0 || m_textView == nullptr) {
+        return 0;
+    }
+    const QScrollBar *bar = m_textView->verticalScrollBar();
+    if (bar->maximum() <= 0) {
+        return 0;
+    }
+    const int percent = qBound(0, bar->value() * 100 / bar->maximum(), 100);
+    return qBound(0, percent * (pageCount - 1) / 100, pageCount - 1);
+}
+
+QString ReaderPage::currentLocation() const
+{
+    return scrollLocation(m_textView != nullptr ? m_textView->verticalScrollBar()->value() : 0);
+}
+
+void ReaderPage::scheduleReadingPositionSave()
+{
+    if (m_positionTimer == nullptr || m_bookmarks == nullptr
+        || m_document.sourcePath.isEmpty()) {
+        return;
+    }
+    m_positionTimer->start();
+}
+
+void ReaderPage::flushReadingPosition()
+{
+    if (m_positionTimer != nullptr) {
+        m_positionTimer->stop();
+    }
+    if (m_bookmarks == nullptr || m_document.sourcePath.isEmpty() || m_textView == nullptr) {
+        return;
+    }
+    (void)m_bookmarks->saveReadingPosition(m_document.sourcePath, currentPageIndex(),
+                                          currentLocation());
+}
+
+void ReaderPage::restoreReadingPosition(int pageIndex, const QString &location)
+{
+    if (m_textView == nullptr) {
+        return;
+    }
+    QScrollBar *bar = m_textView->verticalScrollBar();
+    int target = scrollFromLocation(location);
+    const int pageCount = static_cast<int>(m_document.pages.size());
+    if (target < 0 && pageCount > 0) {
+        target = pageCount > 1
+            ? bar->maximum() * qBound(0, pageIndex, pageCount - 1) / (pageCount - 1)
+            : 0;
+    }
+    if (target < 0) {
+        target = 0;
+    }
+    m_pendingRestoreScroll = target;
+    bar->setValue(qMin(target, bar->maximum()));
+    // The document layout may not have produced its final scroll range yet.
+    QTimer::singleShot(0, this, [this, target]() {
+        if (m_pendingRestoreScroll != target || m_textView == nullptr) {
+            return;
+        }
+        QScrollBar *bar = m_textView->verticalScrollBar();
+        bar->setValue(qMin(target, bar->maximum()));
+        m_pendingRestoreScroll = -1;
+    });
+    updatePositionLabel(m_positionLabel, m_document, m_textView);
+}
+
+void ReaderPage::refreshBookmarks()
+{
+    if (m_bookmarkList == nullptr) {
+        return;
+    }
+    const QSignalBlocker blocker(m_bookmarkList);
+    m_bookmarkList->clear();
+    if (m_bookmarks != nullptr && !m_document.sourcePath.isEmpty()) {
+        const QVector<BookmarkRecord> bookmarks = m_bookmarks->bookmarks(m_document.sourcePath);
+        for (const BookmarkRecord &bookmark : bookmarks) {
+            auto *item = new QListWidgetItem(bookmark.label, m_bookmarkList);
+            item->setData(kBookmarkIdRole, bookmark.id);
+            item->setData(kBookmarkPageRole, bookmark.pageIndex);
+            item->setData(kBookmarkLocationRole, bookmark.location);
+            item->setToolTip(QStringLiteral("%1 \u2014 page %2")
+                                 .arg(bookmark.label)
+                                 .arg(bookmark.pageIndex + 1));
+        }
+    }
+    updateBookmarkActions();
+}
+
+void ReaderPage::updateBookmarkActions()
+{
+    const bool hasDocument = m_bookmarks != nullptr && !m_document.sourcePath.isEmpty();
+    const bool hasSelection = m_bookmarkList != nullptr && m_bookmarkList->currentItem() != nullptr;
+    if (m_addBookmarkButton != nullptr) {
+        m_addBookmarkButton->setEnabled(hasDocument);
+    }
+    if (m_noteButton != nullptr) {
+        m_noteButton->setEnabled(hasDocument);
+    }
+    if (m_renameBookmarkButton != nullptr) {
+        m_renameBookmarkButton->setEnabled(hasDocument && hasSelection);
+    }
+    if (m_removeBookmarkButton != nullptr) {
+        m_removeBookmarkButton->setEnabled(hasDocument && hasSelection);
+    }
+    if (m_copyButton != nullptr) {
+        m_copyButton->setEnabled(m_textView != nullptr
+                                 && m_textView->textCursor().hasSelection());
+    }
+    if (m_bookmarkHint != nullptr && m_bookmarks == nullptr) {
+        m_bookmarkHint->setText(QStringLiteral("Bookmarks are unavailable in this view."));
+    }
+}
+
+void ReaderPage::addBookmark()
+{
+    if (m_bookmarks == nullptr || m_document.sourcePath.isEmpty()) {
+        return;
+    }
+    const QString selected = m_textView->textCursor().selectedText().simplified();
+    const QString suggested = selected.isEmpty()
+        ? QStringLiteral("Page %1").arg(currentPageIndex() + 1)
+        : selected.left(60);
+    bool accepted = false;
+    const QString label = QInputDialog::getText(
+        this, QStringLiteral("Add bookmark"), QStringLiteral("Bookmark name:"),
+        QLineEdit::Normal, suggested, &accepted);
+    if (!accepted || label.trimmed().isEmpty()) {
+        return;
+    }
+    const Status status = m_bookmarks->addBookmark(m_document.sourcePath, label,
+                                                   currentPageIndex(), currentLocation());
+    if (!status) {
+        QMessageBox::warning(this, QStringLiteral("Bookmark"), status.error().toString());
+        return;
+    }
+    refreshBookmarks();
+}
+
+void ReaderPage::addReaderNote()
+{
+    if (m_bookmarks == nullptr || m_document.sourcePath.isEmpty()) {
+        return;
+    }
+    const QString selected = m_textView->textCursor().selectedText().simplified();
+    bool accepted = false;
+    const QString note = QInputDialog::getMultiLineText(
+        this, QStringLiteral("Add reader note"),
+        QStringLiteral("Note (saved as a reader bookmark, not as a document annotation):"),
+        selected, &accepted);
+    if (!accepted || note.trimmed().isEmpty()) {
+        return;
+    }
+    const QString label = QStringLiteral("Reader note: ") + note.simplified();
+    const Status status = m_bookmarks->addBookmark(m_document.sourcePath, label,
+                                                   currentPageIndex(), currentLocation());
+    if (!status) {
+        QMessageBox::warning(this, QStringLiteral("Reader note"), status.error().toString());
+        return;
+    }
+    refreshBookmarks();
+}
+
+void ReaderPage::renameBookmark()
+{
+    QListWidgetItem *item = m_bookmarkList != nullptr ? m_bookmarkList->currentItem() : nullptr;
+    if (m_bookmarks == nullptr || item == nullptr) {
+        return;
+    }
+    bool accepted = false;
+    const QString label = QInputDialog::getText(
+        this, QStringLiteral("Rename bookmark"), QStringLiteral("Bookmark name:"),
+        QLineEdit::Normal, item->text(), &accepted);
+    if (!accepted || label.trimmed().isEmpty()) {
+        return;
+    }
+    const Status status = m_bookmarks->renameBookmark(
+        m_document.sourcePath, item->data(kBookmarkIdRole).toLongLong(), label);
+    if (!status) {
+        QMessageBox::warning(this, QStringLiteral("Bookmark"), status.error().toString());
+        return;
+    }
+    refreshBookmarks();
+}
+
+void ReaderPage::removeBookmark()
+{
+    QListWidgetItem *item = m_bookmarkList != nullptr ? m_bookmarkList->currentItem() : nullptr;
+    if (m_bookmarks == nullptr || item == nullptr) {
+        return;
+    }
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("Remove bookmark"), QStringLiteral("Remove \"%1\"?").arg(item->text()),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+    const Status status = m_bookmarks->removeBookmark(item->data(kBookmarkIdRole).toLongLong());
+    if (!status) {
+        QMessageBox::warning(this, QStringLiteral("Bookmark"), status.error().toString());
+        return;
+    }
+    refreshBookmarks();
+}
+
+void ReaderPage::activateBookmark(QListWidgetItem *item)
+{
+    if (item == nullptr || m_textView == nullptr) {
+        return;
+    }
+    QScrollBar *bar = m_textView->verticalScrollBar();
+    int target = scrollFromLocation(item->data(kBookmarkLocationRole).toString());
+    if (target < 0) {
+        const int pageCount = static_cast<int>(m_document.pages.size());
+        const int pageIndex = item->data(kBookmarkPageRole).toInt();
+        target = pageCount > 1
+            ? bar->maximum() * qBound(0, pageIndex, pageCount - 1) / (pageCount - 1)
+            : 0;
+    }
+    bar->setValue(qBound(0, target, bar->maximum()));
+    m_textView->setFocus();
+}
+
+void ReaderPage::copySelection()
+{
+    if (m_textView == nullptr) {
+        return;
+    }
+    const QString text = m_textView->textCursor().selectedText();
+    if (!text.isEmpty()) {
+        QApplication::clipboard()->setText(text);
+    }
 }
 
 } // namespace averunie
