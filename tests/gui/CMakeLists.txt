@@ -1,0 +1,21 @@
+if(Qt6Test_FOUND)
+    qt_add_executable(averunie_gui_main_window_test MainWindowTest.cpp)
+    target_link_libraries(averunie_gui_main_window_test PRIVATE
+        averunie_ui averunie_services averunie_formats averunie_storage averunie_core
+        Qt6::Widgets Qt6::Test)
+    add_test(NAME averunie_gui_main_window_test COMMAND averunie_gui_main_window_test)
+
+    qt_add_executable(averunie_gui_theme_manager_test ThemeManagerTest.cpp)
+    target_link_libraries(averunie_gui_theme_manager_test PRIVATE
+        averunie_ui Qt6::Widgets Qt6::Test)
+    add_test(NAME averunie_gui_theme_manager_test COMMAND averunie_gui_theme_manager_test)
+
+    qt_add_executable(averunie_gui_accessibility_smoke_test AccessibilitySmokeTest.cpp)
+    target_link_libraries(averunie_gui_accessibility_smoke_test PRIVATE
+        averunie_ui averunie_services averunie_formats averunie_storage averunie_core
+        Qt6::Widgets Qt6::Test)
+    add_test(NAME averunie_gui_accessibility_smoke_test COMMAND averunie_gui_accessibility_smoke_test)
+endif()
+
+set_target_properties(averunie_gui_main_window_test averunie_gui_theme_manager_test averunie_gui_accessibility_smoke_test
+    PROPERTIES WIN32_EXECUTABLE FALSE)
