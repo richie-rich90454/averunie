@@ -16,6 +16,7 @@
 #include <QListWidget>
 #include <QLocale>
 #include <QMap>
+#include <QMessageBox>
 #include <QMetaObject>
 #include <QProgressBar>
 #include <QPushButton>
@@ -109,6 +110,112 @@ void appendBlankPages(PagePreviewModel &model, int count)
     }
 }
 
+constexpr std::array<PdfInfoField, 8> metadataFields{
+    PdfInfoField::Title,      PdfInfoField::Author,
+    PdfInfoField::Subject,    PdfInfoField::Keywords,
+    PdfInfoField::Creator,    PdfInfoField::Producer,
+    PdfInfoField::CreationDate, PdfInfoField::ModificationDate};
+
+void setMetadataField(PdfInfoMetadata &metadata, PdfInfoField field, const QString &value)
+{
+    switch (field) {
+    case PdfInfoField::Title:
+        metadata.title = value;
+        break;
+    case PdfInfoField::Author:
+        metadata.author = value;
+        break;
+    case PdfInfoField::Subject:
+        metadata.subject = value;
+        break;
+    case PdfInfoField::Keywords:
+        metadata.keywords = value;
+        break;
+    case PdfInfoField::Creator:
+        metadata.creator = value;
+        break;
+    case PdfInfoField::Producer:
+        metadata.producer = value;
+        break;
+    case PdfInfoField::CreationDate:
+        metadata.creationDate = value;
+        break;
+    case PdfInfoField::ModificationDate:
+        metadata.modificationDate = value;
+        break;
+    }
+}
+
+/// Reads /Lang from the document catalog. The password is used only to open it.
+QString documentLanguage(const QString &path, const QString &password)
+{
+#ifdef AVERUNIE_HAVE_QPDF
+    try {
+        QPDF pdf;
+        const std::string filename = path.toStdString();
+        const std::string secret = password.toStdString();
+        pdf.processFile(filename.c_str(), secret.c_str());
+        const QPDFObjectHandle language = pdf.getRoot().getKey("/Lang");
+        if (language.isString()) {
+            return QString::fromStdString(language.getUTF8Value()).trimmed();
+        }
+    } catch (const std::exception &) {
+        return {};
+    }
+#else
+    Q_UNUSED(path);
+    Q_UNUSED(password);
+#endif
+    return {};
+}
+
+struct OutputValidation
+{
+    bool ok = false;
+    QString text;
+};
+
+/// Reopens a written file so a report never claims success for a broken output.
+OutputValidation validateMetadataOutput(const QString &outputPath, const QString &password,
+                                        int expectedPages)
+{
+    OutputValidation validation;
+    if (!QFileInfo(outputPath).isFile()) {
+        validation.text = QStringLiteral("Validation failed: the output file was not created.");
+        return validation;
+    }
+    const Result<PdfMetadataInspection> check =
+        PdfMetadataInspector::inspect(PdfInspectionRequest{outputPath, password, false});
+    if (!check) {
+        validation.text =
+            QStringLiteral("Validation failed: %1").arg(check.error().toString());
+        return validation;
+    }
+    if (!check->opened) {
+        validation.text = QStringLiteral("Validation failed: the output could not be opened.");
+        return validation;
+    }
+    QStringList lines;
+    if (check->pageCount >= 0) {
+        lines << QStringLiteral("Validation: the output opens with %1 pages.").arg(check->pageCount);
+    } else {
+        lines << QStringLiteral("Validation: the output opens.");
+    }
+    if (expectedPages >= 0 && check->pageCount >= 0 && check->pageCount != expectedPages) {
+        validation.text = QStringLiteral(
+                              "Validation failed: the input has %1 pages but the output has %2.")
+                              .arg(expectedPages)
+                              .arg(check->pageCount);
+        return validation;
+    }
+    if (check->isEncrypted()) {
+        lines << QStringLiteral("Note: the output is encrypted; the supplied password opens it.");
+    }
+    validation.ok = true;
+    validation.text = lines.join(QLatin1Char('\n'));
+    return validation;
+}
+
 } // namespace
 
 PdfToolsPage::PdfToolsPage(QWidget *parent) : QWidget(parent)
@@ -116,6 +223,7 @@ PdfToolsPage::PdfToolsPage(QWidget *parent) : QWidget(parent)
     buildUi();
     updateOperationControls();
     updateCompressionControls();
+    updateMetadataControls();
     showText(QStringLiteral("Choose a PDF tool, set its options, and run it. Every operation writes a new file; the input is never overwritten."));
 }
 
@@ -135,6 +243,7 @@ void PdfToolsPage::buildUi()
     m_tabs = new QTabWidget(this);
     m_tabs->addTab(buildOperationsTab(), QStringLiteral("Page operations"));
     m_tabs->addTab(buildCompressionTab(), QStringLiteral("Compression"));
+    m_tabs->addTab(buildMetadataTab(), QStringLiteral("Metadata"));
     layout->addWidget(m_tabs, 1);
 
     auto *footer = new QWidget(this);
@@ -441,6 +550,117 @@ QWidget *PdfToolsPage::buildCompressionTab()
     return tab;
 }
 
+QWidget *PdfToolsPage::buildMetadataTab()
+{
+    auto *tab = new QWidget;
+    auto *layout = new QVBoxLayout(tab);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(10);
+
+    auto *documentBox = new QGroupBox(QStringLiteral("Document"), tab);
+    auto *documentForm = new QFormLayout(documentBox);
+
+    auto *inputRow = new QWidget(documentBox);
+    auto *inputLayout = new QHBoxLayout(inputRow);
+    inputLayout->setContentsMargins(0, 0, 0, 0);
+    m_metadataInput = new QLineEdit(inputRow);
+    m_metadataInput->setAccessibleName(QStringLiteral("Input PDF for metadata"));
+    m_metadataInput->setPlaceholderText(QStringLiteral("Choose a PDF to inspect or edit"));
+    auto *inputBrowse = new QPushButton(QStringLiteral("Browse..."), inputRow);
+    inputBrowse->setAccessibleName(QStringLiteral("Choose input PDF for metadata"));
+    inputLayout->addWidget(m_metadataInput, 1);
+    inputLayout->addWidget(inputBrowse);
+    documentForm->addRow(QStringLiteral("Input"), inputRow);
+
+    m_metadataPassword = new QLineEdit(documentBox);
+    m_metadataPassword->setEchoMode(QLineEdit::Password);
+    m_metadataPassword->setAccessibleName(QStringLiteral("PDF password"));
+    m_metadataPassword->setPlaceholderText(
+        QStringLiteral("Password for an encrypted PDF (optional)"));
+    documentForm->addRow(QStringLiteral("Password"), m_metadataPassword);
+    auto *passwordNote = new QLabel(
+        QStringLiteral("The password is used only to open the document. It is never logged or saved."),
+        documentBox);
+    passwordNote->setWordWrap(true);
+    passwordNote->setObjectName(QStringLiteral("subtle"));
+    documentForm->addRow(QString(), passwordNote);
+    layout->addWidget(documentBox);
+
+    auto *inspectionBox = new QGroupBox(QStringLiteral("Inspection"), tab);
+    auto *inspectionLayout = new QVBoxLayout(inspectionBox);
+    m_inspectMetadata = new QPushButton(QStringLiteral("Inspect metadata"), inspectionBox);
+    m_inspectMetadata->setAccessibleName(QStringLiteral("Inspect PDF metadata"));
+    m_metadataInspection = new QLabel(QStringLiteral("No document inspected yet."), inspectionBox);
+    m_metadataInspection->setWordWrap(true);
+    m_metadataInspection->setTextInteractionFlags(Qt::TextSelectableByMouse
+                                                 | Qt::TextSelectableByKeyboard);
+    m_metadataInspection->setAccessibleName(QStringLiteral("Metadata inspection results"));
+    inspectionLayout->addWidget(m_metadataInspection);
+    inspectionLayout->addWidget(m_inspectMetadata, 0, Qt::AlignRight);
+    layout->addWidget(inspectionBox);
+
+    auto *editBox = new QGroupBox(QStringLiteral("Standard metadata"), tab);
+    auto *editForm = new QFormLayout(editBox);
+    for (const PdfInfoField field : metadataFields) {
+        auto *edit = new QLineEdit(editBox);
+        edit->setAccessibleName(
+            QStringLiteral("Metadata %1").arg(pdfInfoFieldName(field).toLower()));
+        if (field == PdfInfoField::CreationDate || field == PdfInfoField::ModificationDate) {
+            edit->setPlaceholderText(QStringLiteral("D:YYYYMMDDHHmmSS+HH'mm'"));
+        }
+        editForm->addRow(pdfInfoFieldName(field), edit);
+        m_metadataFields[static_cast<std::size_t>(field)] = edit;
+    }
+
+    m_updateXmp = new QCheckBox(QStringLiteral("Update the XMP packet from these fields"), editBox);
+    m_updateXmp->setChecked(true);
+    m_updateXmp->setAccessibleName(QStringLiteral("Update XMP metadata from the fields"));
+    editForm->addRow(QString(), m_updateXmp);
+
+    auto *outputRow = new QWidget(editBox);
+    auto *outputLayout = new QHBoxLayout(outputRow);
+    outputLayout->setContentsMargins(0, 0, 0, 0);
+    m_metadataOutput = new QLineEdit(outputRow);
+    m_metadataOutput->setAccessibleName(QStringLiteral("Metadata output PDF"));
+    m_metadataOutputBrowse = new QPushButton(QStringLiteral("Browse..."), outputRow);
+    m_metadataOutputBrowse->setAccessibleName(QStringLiteral("Choose metadata output PDF"));
+    outputLayout->addWidget(m_metadataOutput, 1);
+    outputLayout->addWidget(m_metadataOutputBrowse);
+    editForm->addRow(QStringLiteral("Output"), outputRow);
+    layout->addWidget(editBox);
+
+    auto *actions = new QHBoxLayout();
+    m_saveMetadata = new QPushButton(QStringLiteral("Save as new PDF"), tab);
+    m_saveMetadata->setAccessibleName(QStringLiteral("Save metadata to a new PDF"));
+    m_removeMetadata = new QPushButton(QStringLiteral("Remove metadata..."), tab);
+    m_removeMetadata->setAccessibleName(QStringLiteral("Remove metadata and write a new PDF"));
+    actions->addWidget(m_saveMetadata);
+    actions->addWidget(m_removeMetadata);
+    actions->addStretch(1);
+    layout->addLayout(actions);
+
+    m_metadataAvailability = new QLabel(tab);
+    m_metadataAvailability->setWordWrap(true);
+    m_metadataAvailability->setObjectName(QStringLiteral("subtle"));
+    m_metadataAvailability->setAccessibleName(QStringLiteral("Metadata availability"));
+    layout->addWidget(m_metadataAvailability);
+
+    auto *removalWarning = new QLabel(metadataRemovalWarning(), tab);
+    removalWarning->setWordWrap(true);
+    removalWarning->setObjectName(QStringLiteral("subtle"));
+    layout->addWidget(removalWarning);
+    layout->addStretch(1);
+
+    connect(inputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseMetadataInput);
+    connect(m_metadataOutputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseMetadataOutput);
+    connect(m_inspectMetadata, &QPushButton::clicked, this, &PdfToolsPage::inspectMetadata);
+    connect(m_saveMetadata, &QPushButton::clicked, this, &PdfToolsPage::saveMetadata);
+    connect(m_removeMetadata, &QPushButton::clicked, this, &PdfToolsPage::removeMetadata);
+    connect(m_metadataInput, &QLineEdit::textChanged, this, &PdfToolsPage::updateMetadataControls);
+    connect(m_metadataOutput, &QLineEdit::textChanged, this, &PdfToolsPage::updateMetadataControls);
+    return tab;
+}
+
 void PdfToolsPage::addInputFiles()
 {
     const QStringList files = QFileDialog::getOpenFileNames(
@@ -534,6 +754,35 @@ void PdfToolsPage::browseGhostscript()
     }
 }
 
+void PdfToolsPage::browseMetadataInput()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Choose a PDF for metadata"), QString(),
+        QStringLiteral("PDF files (*.pdf);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    m_metadataInput->setText(path);
+    m_metadataOutput->setText(suggestedOutput(path, QStringLiteral("_metadata.pdf")));
+    m_inspectedPath.clear();
+    m_inspectedPageCount = -1;
+}
+
+void PdfToolsPage::browseMetadataOutput()
+{
+    QString path = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Choose metadata output PDF"),
+        suggestedOutput(m_metadataInput->text(), QStringLiteral("_metadata.pdf")),
+        QStringLiteral("PDF files (*.pdf)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    if (!path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".pdf");
+    }
+    m_metadataOutput->setText(path);
+}
+
 void PdfToolsPage::updateOperationControls()
 {
     const PageOperation operation = static_cast<PageOperation>(m_operationCombo->currentData().toInt());
@@ -611,6 +860,38 @@ void PdfToolsPage::updateCompressionControls()
     }
     m_runCompression->setEnabled(!m_busy && canRun);
     updateSizeLabel();
+}
+
+void PdfToolsPage::updateMetadataControls()
+{
+    const bool editorAvailable = PdfMetadataEditor::isAvailable();
+    const bool inspectorAvailable =
+        PdfMetadataInspector::isQpdfAvailable() || PdfMetadataInspector::isQtPdfAvailable();
+    const bool hasInput = !m_metadataInput->text().trimmed().isEmpty();
+
+    m_metadataInput->setEnabled(!m_busy);
+    m_metadataPassword->setEnabled(!m_busy);
+    m_inspectMetadata->setEnabled(!m_busy && hasInput && inspectorAvailable);
+    for (QLineEdit *edit : m_metadataFields) {
+        edit->setEnabled(!m_busy && editorAvailable);
+    }
+    m_updateXmp->setEnabled(!m_busy && editorAvailable);
+    m_metadataOutput->setEnabled(!m_busy && editorAvailable);
+    m_metadataOutputBrowse->setEnabled(!m_busy && editorAvailable);
+    m_saveMetadata->setEnabled(!m_busy && editorAvailable && hasInput);
+    m_removeMetadata->setEnabled(!m_busy && editorAvailable && hasInput);
+
+    if (!editorAvailable) {
+        QString text = QStringLiteral("Metadata editing is unavailable: %1")
+                           .arg(PdfMetadataEditor::unavailableReason());
+        text += PdfMetadataInspector::isQtPdfAvailable()
+                    ? QStringLiteral(" Inspection still works through Qt PDF, but it cannot report encryption, XMP metadata, language or attachments.")
+                    : QStringLiteral(" Inspection is unavailable too, because neither qpdf nor Qt PDF is available.");
+        m_metadataAvailability->setText(text);
+    } else {
+        m_metadataAvailability->setText(QStringLiteral(
+            "qpdf is available. Edits and removals are written to a new file; the input is never modified."));
+    }
 }
 
 void PdfToolsPage::updateSizeLabel()
@@ -1033,9 +1314,121 @@ void PdfToolsPage::runCompression()
     });
 }
 
+void PdfToolsPage::inspectMetadata()
+{
+    if (m_busy) {
+        return;
+    }
+    PdfInspectionRequest request;
+    request.path = m_metadataInput->text().trimmed();
+    request.password = m_metadataPassword->text();
+    if (const Status status = request.validate(); !status) {
+        showError(status.error());
+        return;
+    }
+
+    startWorker(
+        [this, request] {
+            const Result<PdfMetadataInspection> result = PdfMetadataInspector::inspect(request);
+            QString language;
+            if (result) {
+                language = documentLanguage(result->path, request.password);
+            }
+            QMetaObject::invokeMethod(
+                this, [this, result, language] { finishMetadataInspection(result, language); },
+                Qt::QueuedConnection);
+        },
+        false);
+}
+
+void PdfToolsPage::saveMetadata()
+{
+    if (m_busy) {
+        return;
+    }
+    PdfMetadataEditRequest request;
+    request.inputPath = m_metadataInput->text().trimmed();
+    request.outputPath = m_metadataOutput->text().trimmed();
+    request.metadata = currentMetadata();
+    request.password = m_metadataPassword->text();
+    request.updateXmp = m_updateXmp->isChecked();
+    if (const Status status = request.validate(); !status) {
+        showError(status.error());
+        return;
+    }
+
+    const int expectedPages =
+        m_inspectedPath == QFileInfo(request.inputPath).absoluteFilePath()
+            ? m_inspectedPageCount
+            : -1;
+    startWorker(
+        [this, request, expectedPages] {
+            PdfMetadataEditor editor;
+            const Result<PdfMetadataEditReport> result = editor.edit(request);
+            OutputValidation validation;
+            if (result) {
+                validation = validateMetadataOutput(request.outputPath, request.password,
+                                                    expectedPages);
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this, result, validation] {
+                    finishMetadataWrite(result, validation.ok, validation.text, false);
+                },
+                Qt::QueuedConnection);
+        },
+        false);
+}
+
+void PdfToolsPage::removeMetadata()
+{
+    if (m_busy) {
+        return;
+    }
+    PdfMetadataRemovalRequest request;
+    request.inputPath = m_metadataInput->text().trimmed();
+    request.outputPath = m_metadataOutput->text().trimmed();
+    request.password = m_metadataPassword->text();
+    if (const Status status = request.validate(); !status) {
+        showError(status.error());
+        return;
+    }
+
+    const auto answer = QMessageBox::warning(
+        this, QStringLiteral("Remove metadata"),
+        metadataRemovalWarning()
+            + QStringLiteral("\n\nWrite the cleaned copy to:\n") + request.outputPath,
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+
+    const int expectedPages =
+        m_inspectedPath == QFileInfo(request.inputPath).absoluteFilePath()
+            ? m_inspectedPageCount
+            : -1;
+    startWorker(
+        [this, request, expectedPages] {
+            PdfMetadataEditor editor;
+            const Result<PdfMetadataEditReport> result = editor.removeMetadata(request);
+            OutputValidation validation;
+            if (result) {
+                validation = validateMetadataOutput(request.outputPath, request.password,
+                                                    expectedPages);
+            }
+            QMetaObject::invokeMethod(
+                this,
+                [this, result, validation] {
+                    finishMetadataWrite(result, validation.ok, validation.text, true);
+                },
+                Qt::QueuedConnection);
+        },
+        false);
+}
+
 void PdfToolsPage::cancelCurrentWork()
 {
-    if (!m_busy) {
+    if (!m_busy || !m_cancelable) {
         return;
     }
     m_operations.requestCancel();
@@ -1044,7 +1437,7 @@ void PdfToolsPage::cancelCurrentWork()
     m_report->append(QStringLiteral("Canceling..."));
 }
 
-void PdfToolsPage::startWorker(std::function<void()> work)
+void PdfToolsPage::startWorker(std::function<void()> work, bool cancelable)
 {
     if (m_busy) {
         return;
@@ -1052,6 +1445,7 @@ void PdfToolsPage::startWorker(std::function<void()> work)
     joinWorker();
     m_operations.resetCancel();
     m_compressor.resetCancel();
+    m_cancelable = cancelable;
     setBusy(true);
     m_worker = std::thread([this, work = std::move(work)] { work(); });
 }
@@ -1067,7 +1461,7 @@ void PdfToolsPage::setBusy(bool busy)
 {
     m_busy = busy;
     m_tabs->setEnabled(!busy);
-    m_cancelButton->setEnabled(busy);
+    m_cancelButton->setEnabled(busy && m_cancelable);
     if (busy) {
         m_progress->setRange(0, 0);
     } else {
@@ -1076,6 +1470,7 @@ void PdfToolsPage::setBusy(bool busy)
     }
     updateOperationControls();
     updateCompressionControls();
+    updateMetadataControls();
 }
 
 void PdfToolsPage::finishOperation(const Result<QStringList> &result)
@@ -1105,6 +1500,70 @@ void PdfToolsPage::finishCompression(const Result<CompressionReport> &result)
     const CompressionReport &report = *result;
     m_sizeLabel->setText(report.sizeSummary());
     showText(report.toPlainText() + QLatin1Char('\n') + linearizationSummary(report.outputPath));
+}
+
+void PdfToolsPage::finishMetadataInspection(const Result<PdfMetadataInspection> &result,
+                                            const QString &language)
+{
+    joinWorker();
+    setBusy(false);
+    if (!result) {
+        m_metadataInspection->setText(QStringLiteral("Inspection failed."));
+        showError(result.error());
+        if (result.error().code == ErrorCode::PasswordRequired) {
+            m_metadataPassword->setFocus();
+        }
+        return;
+    }
+
+    const PdfMetadataInspection &inspection = *result;
+    m_inspectedPath = inspection.path;
+    m_inspectedPageCount = inspection.pageCount;
+    for (const PdfInfoField field : metadataFields) {
+        m_metadataFields[static_cast<std::size_t>(field)]->setText(
+            pdfInfoFieldValue(inspection.info, field));
+    }
+
+    QStringList lines;
+    lines << inspection.summary();
+    lines << QStringLiteral("Language: %1")
+                 .arg(language.isEmpty() ? QStringLiteral("not reported") : language);
+    if (!inspection.embeddedFileNames.isEmpty()) {
+        lines << QStringLiteral("Embedded file names:");
+        for (const QString &name : inspection.embeddedFileNames) {
+            lines << QStringLiteral("- %1").arg(name);
+        }
+    }
+    const QString text = lines.join(QLatin1Char('\n'));
+    m_metadataInspection->setText(text);
+    showText(text);
+}
+
+void PdfToolsPage::finishMetadataWrite(const Result<PdfMetadataEditReport> &report,
+                                       bool validated, const QString &validationText,
+                                       bool removal)
+{
+    joinWorker();
+    setBusy(false);
+    if (!report) {
+        showError(report.error());
+        return;
+    }
+
+    QStringList lines;
+    if (validated) {
+        lines << (removal ? QStringLiteral("Metadata removed; the new file was validated.")
+                          : QStringLiteral("Metadata saved to a new file; it was validated."));
+    } else {
+        lines << (removal
+                      ? QStringLiteral("Metadata was removed into a new file, but validation failed.")
+                      : QStringLiteral("Metadata was written to a new file, but validation failed."));
+    }
+    lines << report->toPlainText();
+    if (!validationText.isEmpty()) {
+        lines << validationText;
+    }
+    showText(lines.join(QLatin1Char('\n')));
 }
 
 QString PdfToolsPage::linearizationSummary(const QString &path) const
@@ -1161,6 +1620,16 @@ Result<int> PdfToolsPage::pageCountFor(const QString &path) const
         }
     }
     return PdfOperations::pageCount(path);
+}
+
+PdfInfoMetadata PdfToolsPage::currentMetadata() const
+{
+    PdfInfoMetadata metadata;
+    for (const PdfInfoField field : metadataFields) {
+        setMetadataField(metadata, field,
+                         m_metadataFields[static_cast<std::size_t>(field)]->text());
+    }
+    return metadata;
 }
 
 CompressionSettings PdfToolsPage::currentCompressionSettings() const

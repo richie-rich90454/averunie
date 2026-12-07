@@ -2,12 +2,15 @@
 
 #include <QWidget>
 
+#include <array>
 #include <atomic>
 #include <functional>
 #include <thread>
 
 #include "pdf/compression/CompressionSettings.h"
 #include "pdf/compression/PdfCompressor.h"
+#include "pdf/metadata/PdfMetadataEditor.h"
+#include "pdf/metadata/PdfMetadataInspector.h"
 #include "pdf/operations/PdfOperations.h"
 #include "pdf/operations/PdfOperationTypes.h"
 #include "pdf/validation/PdfValidator.h"
@@ -45,6 +48,7 @@ private:
     void buildUi();
     QWidget *buildOperationsTab();
     QWidget *buildCompressionTab();
+    QWidget *buildMetadataTab();
 
     void addInputFiles();
     void removeSelectedInput();
@@ -52,25 +56,36 @@ private:
     void browseCompressionInput();
     void browseCompressionOutput();
     void browseGhostscript();
+    void browseMetadataInput();
+    void browseMetadataOutput();
     void updateOperationControls();
     void updateCompressionControls();
+    void updateMetadataControls();
     void updateSizeLabel();
 
     void runPageOperation();
     void runCompression();
+    void inspectMetadata();
+    void saveMetadata();
+    void removeMetadata();
     void cancelCurrentWork();
 
-    void startWorker(std::function<void()> work);
+    void startWorker(std::function<void()> work, bool cancelable = true);
     void joinWorker();
     void setBusy(bool busy);
     void finishOperation(const Result<QStringList> &result);
     void finishCompression(const Result<CompressionReport> &result);
+    void finishMetadataInspection(const Result<PdfMetadataInspection> &result,
+                                  const QString &language);
+    void finishMetadataWrite(const Result<PdfMetadataEditReport> &report, bool validated,
+                             const QString &validationText, bool removal);
 
     void showText(const QString &text);
     void showError(const Error &error);
     [[nodiscard]] QStringList selectedInputs() const;
     [[nodiscard]] Result<int> pageCountFor(const QString &path) const;
     [[nodiscard]] CompressionSettings currentCompressionSettings() const;
+    [[nodiscard]] PdfInfoMetadata currentMetadata() const;
     [[nodiscard]] QString linearizationSummary(const QString &path) const;
 
     // Page operations
@@ -117,6 +132,21 @@ private:
     QLabel *m_sizeLabel = nullptr;
     QPushButton *m_runCompression = nullptr;
 
+    // Metadata
+    QLineEdit *m_metadataInput = nullptr;
+    QLineEdit *m_metadataPassword = nullptr;
+    QLineEdit *m_metadataOutput = nullptr;
+    std::array<QLineEdit *, 8> m_metadataFields{};
+    QCheckBox *m_updateXmp = nullptr;
+    QPushButton *m_inspectMetadata = nullptr;
+    QPushButton *m_saveMetadata = nullptr;
+    QPushButton *m_removeMetadata = nullptr;
+    QPushButton *m_metadataOutputBrowse = nullptr;
+    QLabel *m_metadataInspection = nullptr;
+    QLabel *m_metadataAvailability = nullptr;
+    QString m_inspectedPath;
+    int m_inspectedPageCount = -1;
+
     // Shared progress and report
     QTabWidget *m_tabs = nullptr;
     QProgressBar *m_progress = nullptr;
@@ -127,6 +157,7 @@ private:
     PdfCompressor m_compressor;
     std::thread m_worker;
     bool m_busy = false;
+    bool m_cancelable = true;
 };
 
 } // namespace averunie
