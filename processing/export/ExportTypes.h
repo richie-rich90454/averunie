@@ -14,7 +14,10 @@ enum class ExportFormat
     AccessibleHtml,
     Csv,
     Json,
-    AccessibilityReport
+    AccessibilityReport,
+    Pdf,
+    Epub,
+    Docx
 };
 
 /// A document feature that an export could not carry over.

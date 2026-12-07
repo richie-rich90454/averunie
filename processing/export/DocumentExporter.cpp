@@ -1,16 +1,35 @@
 #include "DocumentExporter.h"
 
+#include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QFont>
+#include <QFontMetricsF>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QPageSize>
+#include <QPainter>
+#include <QPdfWriter>
 #include <QSaveFile>
+#include <QTextLayout>
+#include <QTextOption>
+#include <QXmlStreamReader>
 
 #include <algorithm>
+#include <array>
+
+#if defined(AVERUNIE_HAVE_QT_PDF)
+#include <QPdfDocument>
+#endif
+
+#if defined(AVERUNIE_HAVE_ZLIB)
+#include <zlib.h>
+#endif
 
 namespace averunie {
 namespace {
@@ -18,6 +37,8 @@ namespace {
 struct RenderOutcome
 {
     QString content;
+    /// Set for binary formats (PDF, EPUB, DOCX); takes precedence over content.
+    QByteArray binary;
     QString error;
     ContentSummary summary;
     QVector<UnsupportedFeature> unsupported;
@@ -285,7 +306,7 @@ QString renderListHtml(const Block &block, RenderOutcome &outcome)
         + QStringLiteral("\n") + close;
 }
 
-QString renderBlockHtml(const Block &block, RenderOutcome &outcome)
+QString renderBlockHtml(const Block &block, RenderOutcome &outcome, bool xhtml = false)
 {
     const QString id = QString::number(static_cast<qulonglong>(block.id));
     const QString blockAttribute = QStringLiteral(" data-block-id=\"%1\"").arg(id);
@@ -322,8 +343,9 @@ QString renderBlockHtml(const Block &block, RenderOutcome &outcome)
             source = block.sourceReference;
         }
         QStringList content;
-        content << QStringLiteral("<img src=\"%1\" alt=\"%2\">")
-                       .arg(escapeHtml(source), escapeHtml(alt));
+        content << QStringLiteral("<img src=\"%1\" alt=\"%2\"%3>")
+                       .arg(escapeHtml(source), escapeHtml(alt),
+                            xhtml ? QStringLiteral(" /") : QString());
         if (!block.text.isEmpty() && block.text != alt) {
             content << element(QStringLiteral("figcaption"), {}, escapeHtml(block.text));
         }
@@ -370,7 +392,8 @@ QString renderBlockHtml(const Block &block, RenderOutcome &outcome)
                        QStringLiteral(" class=\"annotation\"") + blockAttribute,
                        escapeHtml(blockText(block)));
     case BlockType::Separator:
-        return QStringLiteral("<hr data-block-id=\"%1\">").arg(id);
+        return QStringLiteral("<hr data-block-id=\"%1\"%2>")
+            .arg(id, xhtml ? QStringLiteral(" /") : QString());
     }
     return {};
 }
@@ -1141,6 +1164,1142 @@ RenderOutcome renderReport(const Document &document)
     return outcome;
 }
 
+// ---------------------------------------------------------------------------
+// Self-contained ZIP writer/reader used by the EPUB and DOCX exporters.
+// ---------------------------------------------------------------------------
+
+quint32 crc32Of(const QByteArray &data)
+{
+    static const std::array<quint32, 256> table = [] {
+        std::array<quint32, 256> values{};
+        for (quint32 index = 0; index < 256; ++index) {
+            quint32 value = index;
+            for (int bit = 0; bit < 8; ++bit) {
+                value = (value & 1u) != 0u ? (value >> 1) ^ 0xEDB88320u : value >> 1;
+            }
+            values[index] = value;
+        }
+        return values;
+    }();
+    quint32 crc = 0xFFFFFFFFu;
+    for (const char byte : data) {
+        crc = table[(crc ^ static_cast<quint8>(byte)) & 0xFFu] ^ (crc >> 8);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+void appendLe16(QByteArray &out, quint16 value)
+{
+    out.append(static_cast<char>(value & 0xFF));
+    out.append(static_cast<char>((value >> 8) & 0xFF));
+}
+
+void appendLe32(QByteArray &out, quint32 value)
+{
+    out.append(static_cast<char>(value & 0xFF));
+    out.append(static_cast<char>((value >> 8) & 0xFF));
+    out.append(static_cast<char>((value >> 16) & 0xFF));
+    out.append(static_cast<char>((value >> 24) & 0xFF));
+}
+
+quint16 readLe16(const QByteArray &data, qsizetype offset)
+{
+    if (offset < 0 || offset + 2 > data.size()) {
+        return 0;
+    }
+    return static_cast<quint16>(static_cast<quint8>(data.at(offset))
+        | (static_cast<quint16>(static_cast<quint8>(data.at(offset + 1))) << 8));
+}
+
+quint32 readLe32(const QByteArray &data, qsizetype offset)
+{
+    if (offset < 0 || offset + 4 > data.size()) {
+        return 0;
+    }
+    return static_cast<quint32>(static_cast<quint8>(data.at(offset)))
+        | (static_cast<quint32>(static_cast<quint8>(data.at(offset + 1))) << 8)
+        | (static_cast<quint32>(static_cast<quint8>(data.at(offset + 2))) << 16)
+        | (static_cast<quint32>(static_cast<quint8>(data.at(offset + 3))) << 24);
+}
+
+void dosDateTime(quint16 &date, quint16 &time)
+{
+    const QDateTime now = QDateTime::currentDateTime();
+    const QDate day = now.date();
+    const QTime clock = now.time();
+    date = static_cast<quint16>(((day.year() - 1980) << 9) | (day.month() << 5) | day.day());
+    time = static_cast<quint16>((clock.hour() << 11) | (clock.minute() << 5) | (clock.second() / 2));
+}
+
+class ZipWriter
+{
+public:
+    void addFile(const QString &path, const QByteArray &data, bool compress = true)
+    {
+        Entry entry;
+        entry.name = path.toUtf8();
+        entry.crc = crc32Of(data);
+        entry.uncompressedSize = static_cast<quint32>(data.size());
+        entry.data = data;
+        entry.method = 0;
+#if defined(AVERUNIE_HAVE_ZLIB)
+        if (compress && !data.isEmpty()) {
+            uLongf bound = compressBound(static_cast<uLong>(data.size()));
+            QByteArray compressed(static_cast<qsizetype>(bound), '\0');
+            if (compress2(reinterpret_cast<Bytef *>(compressed.data()), &bound,
+                          reinterpret_cast<const Bytef *>(data.constData()),
+                          static_cast<uLong>(data.size()), Z_BEST_COMPRESSION) == Z_OK) {
+                compressed.resize(static_cast<qsizetype>(bound));
+                entry.data = compressed;
+                entry.method = 8;
+            }
+        }
+#else
+        Q_UNUSED(compress);
+#endif
+        entry.compressedSize = static_cast<quint32>(entry.data.size());
+        m_entries.append(entry);
+    }
+
+    QByteArray finish()
+    {
+        QByteArray archive;
+        quint16 date = 0;
+        quint16 time = 0;
+        dosDateTime(date, time);
+        for (Entry &entry : m_entries) {
+            entry.offset = static_cast<quint32>(archive.size());
+            appendLe32(archive, 0x04034b50u);
+            appendLe16(archive, 20);
+            appendLe16(archive, 0x0800);
+            appendLe16(archive, entry.method);
+            appendLe16(archive, time);
+            appendLe16(archive, date);
+            appendLe32(archive, entry.crc);
+            appendLe32(archive, entry.compressedSize);
+            appendLe32(archive, entry.uncompressedSize);
+            appendLe16(archive, static_cast<quint16>(entry.name.size()));
+            appendLe16(archive, 0);
+            archive.append(entry.name);
+            archive.append(entry.data);
+        }
+        const quint32 centralStart = static_cast<quint32>(archive.size());
+        for (const Entry &entry : m_entries) {
+            appendLe32(archive, 0x02014b50u);
+            appendLe16(archive, 20);
+            appendLe16(archive, 20);
+            appendLe16(archive, 0x0800);
+            appendLe16(archive, entry.method);
+            appendLe16(archive, time);
+            appendLe16(archive, date);
+            appendLe32(archive, entry.crc);
+            appendLe32(archive, entry.compressedSize);
+            appendLe32(archive, entry.uncompressedSize);
+            appendLe16(archive, static_cast<quint16>(entry.name.size()));
+            appendLe16(archive, 0);
+            appendLe16(archive, 0);
+            appendLe16(archive, 0);
+            appendLe16(archive, 0);
+            appendLe32(archive, 0);
+            appendLe32(archive, entry.offset);
+            archive.append(entry.name);
+        }
+        const quint32 centralSize = static_cast<quint32>(archive.size()) - centralStart;
+        appendLe32(archive, 0x06054b50u);
+        appendLe16(archive, 0);
+        appendLe16(archive, 0);
+        appendLe16(archive, static_cast<quint16>(m_entries.size()));
+        appendLe16(archive, static_cast<quint16>(m_entries.size()));
+        appendLe32(archive, centralSize);
+        appendLe32(archive, centralStart);
+        appendLe16(archive, 0);
+        return archive;
+    }
+
+private:
+    struct Entry
+    {
+        QByteArray name;
+        QByteArray data;
+        quint32 crc = 0;
+        quint32 compressedSize = 0;
+        quint32 uncompressedSize = 0;
+        quint32 offset = 0;
+        quint16 method = 0;
+    };
+    QVector<Entry> m_entries;
+};
+
+struct ZipReadEntry
+{
+    QString name;
+    QByteArray data;
+    quint16 method = 0;
+};
+
+bool readZipArchive(const QByteArray &archive, QVector<ZipReadEntry> &entries, QString &error)
+{
+    if (archive.size() < 22) {
+        error = QStringLiteral("The archive is too small to be a ZIP package.");
+        return false;
+    }
+    qsizetype endRecord = -1;
+    const qsizetype minimum = qMax<qsizetype>(0, archive.size() - 65557);
+    for (qsizetype index = archive.size() - 22; index >= minimum; --index) {
+        if (readLe32(archive, index) == 0x06054b50u) {
+            endRecord = index;
+            break;
+        }
+    }
+    if (endRecord < 0) {
+        error = QStringLiteral("The ZIP end-of-central-directory record was not found.");
+        return false;
+    }
+    const quint16 count = readLe16(archive, endRecord + 10);
+    quint32 offset = readLe32(archive, endRecord + 16);
+    for (quint16 index = 0; index < count; ++index) {
+        if (static_cast<qsizetype>(offset) + 46 > archive.size()
+            || readLe32(archive, offset) != 0x02014b50u) {
+            error = QStringLiteral("The ZIP central directory is malformed.");
+            return false;
+        }
+        const quint16 method = readLe16(archive, offset + 10);
+        const quint32 compressedSize = readLe32(archive, offset + 20);
+        const quint32 uncompressedSize = readLe32(archive, offset + 24);
+        Q_UNUSED(uncompressedSize);
+        const quint16 nameLength = readLe16(archive, offset + 28);
+        const quint16 extraLength = readLe16(archive, offset + 30);
+        const quint16 commentLength = readLe16(archive, offset + 32);
+        const quint32 localOffset = readLe32(archive, offset + 42);
+        if (static_cast<qsizetype>(offset) + 46 + nameLength > archive.size()) {
+            error = QStringLiteral("A ZIP entry name is out of bounds.");
+            return false;
+        }
+        ZipReadEntry entry;
+        entry.name = QString::fromUtf8(archive.mid(static_cast<qsizetype>(offset) + 46, nameLength));
+        entry.method = method;
+        if (static_cast<qsizetype>(localOffset) + 30 > archive.size()
+            || readLe32(archive, localOffset) != 0x04034b50u) {
+            error = QStringLiteral("A ZIP local header is malformed.");
+            return false;
+        }
+        const quint16 localName = readLe16(archive, static_cast<qsizetype>(localOffset) + 26);
+        const quint16 localExtra = readLe16(archive, static_cast<qsizetype>(localOffset) + 28);
+        const qsizetype dataStart = static_cast<qsizetype>(localOffset) + 30 + localName + localExtra;
+        if (dataStart + compressedSize > archive.size()) {
+            error = QStringLiteral("A ZIP entry points past the end of the archive.");
+            return false;
+        }
+        const QByteArray raw = archive.mid(dataStart, compressedSize);
+        if (method == 0) {
+            entry.data = raw;
+        } else if (method == 8) {
+#if defined(AVERUNIE_HAVE_ZLIB)
+            QByteArray inflated(static_cast<qsizetype>(uncompressedSize), '\0');
+            uLongf inflatedSize = static_cast<uLongf>(uncompressedSize);
+            const int status = uncompress(
+                reinterpret_cast<Bytef *>(inflated.data()), &inflatedSize,
+                reinterpret_cast<const Bytef *>(raw.constData()),
+                static_cast<uLong>(raw.size()));
+            if (status != Z_OK) {
+                error = QStringLiteral("A deflated ZIP entry could not be expanded.");
+                return false;
+            }
+            inflated.resize(static_cast<qsizetype>(inflatedSize));
+            entry.data = inflated;
+#else
+            error = QStringLiteral("The archive uses compression that this build cannot read.");
+            return false;
+#endif
+        } else {
+            error = QStringLiteral("The archive uses an unsupported compression method (%1).")
+                        .arg(method);
+            return false;
+        }
+        entries.append(entry);
+        offset += 46u + nameLength + extraLength + commentLength;
+    }
+    return true;
+}
+
+const ZipReadEntry *findZipEntry(const QVector<ZipReadEntry> &entries, const QString &name)
+{
+    for (const ZipReadEntry &entry : entries) {
+        if (entry.name == name) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+QString documentTitleOf(const Document &document)
+{
+    if (!document.metadata.title.isEmpty()) {
+        return document.metadata.title;
+    }
+    if (!document.displayName.isEmpty()) {
+        return document.displayName;
+    }
+    return QStringLiteral("Exported document");
+}
+
+QString documentLanguageOf(const Document &document)
+{
+    return document.metadata.language.isEmpty() ? QStringLiteral("und")
+                                                : document.metadata.language;
+}
+
+// ---------------------------------------------------------------------------
+// EPUB exporter
+// ---------------------------------------------------------------------------
+
+QString renderEpubChapter(const Document &document, int pageIndex, const QString &language,
+                          RenderOutcome &outcome)
+{
+    const Page &page = document.pages.at(pageIndex);
+    QStringList body;
+    body << QStringLiteral("<h1 class=\"chapter-title\">Page %1</h1>")
+                .arg(QString::number(pageIndex + 1));
+    if (page.blocks.isEmpty() && !page.plainText.isEmpty()) {
+        QString paragraph = escapeHtml(page.plainText);
+        paragraph.replace(QLatin1Char('\n'), QStringLiteral("<br/>"));
+        body << element(QStringLiteral("p"), QString(), paragraph);
+        ++outcome.summary.blocks;
+        ++outcome.summary.paragraphs;
+    }
+    for (const Block &block : page.blocks) {
+        countBlock(outcome.summary, block);
+        body << renderBlockHtml(block, outcome, true);
+    }
+
+    QStringList html;
+    html << QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
+    html << QStringLiteral("<!DOCTYPE html>");
+    html << QStringLiteral("<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+                           "xmlns:epub=\"http://www.idpf.org/2007/ops\" lang=\"%1\" xml:lang=\"%1\">")
+                .arg(escapeHtml(language));
+    html << QStringLiteral("<head>");
+    html << QStringLiteral("<meta charset=\"utf-8\" />");
+    html << QStringLiteral("<title>Page %1</title>").arg(QString::number(pageIndex + 1));
+    html << QStringLiteral("<link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\" />");
+    html << QStringLiteral("</head>");
+    html << QStringLiteral("<body>");
+    html << QStringLiteral("<section epub:type=\"chapter\">");
+    html << body.join(QLatin1Char('\n'));
+    html << QStringLiteral("</section>");
+    html << QStringLiteral("</body>");
+    html << QStringLiteral("</html>");
+    return html.join(QLatin1Char('\n')) + QLatin1Char('\n');
+}
+
+RenderOutcome renderEpub(const Document &document)
+{
+    RenderOutcome outcome;
+    const QString title = documentTitleOf(document);
+    const QString language = documentLanguageOf(document);
+    if (document.metadata.language.isEmpty()) {
+        outcome.warnings << QStringLiteral(
+            "The document language is unknown; the EPUB declares lang=\"und\".");
+    }
+
+    const int chapterCount = qMax(1, static_cast<int>(document.pages.size()));
+    QStringList chapters;
+    for (int index = 0; index < chapterCount; ++index) {
+        if (index < document.pages.size()) {
+            chapters << renderEpubChapter(document, index, language, outcome);
+        } else {
+            chapters << QStringLiteral(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!DOCTYPE html>\n"
+                "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>%1</title></head>"
+                "<body><h1>%1</h1></body></html>\n").arg(escapeHtml(title));
+        }
+    }
+    outcome.summary.pages = static_cast<int>(document.pages.size());
+
+    QStringList manifest;
+    QStringList spine;
+    manifest << QStringLiteral(
+        "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>");
+    manifest << QStringLiteral("<item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>");
+    for (int index = 0; index < chapters.size(); ++index) {
+        manifest << QStringLiteral(
+            "<item id=\"chapter%1\" href=\"chapter%1.xhtml\" media-type=\"application/xhtml+xml\"/>")
+                        .arg(index + 1);
+        spine << QStringLiteral("<itemref idref=\"chapter%1\"/>").arg(index + 1);
+    }
+
+    const QString identifier = QStringLiteral("urn:averunie:document:%1")
+                                   .arg(static_cast<qulonglong>(document.id));
+    const QString modified = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    QStringList opf;
+    opf << QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
+    opf << QStringLiteral("<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" "
+                          "unique-identifier=\"pub-id\" xml:lang=\"%1\">").arg(escapeHtml(language));
+    opf << QStringLiteral("<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">");
+    opf << QStringLiteral("<dc:identifier id=\"pub-id\">%1</dc:identifier>").arg(escapeHtml(identifier));
+    opf << QStringLiteral("<dc:title>%1</dc:title>").arg(escapeHtml(title));
+    opf << QStringLiteral("<dc:language>%1</dc:language>").arg(escapeHtml(language));
+    if (!document.metadata.author.isEmpty()) {
+        opf << QStringLiteral("<dc:creator>%1</dc:creator>").arg(escapeHtml(document.metadata.author));
+    }
+    opf << QStringLiteral("<meta property=\"dcterms:modified\">%1</meta>").arg(modified);
+    opf << QStringLiteral("</metadata>");
+    opf << QStringLiteral("<manifest>");
+    opf << manifest.join(QLatin1Char('\n'));
+    opf << QStringLiteral("</manifest>");
+    opf << QStringLiteral("<spine>");
+    opf << spine.join(QLatin1Char('\n'));
+    opf << QStringLiteral("</spine>");
+    opf << QStringLiteral("</package>");
+
+    QStringList navItems;
+    for (int index = 0; index < chapters.size(); ++index) {
+        navItems << QStringLiteral("<li><a href=\"chapter%1.xhtml\">Page %1</a></li>")
+                        .arg(index + 1);
+    }
+    QStringList nav;
+    nav << QStringLiteral("<?xml version=\"1.0\" encoding=\"utf-8\"?>");
+    nav << QStringLiteral("<!DOCTYPE html>");
+    nav << QStringLiteral("<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+                          "xmlns:epub=\"http://www.idpf.org/2007/ops\" lang=\"%1\" xml:lang=\"%1\">")
+               .arg(escapeHtml(language));
+    nav << QStringLiteral("<head><meta charset=\"utf-8\" /><title>Contents</title></head>");
+    nav << QStringLiteral("<body>");
+    nav << QStringLiteral("<nav epub:type=\"toc\" id=\"toc\"><h1>Contents</h1><ol>");
+    nav << navItems.join(QLatin1Char('\n'));
+    nav << QStringLiteral("</ol></nav>");
+    nav << QStringLiteral("</body>");
+    nav << QStringLiteral("</html>");
+
+    const QString container = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n"
+        "<rootfiles>\n"
+        "<rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>\n"
+        "</rootfiles>\n"
+        "</container>\n");
+
+    const QString style = QStringLiteral(
+        "body { font-family: serif; line-height: 1.5; margin: 1em; }\n"
+        "h1, h2, h3, h4, h5, h6 { font-family: sans-serif; }\n"
+        "table { border-collapse: collapse; margin: 1em 0; }\n"
+        "th, td { border: 1px solid #666; padding: 0.25em 0.5em; }\n"
+        "th { background: #eee; text-align: left; }\n"
+        "figure { margin: 1em 0; }\n"
+        ".footnote, .annotation { font-size: 0.9em; color: #444; }\n");
+
+    ZipWriter writer;
+    writer.addFile(QStringLiteral("mimetype"), QByteArray("application/epub+zip"), false);
+    writer.addFile(QStringLiteral("META-INF/container.xml"), container.toUtf8());
+    writer.addFile(QStringLiteral("OEBPS/content.opf"), opf.join(QLatin1Char('\n')).toUtf8());
+    writer.addFile(QStringLiteral("OEBPS/nav.xhtml"), nav.join(QLatin1Char('\n')).toUtf8());
+    writer.addFile(QStringLiteral("OEBPS/style.css"), style.toUtf8());
+    for (int index = 0; index < chapters.size(); ++index) {
+        writer.addFile(QStringLiteral("OEBPS/chapter%1.xhtml").arg(index + 1),
+                       chapters.at(index).toUtf8());
+    }
+    outcome.binary = writer.finish();
+    outcome.expectedRecords = chapters.size();
+
+    noteUnsupported(outcome.unsupported,
+                    QStringLiteral("Original page layout and styling"),
+                    QStringLiteral("The EPUB reflows structure and reading order; it does not preserve page geometry, fonts, or colors."));
+    if (!document.outline.empty()) {
+        noteUnsupported(outcome.unsupported,
+                        QStringLiteral("Document outline"),
+                        QStringLiteral("The outline and bookmarks were not included in the EPUB navigation."));
+    }
+    if (!document.formFields.isEmpty()) {
+        noteUnsupported(outcome.unsupported,
+                        QStringLiteral("Interactive form fields"),
+                        QStringLiteral("Form fields were not included in the EPUB export."));
+    }
+    if (!document.annotations.isEmpty()) {
+        noteUnsupported(outcome.unsupported,
+                        QStringLiteral("Annotation behavior"),
+                        QStringLiteral("Annotations were not included in the EPUB export."));
+    }
+    return outcome;
+}
+
+// ---------------------------------------------------------------------------
+// DOCX exporter
+// ---------------------------------------------------------------------------
+
+QString docxRun(const QString &text)
+{
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    QStringList runs;
+    for (qsizetype index = 0; index < lines.size(); ++index) {
+        if (index > 0) {
+            runs << QStringLiteral("<w:br/>");
+        }
+        runs << QStringLiteral("<w:t xml:space=\"preserve\">%1</w:t>")
+                    .arg(escapeHtml(lines.at(index)));
+    }
+    if (runs.isEmpty()) {
+        runs << QStringLiteral("<w:t xml:space=\"preserve\"></w:t>");
+    }
+    return QStringLiteral("<w:r>") + runs.join(QStringLiteral("")) + QStringLiteral("</w:r>");
+}
+
+QString docxParagraph(const QString &text, const QString &style = QString(), int listLevel = -1)
+{
+    QStringList properties;
+    if (!style.isEmpty()) {
+        properties << QStringLiteral("<w:pStyle w:val=\"%1\"/>").arg(style);
+    }
+    if (listLevel >= 0) {
+        properties << QStringLiteral(
+            "<w:numPr><w:ilvl w:val=\"%1\"/><w:numId w:val=\"1\"/></w:numPr>")
+                          .arg(qBound(0, listLevel, 8));
+    }
+    const QString paragraphProperties = properties.isEmpty()
+        ? QString()
+        : QStringLiteral("<w:pPr>") + properties.join(QStringLiteral(""))
+            + QStringLiteral("</w:pPr>");
+    return QStringLiteral("<w:p>") + paragraphProperties + docxRun(text)
+        + QStringLiteral("</w:p>");
+}
+
+QString docxTableCell(const TableCell *cell, RenderOutcome &outcome)
+{
+    QStringList properties;
+    if (cell != nullptr && (cell->rowSpan > 1 || cell->columnSpan > 1)) {
+        noteUnsupported(outcome.unsupported,
+                        QStringLiteral("Merged table cells"),
+                        QStringLiteral("Cell spans were flattened in the DOCX export."));
+        if (cell->columnSpan > 1) {
+            properties << QStringLiteral("<w:gridSpan w:val=\"%1\"/>").arg(cell->columnSpan);
+        }
+    }
+    QString content;
+    if (cell == nullptr || cell->text.isEmpty()) {
+        content = QStringLiteral("<w:p/>");
+    } else {
+        const QStringList lines = cell->text.split(QLatin1Char('\n'));
+        for (const QString &line : lines) {
+            content += docxParagraph(line);
+        }
+    }
+    const QString cellProperties = properties.isEmpty()
+        ? QString()
+        : QStringLiteral("<w:tcPr>") + properties.join(QStringLiteral(""))
+            + QStringLiteral("</w:tcPr>");
+    return QStringLiteral("<w:tc>") + cellProperties + content + QStringLiteral("</w:tc>");
+}
+
+QString docxTable(const Block &block, RenderOutcome &outcome)
+{
+    const int rows = tableRowCount(block.table);
+    const int columns = tableColumnCount(block.table);
+    if (rows == 0 || columns == 0) {
+        outcome.warnings << QStringLiteral("A table had no cells and was skipped in the DOCX export.");
+        return {};
+    }
+    bool headerOutsideFirstRow = false;
+    for (const TableCell &cell : block.table.cells) {
+        if (cell.header && cell.row != 0) {
+            headerOutsideFirstRow = true;
+            break;
+        }
+    }
+    if (headerOutsideFirstRow) {
+        noteUnsupported(outcome.unsupported,
+                        QStringLiteral("Table header placement"),
+                        QStringLiteral("Only the first DOCX table row is treated as a header row."));
+    }
+    QStringList rowsXml;
+    for (int row = 0; row < rows; ++row) {
+        QStringList cellsXml;
+        for (int column = 0; column < columns; ++column) {
+            cellsXml << docxTableCell(block.table.cell(row, column), outcome);
+        }
+        rowsXml << QStringLiteral("<w:tr>") + cellsXml.join(QStringLiteral(""))
+                       + QStringLiteral("</w:tr>");
+    }
+    QString grid;
+    const int columnWidth = qMax(1, 9000 / qMax(1, columns));
+    for (int column = 0; column < columns; ++column) {
+        grid += QStringLiteral("<w:gridCol w:w=\"%1\"/>").arg(columnWidth);
+    }
+    return QStringLiteral("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>")
+        + QStringLiteral("<w:tblGrid>") + grid + QStringLiteral("</w:tblGrid>")
+        + rowsXml.join(QStringLiteral("")) + QStringLiteral("</w:tbl>");
+}
+
+RenderOutcome renderDocx(const Document &document)
+{
+    RenderOutcome outcome;
+    QStringList body;
+    int generatedBlocks = 0;
+
+    for (const Page &page : document.pages) {
+        if (page.blocks.isEmpty() && !page.plainText.isEmpty()) {
+            body << docxParagraph(page.plainText);
+            ++generatedBlocks;
+            ++outcome.summary.blocks;
+            ++outcome.summary.paragraphs;
+        }
+        for (const Block &block : page.blocks) {
+            countBlock(outcome.summary, block);
+            switch (block.type) {
+            case BlockType::Heading: {
+                int level = block.headingLevel;
+                if (level < 1 || level > 6) {
+                    level = 2;
+                    outcome.warnings << QStringLiteral(
+                        "A heading had no valid level and was exported as level 2.");
+                }
+                body << docxParagraph(blockText(block),
+                                      QStringLiteral("Heading%1").arg(level));
+                ++generatedBlocks;
+                break;
+            }
+            case BlockType::Paragraph:
+                body << docxParagraph(blockText(block));
+                ++generatedBlocks;
+                break;
+            case BlockType::List:
+                if (block.listItems.isEmpty()) {
+                    body << docxParagraph(blockText(block), QString(), 0);
+                    ++generatedBlocks;
+                } else {
+                    for (const ListItem &item : block.listItems) {
+                        body << docxParagraph(listItemText(item), QString(), item.level);
+                        ++generatedBlocks;
+                    }
+                }
+                break;
+            case BlockType::Table: {
+                if (!block.table.caption.isEmpty()) {
+                    body << docxParagraph(block.table.caption);
+                    ++generatedBlocks;
+                }
+                const QString tableXml = docxTable(block, outcome);
+                if (!tableXml.isEmpty()) {
+                    body << tableXml;
+                    ++generatedBlocks;
+                }
+                break;
+            }
+            case BlockType::Image: {
+                QString alt = block.image.altText;
+                if (alt.isEmpty()) {
+                    alt = blockText(block);
+                    if (alt.isEmpty()) {
+                        alt = QStringLiteral("no alternative text");
+                    }
+                    outcome.warnings << QStringLiteral(
+                        "An image has no alternative text; a placeholder was exported.");
+                }
+                body << docxParagraph(QStringLiteral("[Image: %1]").arg(alt));
+                ++generatedBlocks;
+                noteUnsupported(outcome.unsupported,
+                                QStringLiteral("Embedded image data"),
+                                QStringLiteral("Only the image reference and alternative text were exported, not the image bytes."));
+                QString source = block.image.sourceReference;
+                if (source.isEmpty()) {
+                    source = block.sourceReference;
+                }
+                if (!source.isEmpty()) {
+                    body << docxParagraph(source);
+                    ++generatedBlocks;
+                }
+                break;
+            }
+            case BlockType::Link: {
+                const QString uri = cleanUri(block.link.uri, outcome.warnings);
+                const QString label = block.link.label.isEmpty() ? blockText(block)
+                                                                : block.link.label;
+                body << docxParagraph(uri.isEmpty() ? label
+                                                    : QStringLiteral("%1 (%2)").arg(label, uri));
+                ++generatedBlocks;
+                noteUnsupported(outcome.unsupported,
+                                QStringLiteral("Hyperlink target"),
+                                QStringLiteral("Link text was exported as plain text without a hyperlink relationship."));
+                break;
+            }
+            case BlockType::Footnote:
+                body << docxParagraph(QStringLiteral("[Footnote] ") + blockText(block));
+                ++generatedBlocks;
+                break;
+            case BlockType::Caption:
+                body << docxParagraph(blockText(block));
+                ++generatedBlocks;
+                break;
+            case BlockType::Formula:
+                noteUnsupported(outcome.unsupported,
+                                QStringLiteral("Mathematical structure"),
+                                QStringLiteral("Formula text was preserved without its mathematical markup."));
+                body << docxParagraph(blockText(block));
+                ++generatedBlocks;
+                break;
+            case BlockType::FormField:
+                noteUnsupported(outcome.unsupported,
+                                QStringLiteral("Interactive form fields"),
+                                QStringLiteral("Form field behavior was not exported; only its text was written."));
+                body << docxParagraph(blockText(block));
+                ++generatedBlocks;
+                break;
+            case BlockType::Annotation:
+                noteUnsupported(outcome.unsupported,
+                                QStringLiteral("Annotation behavior"),
+                                QStringLiteral("Annotation text was exported without its interactive behavior or geometry."));
+                body << docxParagraph(blockText(block));
+                ++generatedBlocks;
+                break;
+            case BlockType::Separator:
+                body << docxParagraph(QStringLiteral("---"));
+                ++generatedBlocks;
+                break;
+            }
+        }
+    }
+    if (body.isEmpty()) {
+        body << QStringLiteral("<w:p/>");
+        ++generatedBlocks;
+    }
+    outcome.summary.pages = static_cast<int>(document.pages.size());
+    outcome.expectedRecords = generatedBlocks;
+
+    QStringList documentXml;
+    documentXml << QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+    documentXml << QStringLiteral(
+        "<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\" "
+        "xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\">");
+    documentXml << QStringLiteral("<w:body>");
+    documentXml << body.join(QLatin1Char('\n'));
+    documentXml << QStringLiteral(
+        "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/>"
+        "<w:pgMar w:top=\"1134\" w:right=\"1134\" w:bottom=\"1134\" w:left=\"1134\" "
+        "w:header=\"709\" w:footer=\"709\" w:gutter=\"0\"/></w:sectPr>");
+    documentXml << QStringLiteral("</w:body>");
+    documentXml << QStringLiteral("</w:document>");
+
+    QStringList styles;
+    styles << QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+    styles << QStringLiteral("<w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
+    styles << QStringLiteral(
+        "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/>"
+        "<w:sz w:val=\"22\"/></w:rPr></w:rPrDefault></w:docDefaults>");
+    styles << QStringLiteral(
+        "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">"
+        "<w:name w:val=\"Normal\"/></w:style>");
+    for (int level = 1; level <= 6; ++level) {
+        styles << QStringLiteral(
+            "<w:style w:type=\"paragraph\" w:styleId=\"Heading%1\">"
+            "<w:name w:val=\"heading %1\"/><w:basedOn w:val=\"Normal\"/>"
+            "<w:next w:val=\"Normal\"/><w:pPr><w:outlineLvl w:val=\"%2\"/></w:pPr>"
+            "<w:rPr><w:b/><w:sz w:val=\"%3\"/></w:rPr></w:style>")
+                       .arg(level)
+                       .arg(level - 1)
+                       .arg(32 - (level - 1) * 2);
+    }
+    styles << QStringLiteral("</w:styles>");
+
+    QStringList numbering;
+    numbering << QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+    numbering << QStringLiteral("<w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">");
+    numbering << QStringLiteral("<w:abstractNum w:abstractNumId=\"0\">");
+    for (int level = 0; level <= 8; ++level) {
+        numbering << QStringLiteral(
+            "<w:lvl w:ilvl=\"%1\"><w:start w:val=\"1\"/><w:numFmt w:val=\"bullet\"/>"
+            "<w:lvlText w:val=\"\u2022\"/><w:lvlJc w:val=\"left\"/></w:lvl>").arg(level);
+    }
+    numbering << QStringLiteral("</w:abstractNum>");
+    numbering << QStringLiteral("<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
+    numbering << QStringLiteral("</w:numbering>");
+
+    const Metadata &metadata = document.metadata;
+    const QString created = metadata.created.isValid()
+        ? metadata.created.toUTC().toString(Qt::ISODate)
+        : QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
+    const QString modified = metadata.modified.isValid()
+        ? metadata.modified.toUTC().toString(Qt::ISODate)
+        : created;
+    QStringList core;
+    core << QStringLiteral("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
+    core << QStringLiteral(
+        "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
+        "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+        "xmlns:dcterms=\"http://purl.org/dc/terms/\" "
+        "xmlns:dcmitype=\"http://purl.org/dc/dcmitype/\" "
+        "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">");
+    core << QStringLiteral("<dc:title>%1</dc:title>").arg(escapeHtml(documentTitleOf(document)));
+    if (!metadata.author.isEmpty()) {
+        core << QStringLiteral("<dc:creator>%1</dc:creator>").arg(escapeHtml(metadata.author));
+    }
+    if (!metadata.subject.isEmpty()) {
+        core << QStringLiteral("<dc:subject>%1</dc:subject>").arg(escapeHtml(metadata.subject));
+    }
+    if (!metadata.keywords.isEmpty()) {
+        core << QStringLiteral("<cp:keywords>%1</cp:keywords>").arg(escapeHtml(metadata.keywords));
+    }
+    core << QStringLiteral("<dc:language>%1</dc:language>").arg(escapeHtml(documentLanguageOf(document)));
+    core << QStringLiteral("<dcterms:created xsi:type=\"dcterms:W3CDTF\">%1</dcterms:created>").arg(created);
+    core << QStringLiteral("<dcterms:modified xsi:type=\"dcterms:W3CDTF\">%1</dcterms:modified>").arg(modified);
+    core << QStringLiteral("</cp:coreProperties>");
+
+    const QString contentTypes = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+        "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n"
+        "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\n"
+        "<Default Extension=\"xml\" ContentType=\"application/xml\"/>\n"
+        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n"
+        "<Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\n"
+        "<Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\n"
+        "<Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>\n"
+        "</Types>\n");
+
+    const QString rootRelationships = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\n"
+        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" Target=\"docProps/core.xml\"/>\n"
+        "</Relationships>\n");
+
+    const QString documentRelationships = QStringLiteral(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+        "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n"
+        "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\n"
+        "<Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering\" Target=\"numbering.xml\"/>\n"
+        "</Relationships>\n");
+
+    ZipWriter writer;
+    writer.addFile(QStringLiteral("[Content_Types].xml"), contentTypes.toUtf8());
+    writer.addFile(QStringLiteral("_rels/.rels"), rootRelationships.toUtf8());
+    writer.addFile(QStringLiteral("word/document.xml"),
+                   documentXml.join(QLatin1Char('\n')).toUtf8());
+    writer.addFile(QStringLiteral("word/styles.xml"), styles.join(QLatin1Char('\n')).toUtf8());
+    writer.addFile(QStringLiteral("word/numbering.xml"), numbering.join(QLatin1Char('\n')).toUtf8());
+    writer.addFile(QStringLiteral("word/_rels/document.xml.rels"),
+                   documentRelationships.toUtf8());
+    writer.addFile(QStringLiteral("docProps/core.xml"), core.join(QLatin1Char('\n')).toUtf8());
+    outcome.binary = writer.finish();
+
+    noteUnsupported(outcome.unsupported,
+                    QStringLiteral("Original page layout and styling"),
+                    QStringLiteral("The DOCX preserves structure and reading order, not page geometry, fonts, or colors."));
+    return outcome;
+}
+
+// ---------------------------------------------------------------------------
+// PDF exporter
+// ---------------------------------------------------------------------------
+
+class PdfRenderer
+{
+public:
+    PdfRenderer(QPainter &painter, QPdfWriter &writer, RenderOutcome &outcome)
+        : m_painter(painter)
+        , m_writer(writer)
+        , m_outcome(outcome)
+    {
+        m_content = QRectF(0, 0, writer.width(), writer.height()).adjusted(40, 40, -40, -40);
+        m_y = m_content.top();
+        m_baseFont = painter.font();
+        m_baseFont.setPointSizeF(10.0);
+    }
+
+    void render(const Document &document)
+    {
+        for (const Page &page : document.pages) {
+            if (page.blocks.isEmpty() && !page.plainText.isEmpty()) {
+                drawText(page.plainText, m_baseFont, Qt::black);
+                ++m_outcome.summary.blocks;
+                ++m_outcome.summary.paragraphs;
+            }
+            for (const Block &block : page.blocks) {
+                countBlock(m_outcome.summary, block);
+                renderBlock(block);
+            }
+        }
+        m_outcome.summary.pages = static_cast<int>(document.pages.size());
+        noteUnsupported(m_outcome.unsupported,
+                        QStringLiteral("Original page layout and styling"),
+                        QStringLiteral("The PDF is re-rendered from structure; source page geometry, fonts, and colors are not reproduced."));
+        if (!document.outline.empty()) {
+            noteUnsupported(m_outcome.unsupported,
+                            QStringLiteral("Document outline"),
+                            QStringLiteral("Outline bookmarks were not included in the PDF export."));
+        }
+        if (!document.formFields.isEmpty()) {
+            noteUnsupported(m_outcome.unsupported,
+                            QStringLiteral("Interactive form fields"),
+                            QStringLiteral("Form fields were not included in the PDF export."));
+        }
+        if (!document.annotations.isEmpty()) {
+            noteUnsupported(m_outcome.unsupported,
+                            QStringLiteral("Annotation behavior"),
+                            QStringLiteral("Annotations were not included in the PDF export."));
+        }
+    }
+
+private:
+    void ensureSpace(qreal height)
+    {
+        if (m_y + height > m_content.bottom() && m_y > m_content.top()) {
+            m_writer.newPage();
+            m_y = m_content.top();
+        }
+    }
+
+    qreal drawText(const QString &text, const QFont &font, const QColor &color,
+                   qreal indent = 0.0, const QString &marker = QString())
+    {
+        const qreal startY = m_y;
+        const qreal width = qMax(20.0, m_content.width() - indent);
+        m_painter.setFont(font);
+        m_painter.setPen(color);
+        bool firstLine = true;
+        const QStringList paragraphs = text.split(QLatin1Char('\n'));
+        for (const QString &paragraph : paragraphs) {
+            if (paragraph.isEmpty()) {
+                const qreal height = QFontMetricsF(font).height();
+                ensureSpace(height);
+                m_y += height;
+                firstLine = false;
+                continue;
+            }
+            QTextLayout layout(paragraph, font);
+            QTextOption option;
+            option.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+            layout.setTextOption(option);
+            layout.beginLayout();
+            while (true) {
+                QTextLine line = layout.createLine();
+                if (!line.isValid()) {
+                    break;
+                }
+                line.setLineWidth(width);
+                const qreal height = line.height();
+                ensureSpace(height);
+                if (firstLine && !marker.isEmpty()) {
+                    m_painter.drawText(QPointF(m_content.left() + indent - 18.0,
+                                               m_y + line.ascent()),
+                                       marker);
+                    firstLine = false;
+                }
+                line.draw(&m_painter, QPointF(m_content.left() + indent, m_y));
+                m_y += height;
+            }
+            layout.endLayout();
+        }
+        m_y += 4.0;
+        return m_y - startY;
+    }
+
+    void renderBlock(const Block &block)
+    {
+        switch (block.type) {
+        case BlockType::Heading: {
+            QFont font = m_baseFont;
+            font.setBold(true);
+            font.setPointSizeF(qMax(13.0, 22.0 - 2.0 * qBound(1, block.headingLevel, 6)));
+            m_y += 6.0;
+            drawText(blockText(block), font, Qt::black);
+            m_y += 2.0;
+            break;
+        }
+        case BlockType::Paragraph:
+            drawText(blockText(block), m_baseFont, Qt::black);
+            break;
+        case BlockType::List:
+            if (block.listItems.isEmpty()) {
+                drawText(blockText(block), m_baseFont, Qt::black, 12.0, QStringLiteral("-"));
+            } else {
+                for (const ListItem &item : block.listItems) {
+                    const QString marker = item.marker.isEmpty() ? QStringLiteral("-")
+                                                                : item.marker;
+                    drawText(listItemText(item), m_baseFont, Qt::black,
+                             12.0 + 16.0 * qMax(0, item.level), marker);
+                }
+            }
+            m_y += 2.0;
+            break;
+        case BlockType::Table:
+            renderTable(block);
+            break;
+        case BlockType::Image: {
+            QString alt = block.image.altText;
+            if (alt.isEmpty()) {
+                alt = blockText(block);
+                if (alt.isEmpty()) {
+                    alt = QStringLiteral("no alternative text");
+                }
+                m_outcome.warnings << QStringLiteral(
+                    "An image has no alternative text; a placeholder was exported.");
+            }
+            QFont font = m_baseFont;
+            font.setItalic(true);
+            drawText(QStringLiteral("[Image: %1]").arg(alt), font, QColor(80, 80, 80));
+            QString source = block.image.sourceReference;
+            if (source.isEmpty()) {
+                source = block.sourceReference;
+            }
+            if (!source.isEmpty()) {
+                QFont small = m_baseFont;
+                small.setPointSizeF(8.0);
+                drawText(source, small, QColor(110, 110, 110), 12.0);
+            }
+            noteUnsupported(m_outcome.unsupported,
+                            QStringLiteral("Embedded image data"),
+                            QStringLiteral("Only the image reference and alternative text were exported, not the image bytes."));
+            break;
+        }
+        case BlockType::Link: {
+            const QString uri = cleanUri(block.link.uri, m_outcome.warnings);
+            const QString label = block.link.label.isEmpty() ? blockText(block)
+                                                            : block.link.label;
+            drawText(uri.isEmpty() ? label : QStringLiteral("%1 (%2)").arg(label, uri),
+                     m_baseFont, QColor(0, 0, 160));
+            break;
+        }
+        case BlockType::Footnote: {
+            QFont font = m_baseFont;
+            font.setPointSizeF(8.5);
+            drawText(QStringLiteral("Footnote: ") + blockText(block), font, QColor(70, 70, 70));
+            break;
+        }
+        case BlockType::Caption: {
+            QFont font = m_baseFont;
+            font.setItalic(true);
+            drawText(blockText(block), font, QColor(60, 60, 60));
+            break;
+        }
+        case BlockType::Formula:
+            noteUnsupported(m_outcome.unsupported,
+                            QStringLiteral("Mathematical structure"),
+                            QStringLiteral("Formula text was preserved without its mathematical markup."));
+            drawText(blockText(block), m_baseFont, Qt::black);
+            break;
+        case BlockType::FormField:
+            noteUnsupported(m_outcome.unsupported,
+                            QStringLiteral("Interactive form fields"),
+                            QStringLiteral("Form field behavior was not exported; only its text was written."));
+            drawText(QStringLiteral("[Form field] ") + blockText(block), m_baseFont, Qt::black);
+            break;
+        case BlockType::Annotation:
+            noteUnsupported(m_outcome.unsupported,
+                            QStringLiteral("Annotation behavior"),
+                            QStringLiteral("Annotation text was exported without its interactive behavior or geometry."));
+            drawText(QStringLiteral("[Annotation] ") + blockText(block), m_baseFont,
+                     QColor(70, 70, 70));
+            break;
+        case BlockType::Separator:
+            ensureSpace(12.0);
+            m_painter.setPen(QColor(120, 120, 120));
+            m_painter.drawLine(QPointF(m_content.left(), m_y),
+                               QPointF(m_content.right(), m_y));
+            m_y += 12.0;
+            break;
+        }
+    }
+
+    void renderTable(const Block &block)
+    {
+        const TableData &table = block.table;
+        const int rows = tableRowCount(table);
+        const int columns = tableColumnCount(table);
+        if (rows == 0 || columns == 0) {
+            m_outcome.warnings << QStringLiteral("A table had no cells and was skipped.");
+            return;
+        }
+        if (!table.caption.isEmpty()) {
+            QFont captionFont = m_baseFont;
+            captionFont.setItalic(true);
+            drawText(table.caption, captionFont, QColor(60, 60, 60));
+        }
+        QFont cellFont = m_baseFont;
+        cellFont.setPointSizeF(8.5);
+        QFont headerFont = cellFont;
+        headerFont.setBold(true);
+        const qreal columnWidth = m_content.width() / columns;
+        const QFontMetricsF metrics(cellFont);
+        bool hasHeader = false;
+        for (int row = 0; row < rows; ++row) {
+            qreal rowHeight = metrics.height() + 6.0;
+            for (int column = 0; column < columns; ++column) {
+                const TableCell *cell = table.cell(row, column);
+                if (cell == nullptr) {
+                    continue;
+                }
+                if (cell->header) {
+                    hasHeader = true;
+                }
+                if (cell->rowSpan > 1 || cell->columnSpan > 1) {
+                    noteUnsupported(m_outcome.unsupported,
+                                    QStringLiteral("Merged table cells"),
+                                    QStringLiteral("Cell spans were drawn as separate cells in the PDF export."));
+                }
+                const QRectF textRect(0, 0, columnWidth - 6.0, 100000.0);
+                rowHeight = qMax(rowHeight, metrics.boundingRect(
+                    textRect, Qt::TextWordWrap, cell->text).height() + 6.0);
+            }
+            rowHeight = qMin(rowHeight, m_content.height());
+            ensureSpace(rowHeight);
+            for (int column = 0; column < columns; ++column) {
+                const QRectF cellRect(m_content.left() + column * columnWidth, m_y,
+                                      columnWidth, rowHeight);
+                const TableCell *cell = table.cell(row, column);
+                if (cell != nullptr && cell->header) {
+                    m_painter.fillRect(cellRect, QColor(235, 235, 235));
+                }
+                m_painter.setPen(QColor(120, 120, 120));
+                m_painter.drawRect(cellRect);
+                if (cell != nullptr && !cell->text.isEmpty()) {
+                    m_painter.setFont(cell->header ? headerFont : cellFont);
+                    m_painter.setPen(Qt::black);
+                    m_painter.drawText(cellRect.adjusted(3, 3, -3, -3),
+                                       Qt::TextWordWrap | Qt::AlignTop, cell->text);
+                }
+            }
+            m_y += rowHeight;
+        }
+        if (!hasHeader) {
+            m_outcome.warnings << QStringLiteral(
+                "A table has no header cells; screen readers cannot announce row or column names.");
+        }
+        m_y += 4.0;
+    }
+
+    QPainter &m_painter;
+    QPdfWriter &m_writer;
+    RenderOutcome &m_outcome;
+    QRectF m_content;
+    qreal m_y = 0.0;
+    QFont m_baseFont;
+};
+
+RenderOutcome renderPdf(const Document &document)
+{
+    RenderOutcome outcome;
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    {
+        QPdfWriter writer(&buffer);
+        writer.setResolution(72);
+        writer.setPageSize(QPageSize(QPageSize::A4));
+        writer.setTitle(documentTitleOf(document));
+        writer.setCreator(QStringLiteral("Averunie"));
+        QPainter painter;
+        if (!painter.begin(&writer)) {
+            outcome.error = QStringLiteral("Could not start the PDF renderer.");
+            return outcome;
+        }
+        PdfRenderer renderer(painter, writer, outcome);
+        renderer.render(document);
+        painter.end();
+    }
+    buffer.close();
+    outcome.binary = buffer.data();
+    if (outcome.binary.isEmpty()) {
+        outcome.error = QStringLiteral("The PDF renderer produced no output.");
+    }
+    return outcome;
+}
+
 RenderOutcome render(const Document &document, ExportFormat format)
 {
     switch (format) {
@@ -1156,6 +2315,12 @@ RenderOutcome render(const Document &document, ExportFormat format)
         return renderJson(document);
     case ExportFormat::AccessibilityReport:
         return renderReport(document);
+    case ExportFormat::Pdf:
+        return renderPdf(document);
+    case ExportFormat::Epub:
+        return renderEpub(document);
+    case ExportFormat::Docx:
+        return renderDocx(document);
     }
     return {};
 }
@@ -1189,6 +2354,31 @@ int countCsvRecords(const QString &content)
         ++records;
     }
     return records;
+}
+
+int countDocxBlocks(const QByteArray &xml, bool &ok)
+{
+    QXmlStreamReader reader(xml);
+    int blocks = 0;
+    int tableDepth = 0;
+    while (!reader.atEnd()) {
+        reader.readNext();
+        if (reader.isStartElement()) {
+            const auto name = reader.name();
+            if (name == QLatin1String("tbl")) {
+                if (tableDepth == 0) {
+                    ++blocks;
+                }
+                ++tableDepth;
+            } else if (name == QLatin1String("p") && tableDepth == 0) {
+                ++blocks;
+            }
+        } else if (reader.isEndElement() && reader.name() == QLatin1String("tbl")) {
+            --tableDepth;
+        }
+    }
+    ok = !reader.hasError();
+    return blocks;
 }
 
 ValidationStatus validateOutput(const QString &path, ExportFormat format,
@@ -1263,6 +2453,124 @@ ValidationStatus validateOutput(const QString &path, ExportFormat format,
         }
         break;
     }
+    case ExportFormat::Pdf: {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            status.failures << QStringLiteral("The PDF output could not be read back.");
+            break;
+        }
+        const QByteArray data = file.readAll();
+        if (!data.startsWith("%PDF-")) {
+            status.failures << QStringLiteral("The output does not start with a PDF header.");
+        } else {
+            status.checks << QStringLiteral("The output starts with a PDF header.");
+        }
+#if defined(AVERUNIE_HAVE_QT_PDF)
+        QPdfDocument pdf;
+        const QPdfDocument::Error error = pdf.load(path);
+        if (error != QPdfDocument::Error::None) {
+            status.failures << QStringLiteral("The PDF could not be reopened (error %1).")
+                                   .arg(static_cast<int>(error));
+        } else if (pdf.pageCount() < 1) {
+            status.failures << QStringLiteral("The PDF contains no pages.");
+        } else {
+            status.checks << QStringLiteral("The PDF reopened with %1 page(s).")
+                                 .arg(pdf.pageCount());
+        }
+#endif
+        break;
+    }
+    case ExportFormat::Epub: {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            status.failures << QStringLiteral("The EPUB output could not be read back.");
+            break;
+        }
+        QVector<ZipReadEntry> entries;
+        QString error;
+        if (!readZipArchive(file.readAll(), entries, error)) {
+            status.failures << QStringLiteral("The EPUB package could not be reopened: %1")
+                                   .arg(error);
+            break;
+        }
+        status.checks << QStringLiteral("The EPUB package reopened as a ZIP archive.");
+        if (entries.isEmpty() || entries.first().name != QStringLiteral("mimetype")) {
+            status.failures << QStringLiteral("The first EPUB entry is not \"mimetype\".");
+        } else if (entries.first().method != 0) {
+            status.failures << QStringLiteral("The EPUB mimetype entry is compressed.");
+        } else if (entries.first().data != QByteArray("application/epub+zip")) {
+            status.failures << QStringLiteral("The EPUB mimetype entry has the wrong value.");
+        } else {
+            status.checks << QStringLiteral(
+                "The EPUB mimetype entry is first, stored, and correct.");
+        }
+        const QStringList required{
+            QStringLiteral("META-INF/container.xml"),
+            QStringLiteral("OEBPS/content.opf"),
+            QStringLiteral("OEBPS/nav.xhtml"),
+            QStringLiteral("OEBPS/style.css"),
+            QStringLiteral("OEBPS/chapter1.xhtml")};
+        for (const QString &name : required) {
+            const ZipReadEntry *entry = findZipEntry(entries, name);
+            if (entry == nullptr) {
+                status.failures << QStringLiteral("The EPUB package is missing \"%1\".")
+                                       .arg(name);
+            } else {
+                status.checks << QStringLiteral("The EPUB package contains \"%1\".")
+                                     .arg(name);
+            }
+        }
+        const ZipReadEntry *chapter = findZipEntry(entries, QStringLiteral("OEBPS/chapter1.xhtml"));
+        if (chapter != nullptr && !chapter->data.contains("</html>")) {
+            status.failures << QStringLiteral("The first EPUB chapter is incomplete.");
+        }
+        break;
+    }
+    case ExportFormat::Docx: {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            status.failures << QStringLiteral("The DOCX output could not be read back.");
+            break;
+        }
+        QVector<ZipReadEntry> entries;
+        QString error;
+        if (!readZipArchive(file.readAll(), entries, error)) {
+            status.failures << QStringLiteral("The DOCX package could not be reopened: %1")
+                                   .arg(error);
+            break;
+        }
+        status.checks << QStringLiteral("The DOCX package reopened as a ZIP archive.");
+        const QStringList required{
+            QStringLiteral("[Content_Types].xml"),
+            QStringLiteral("_rels/.rels"),
+            QStringLiteral("word/document.xml"),
+            QStringLiteral("docProps/core.xml")};
+        for (const QString &name : required) {
+            if (findZipEntry(entries, name) == nullptr) {
+                status.failures << QStringLiteral("The DOCX package is missing \"%1\".")
+                                       .arg(name);
+            } else {
+                status.checks << QStringLiteral("The DOCX package contains \"%1\".")
+                                     .arg(name);
+            }
+        }
+        const ZipReadEntry *documentEntry = findZipEntry(entries, QStringLiteral("word/document.xml"));
+        if (documentEntry != nullptr) {
+            bool ok = false;
+            const int blocks = countDocxBlocks(documentEntry->data, ok);
+            if (!ok) {
+                status.failures << QStringLiteral("word/document.xml is not well-formed XML.");
+            } else if (blocks != outcome.expectedRecords) {
+                status.failures << QStringLiteral("Expected %1 DOCX block(s) but found %2.")
+                                       .arg(outcome.expectedRecords)
+                                       .arg(blocks);
+            } else {
+                status.checks << QStringLiteral("word/document.xml contains %1 block(s).")
+                                     .arg(blocks);
+            }
+        }
+        break;
+    }
     case ExportFormat::PlainText:
     case ExportFormat::Markdown:
     case ExportFormat::AccessibilityReport:
@@ -1324,8 +2632,15 @@ ExportResult DocumentExporter::exportDocument(const Document &document,
         return result;
     }
 
+    const bool textOutput = outcome.binary.isEmpty();
+    const QByteArray bytes = textOutput ? outcome.content.toUtf8() : outcome.binary;
+
     QSaveFile file(outputPath);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Text)) {
+    QIODevice::OpenMode mode = QIODevice::WriteOnly;
+    if (textOutput) {
+        mode |= QIODevice::Text;
+    }
+    if (!file.open(mode)) {
         const QString message = QStringLiteral("Could not open the output file: %1")
                                     .arg(file.errorString());
         result.warnings << message;
@@ -1333,7 +2648,6 @@ ExportResult DocumentExporter::exportDocument(const Document &document,
         return result;
     }
 
-    const QByteArray bytes = outcome.content.toUtf8();
     const qint64 written = file.write(bytes);
     if (written != static_cast<qint64>(bytes.size())) {
         const QString message = QStringLiteral("Could not write the output file: %1")
@@ -1370,6 +2684,9 @@ QString DocumentExporter::defaultExtension(ExportFormat format)
     case ExportFormat::Csv: return QStringLiteral("csv");
     case ExportFormat::Json: return QStringLiteral("json");
     case ExportFormat::AccessibilityReport: return QStringLiteral("md");
+    case ExportFormat::Pdf: return QStringLiteral("pdf");
+    case ExportFormat::Epub: return QStringLiteral("epub");
+    case ExportFormat::Docx: return QStringLiteral("docx");
     }
     return QStringLiteral("txt");
 }
@@ -1384,6 +2701,9 @@ QString DocumentExporter::formatName(ExportFormat format)
     case ExportFormat::Json: return QStringLiteral("JSON");
     case ExportFormat::AccessibilityReport:
         return QStringLiteral("Accessibility and processing report");
+    case ExportFormat::Pdf: return QStringLiteral("PDF");
+    case ExportFormat::Epub: return QStringLiteral("EPUB");
+    case ExportFormat::Docx: return QStringLiteral("Word document (DOCX)");
     }
     return QStringLiteral("Plain text");
 }
