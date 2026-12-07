@@ -1,5 +1,7 @@
 #include "PdfToolsPage.h"
 
+#include "PagePreviewDialog.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -13,6 +15,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QLocale>
+#include <QMap>
 #include <QMetaObject>
 #include <QProgressBar>
 #include <QPushButton>
@@ -67,6 +70,38 @@ QWidget *cropMarginRow(QDoubleSpinBox *&left, QDoubleSpinBox *&top,
     right = spins.at(2);
     bottom = spins.at(3);
     return row;
+}
+
+PreviewSource previewSource(const QString &path)
+{
+    return {path, QFileInfo(path).fileName()};
+}
+
+QString previewPageText(int zeroBasedPage)
+{
+    return QStringLiteral("p. %1").arg(zeroBasedPage + 1);
+}
+
+void appendPreviewPage(PagePreviewModel &model, int source, int page, const QString &suffix = {})
+{
+    PreviewPage entry;
+    entry.source = source;
+    entry.page = page;
+    entry.label = suffix.isEmpty()
+                      ? previewPageText(page)
+                      : QStringLiteral("%1 (%2)").arg(previewPageText(page), suffix);
+    model.pages.append(entry);
+}
+
+void appendBlankPages(PagePreviewModel &model, int count)
+{
+    for (int index = 0; index < count; ++index) {
+        PreviewPage entry;
+        entry.source = -1;
+        entry.label = count > 1 ? QStringLiteral("Blank page %1").arg(index + 1)
+                                : QStringLiteral("Blank page");
+        model.pages.append(entry);
+    }
 }
 
 } // namespace
@@ -568,6 +603,8 @@ void PdfToolsPage::runPageOperation()
     }
 
     std::function<Result<QStringList>()> action;
+    PagePreviewModel preview;
+    bool previewReady = false;
 
     if (operation == PageOperation::Merge) {
         MergeRequest request;
@@ -577,6 +614,34 @@ void PdfToolsPage::runPageOperation()
             showError(status.error());
             return;
         }
+
+        preview.title = QStringLiteral("Merge preview");
+        int total = 0;
+        for (int index = 0; index < inputs.size(); ++index) {
+            const QString &path = inputs.at(index);
+            preview.sources.append(previewSource(path));
+            const Result<int> count = PdfOperations::isAvailable()
+                                          ? PdfOperations::pageCount(path)
+                                          : pageCountFor(path);
+            if (!count) {
+                preview.details << QStringLiteral("%1: %2")
+                                       .arg(QFileInfo(path).fileName(), count.error().message);
+                continue;
+            }
+            for (int page = 0; page < *count; ++page) {
+                PreviewPage entry;
+                entry.source = index;
+                entry.page = page;
+                entry.label = QStringLiteral("%1 · %2")
+                                  .arg(QFileInfo(path).fileName(), previewPageText(page));
+                preview.pages.append(entry);
+            }
+            total += *count;
+        }
+        preview.summary = QStringLiteral("%1 files, %2 pages, in input order.")
+                              .arg(inputs.size())
+                              .arg(total);
+        previewReady = true;
         action = [this, request] { return filesAfter(m_operations.merge(request), request.outputPath); };
     } else {
         const QString input = inputs.first();
@@ -591,6 +656,34 @@ void PdfToolsPage::runPageOperation()
                 showError(status.error());
                 return;
             }
+
+            preview.title = QStringLiteral("Split preview");
+            preview.sources.append(previewSource(input));
+            const Result<int> count = pageCountFor(input);
+            if (count) {
+                int file = 1;
+                for (int page = 0; page < *count; ++page) {
+                    if (page > 0 && page % request.pagesPerFile == 0) {
+                        ++file;
+                    }
+                    PreviewPage entry;
+                    entry.source = 0;
+                    entry.page = page;
+                    entry.label = QStringLiteral("File %1 · %2")
+                                      .arg(file)
+                                      .arg(previewPageText(page % request.pagesPerFile));
+                    preview.pages.append(entry);
+                }
+                preview.summary = QStringLiteral("%1 pages into %2 files of at most %3 pages.")
+                                      .arg(*count)
+                                      .arg(file)
+                                      .arg(request.pagesPerFile);
+            } else {
+                preview.summary = QStringLiteral("Page count could not be read: %1")
+                                      .arg(count.error().message);
+                preview.details << count.error().detail;
+            }
+            previewReady = true;
             action = [this, request] { return m_operations.split(request); };
         } else if (operation == PageOperation::Reorder) {
             const auto order = parsePageNumbers(m_reorderOrder->text());
@@ -606,6 +699,19 @@ void PdfToolsPage::runPageOperation()
                 showError(status.error());
                 return;
             }
+
+            preview.title = QStringLiteral("Reorder preview");
+            preview.sources.append(previewSource(input));
+            for (const int page : *order) {
+                appendPreviewPage(preview, 0, page - 1);
+            }
+            preview.summary = QStringLiteral("%1 pages in the requested order.").arg(order->size());
+            if (const Result<int> count = pageCountFor(input); count && order->size() != *count) {
+                preview.details << QStringLiteral("The order lists %1 of %2 pages.")
+                                       .arg(order->size())
+                                       .arg(*count);
+            }
+            previewReady = true;
             action = [this, request] { return filesAfter(m_operations.reorder(request), request.outputPath); };
         } else if (operation == PageOperation::InsertBlank) {
             const auto positions = parsePageNumbers(m_insertPositions->text());
@@ -622,6 +728,33 @@ void PdfToolsPage::runPageOperation()
                 showError(status.error());
                 return;
             }
+
+            preview.title = QStringLiteral("Insert blank pages preview");
+            preview.sources.append(previewSource(input));
+            const Result<int> count = pageCountFor(input);
+            if (count) {
+                QMap<int, int> insertAt;
+                for (const int position : *positions) {
+                    if (position <= *count + 1) {
+                        insertAt[position] += request.count;
+                    } else {
+                        preview.details << QStringLiteral("Page %1 is out of bounds; the document has %2 pages.")
+                                               .arg(position)
+                                               .arg(*count);
+                    }
+                }
+                for (int page = 1; page <= *count; ++page) {
+                    appendBlankPages(preview, insertAt.value(page));
+                    appendPreviewPage(preview, 0, page - 1);
+                }
+                appendBlankPages(preview, insertAt.value(*count + 1));
+                preview.summary = QStringLiteral("%1 pages plus the inserted blank pages.").arg(*count);
+            } else {
+                preview.summary = QStringLiteral("Page count could not be read: %1")
+                                      .arg(count.error().message);
+                preview.details << count.error().detail;
+            }
+            previewReady = true;
             action = [this, request] { return filesAfter(m_operations.insertBlank(request), request.outputPath); };
         } else {
             const Result<int> pageCount = pageCountFor(input);
@@ -642,6 +775,15 @@ void PdfToolsPage::runPageOperation()
                     showError(status.error());
                     return;
                 }
+                preview.title = QStringLiteral("Extract preview");
+                preview.sources.append(previewSource(input));
+                for (const int page : range->pages()) {
+                    appendPreviewPage(preview, 0, page);
+                }
+                preview.summary = QStringLiteral("%1 of %2 pages kept, in document order.")
+                                      .arg(range->count())
+                                      .arg(*pageCount);
+                previewReady = true;
                 action = [this, request] { return filesAfter(m_operations.extract(request), request.outputPath); };
                 break;
             }
@@ -651,6 +793,27 @@ void PdfToolsPage::runPageOperation()
                     showError(status.error());
                     return;
                 }
+                preview.title = QStringLiteral("Rotate preview");
+                preview.sources.append(previewSource(input));
+                for (int page = 0; page < *pageCount; ++page) {
+                    if (range->contains(page)) {
+                        PreviewPage entry;
+                        entry.source = 0;
+                        entry.page = page;
+                        entry.rotation = request.degrees;
+                        entry.label = QStringLiteral("%1 (rotated %2 degrees)")
+                                          .arg(previewPageText(page))
+                                          .arg(request.degrees);
+                        preview.pages.append(entry);
+                    } else {
+                        appendPreviewPage(preview, 0, page);
+                    }
+                }
+                preview.summary = QStringLiteral("All %1 pages kept; %2 pages rotated %3 degrees clockwise.")
+                                      .arg(*pageCount)
+                                      .arg(range->count())
+                                      .arg(request.degrees);
+                previewReady = true;
                 action = [this, request] { return filesAfter(m_operations.rotate(request), request.outputPath); };
                 break;
             }
@@ -660,6 +823,18 @@ void PdfToolsPage::runPageOperation()
                     showError(status.error());
                     return;
                 }
+                preview.title = QStringLiteral("Delete preview");
+                preview.sources.append(previewSource(input));
+                for (int page = 0; page < *pageCount; ++page) {
+                    if (!range->contains(page)) {
+                        appendPreviewPage(preview, 0, page);
+                    }
+                }
+                preview.summary = QStringLiteral("%1 of %2 pages kept; %3 removed.")
+                                      .arg(*pageCount - range->count())
+                                      .arg(*pageCount)
+                                      .arg(range->count());
+                previewReady = true;
                 action = [this, request] { return filesAfter(m_operations.removePages(request), request.outputPath); };
                 break;
             }
@@ -669,6 +844,21 @@ void PdfToolsPage::runPageOperation()
                     showError(status.error());
                     return;
                 }
+                preview.title = QStringLiteral("Duplicate preview");
+                preview.sources.append(previewSource(input));
+                for (int page = 0; page < *pageCount; ++page) {
+                    appendPreviewPage(preview, 0, page);
+                    if (range->contains(page)) {
+                        for (int copy = 1; copy <= request.copies; ++copy) {
+                            appendPreviewPage(preview, 0, page,
+                                              QStringLiteral("copy %1").arg(copy));
+                        }
+                    }
+                }
+                preview.summary = QStringLiteral("%1 pages become %2.")
+                                      .arg(*pageCount)
+                                      .arg(preview.pages.size());
+                previewReady = true;
                 action = [this, request] { return filesAfter(m_operations.duplicate(request), request.outputPath); };
                 break;
             }
@@ -678,17 +868,54 @@ void PdfToolsPage::runPageOperation()
                     showError(status.error());
                     return;
                 }
+                preview.title = QStringLiteral("Reverse preview");
+                preview.sources.append(previewSource(input));
+                QVector<int> order;
+                order.reserve(*pageCount);
+                for (int index = 0; index < *pageCount; ++index) {
+                    order.append(index);
+                }
+                QVector<int> positions;
+                for (int index = 0; index < *pageCount; ++index) {
+                    if (range->contains(index)) {
+                        positions.append(index);
+                    }
+                }
+                for (int left = 0, right = positions.size() - 1; left < right; ++left, --right) {
+                    std::swap(order[positions.at(left)], order[positions.at(right)]);
+                }
+                for (const int index : order) {
+                    appendPreviewPage(preview, 0, index);
+                }
+                preview.summary = QStringLiteral("All %1 pages kept; %2 selected pages reversed in place.")
+                                      .arg(*pageCount)
+                                      .arg(range->count());
+                previewReady = true;
                 action = [this, request] { return filesAfter(m_operations.reverse(request), request.outputPath); };
                 break;
             }
             case PageOperation::Crop: {
-                CropRequest request{input, output, *range,
-                                    QMarginsF(m_cropLeft->value(), m_cropTop->value(),
-                                              m_cropRight->value(), m_cropBottom->value())};
+                const QMarginsF margins(m_cropLeft->value(), m_cropTop->value(),
+                                        m_cropRight->value(), m_cropBottom->value());
+                CropRequest request{input, output, *range, margins};
                 if (const Status status = request.validate(); !status) {
                     showError(status.error());
                     return;
                 }
+                preview.title = QStringLiteral("Crop preview");
+                preview.sources.append(previewSource(input));
+                for (int page = 0; page < *pageCount; ++page) {
+                    appendPreviewPage(preview, 0, page,
+                                      range->contains(page) ? QStringLiteral("cropped") : QString());
+                }
+                preview.summary = QStringLiteral("All %1 pages kept; %2 cropped by left %3, top %4, right %5, bottom %6 pt.")
+                                      .arg(*pageCount)
+                                      .arg(range->count())
+                                      .arg(margins.left(), 0, 'g', 6)
+                                      .arg(margins.top(), 0, 'g', 6)
+                                      .arg(margins.right(), 0, 'g', 6)
+                                      .arg(margins.bottom(), 0, 'g', 6);
+                previewReady = true;
                 action = [this, request] { return filesAfter(m_operations.crop(request), request.outputPath); };
                 break;
             }
@@ -703,6 +930,12 @@ void PdfToolsPage::runPageOperation()
 
     if (!action) {
         return;
+    }
+    if (previewReady) {
+        PagePreviewDialog dialog(preview, this);
+        if (dialog.exec() != QDialog::Accepted) {
+            return;
+        }
     }
     startWorker([this, action = std::move(action)] {
         const Result<QStringList> result = action();
@@ -728,6 +961,25 @@ void PdfToolsPage::runCompression()
     }
     if (const Status status = request.settings.validate(); !status) {
         showError(status.error());
+        return;
+    }
+
+    PagePreviewModel preview;
+    preview.title = QStringLiteral("Compression preview");
+    preview.summary = request.settings.summary();
+    preview.structureOnly = true;
+    preview.structurePath = request.inputPath;
+    preview.details << QStringLiteral("Preset: %1").arg(compressionPresetName(request.settings.preset));
+    preview.details << QStringLiteral("Backend: %1").arg(compressionBackendName(request.settings.backend()));
+    preview.details << QStringLiteral("Lossy: %1").arg(request.settings.isLossy()
+                                                          ? QStringLiteral("yes")
+                                                          : QStringLiteral("no"));
+    const QFileInfo inputInfo(request.inputPath);
+    if (inputInfo.isFile()) {
+        preview.details << QStringLiteral("File size: %1").arg(QLocale().formattedDataSize(inputInfo.size()));
+    }
+    PagePreviewDialog dialog(preview, this);
+    if (dialog.exec() != QDialog::Accepted) {
         return;
     }
 

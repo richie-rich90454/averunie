@@ -11,6 +11,7 @@ add_library(averunie_ui STATIC
     accessibility/RemediationDialog.cpp
     ocr/OcrPage.cpp
     pdf/PdfToolsPage.cpp
+    pdf/PagePreviewDialog.cpp
     batch/BatchPage.cpp
     components/BookmarkPanel.cpp
     components/OutlinePanel.cpp
