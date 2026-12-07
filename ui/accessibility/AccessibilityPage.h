@@ -13,9 +13,11 @@ class QTextBrowser;
 
 namespace averunie {
 
+class ContrastReportWidget;
+
 /// Accessibility inspection workspace: document summary, a filterable list of
-/// findings, and the evidence, explanation, and remediation for the selected
-/// finding.
+/// findings, the evidence, explanation, and remediation for the selected
+/// finding, and a contrast section that measures the current document.
 class AccessibilityPage : public QWidget
 {
     Q_OBJECT
@@ -32,16 +34,20 @@ signals:
 private:
     void buildUi();
     void runCheck();
+    void runContrastCheck();
     void openRemediation();
     void refreshSummary();
     void refreshFindings();
     void showFinding(int findingIndex);
+    void showContrastFinding(int findingIndex);
+    void navigateToContrastFinding(int findingIndex);
     void clearDetail();
     void navigateToFinding(int findingIndex);
 
     Document m_document;
     bool m_hasDocument = false;
     QVector<AccessibilityFinding> m_findings;
+    QVector<AccessibilityFinding> m_contrastFindings;
     int m_shownFinding = -1;
 
     QLabel *m_documentLabel = nullptr;
@@ -53,6 +59,11 @@ private:
     QPushButton *m_recheckButton = nullptr;
     QPushButton *m_remediateButton = nullptr;
     QPushButton *m_navigateButton = nullptr;
+
+    QLabel *m_contrastSummary = nullptr;
+    QListWidget *m_contrastList = nullptr;
+    ContrastReportWidget *m_contrastReport = nullptr;
+    QPushButton *m_contrastButton = nullptr;
 };
 
 } // namespace averunie

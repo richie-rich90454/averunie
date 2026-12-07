@@ -1,11 +1,14 @@
 #include "AccessibilityPage.h"
 
 #include "processing/accessibility/AccessibilityEngine.h"
+#include "processing/accessibility/ContrastAnalyzer.h"
 #include "processing/accessibility/RemediationEngine.h"
 #include "ui/accessibility/RemediationDialog.h"
+#include "ui/components/ContrastReportWidget.h"
 
 #include <QComboBox>
 #include <QFileInfo>
+#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -14,6 +17,8 @@
 #include <QSplitter>
 #include <QTextBrowser>
 #include <QVBoxLayout>
+
+#include <limits>
 
 namespace averunie {
 namespace {
@@ -160,6 +165,42 @@ void AccessibilityPage::buildUi()
     splitter->setSizes({320, 480});
     layout->addWidget(splitter, 1);
 
+    auto *contrastGroup = new QGroupBox(QStringLiteral("Contrast"), this);
+    contrastGroup->setAccessibleName(QStringLiteral("Contrast analysis"));
+    contrastGroup->setMaximumHeight(260);
+    auto *contrastLayout = new QVBoxLayout(contrastGroup);
+    contrastLayout->setSpacing(8);
+
+    auto *contrastHeader = new QHBoxLayout();
+    m_contrastSummary = new QLabel(
+        QStringLiteral("Measure the contrast of colored text against the page background."),
+        contrastGroup);
+    m_contrastSummary->setObjectName(QStringLiteral("subtle"));
+    m_contrastSummary->setWordWrap(true);
+    m_contrastButton = new QPushButton(QStringLiteral("Check contrast"), contrastGroup);
+    m_contrastButton->setAccessibleName(QStringLiteral("Check text contrast"));
+    m_contrastButton->setAccessibleDescription(
+        QStringLiteral("Runs the WCAG contrast analysis on the current document."));
+    contrastHeader->addWidget(m_contrastSummary, 1);
+    contrastHeader->addWidget(m_contrastButton);
+    contrastLayout->addLayout(contrastHeader);
+
+    auto *contrastBody = new QHBoxLayout();
+    contrastBody->setSpacing(12);
+    m_contrastList = new QListWidget(contrastGroup);
+    m_contrastList->setAccessibleName(QStringLiteral("Contrast findings"));
+    m_contrastList->setAccessibleDescription(QStringLiteral(
+        "Contrast results for the current document. Press Enter on a finding to go to its location."));
+    m_contrastList->setAlternatingRowColors(true);
+    m_contrastList->setWordWrap(true);
+    m_contrastList->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_contrastReport = new ContrastReportWidget(contrastGroup);
+    m_contrastReport->setMinimumWidth(300);
+    contrastBody->addWidget(m_contrastList, 1);
+    contrastBody->addWidget(m_contrastReport, 1);
+    contrastLayout->addLayout(contrastBody);
+    layout->addWidget(contrastGroup);
+
     connect(m_recheckButton, &QPushButton::clicked, this, &AccessibilityPage::runCheck);
     connect(m_remediateButton, &QPushButton::clicked, this, &AccessibilityPage::openRemediation);
     connect(m_severityFilter, &QComboBox::currentIndexChanged, this, &AccessibilityPage::refreshFindings);
@@ -179,6 +220,25 @@ void AccessibilityPage::buildUi()
     connect(m_navigateButton, &QPushButton::clicked, this, [this]() {
         navigateToFinding(m_shownFinding);
     });
+
+    connect(m_contrastButton, &QPushButton::clicked, this, &AccessibilityPage::runContrastCheck);
+    connect(m_contrastList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row < 0) {
+            m_contrastReport->clear();
+            return;
+        }
+        showContrastFinding(m_contrastList->item(row)->data(Qt::UserRole).toInt());
+    });
+    connect(m_contrastList, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+        if (item != nullptr) {
+            navigateToContrastFinding(item->data(Qt::UserRole).toInt());
+        }
+    });
+    connect(m_contrastList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem *item) {
+        if (item != nullptr) {
+            navigateToContrastFinding(item->data(Qt::UserRole).toInt());
+        }
+    });
 }
 
 void AccessibilityPage::setDocument(const Document &document)
@@ -195,7 +255,9 @@ void AccessibilityPage::setDocument(const Document &document)
     m_remediateButton->setEnabled(true);
     m_severityFilter->setEnabled(true);
     m_statusFilter->setEnabled(true);
+    m_contrastButton->setEnabled(true);
     runCheck();
+    runContrastCheck();
 }
 
 void AccessibilityPage::clearDocument()
@@ -203,12 +265,18 @@ void AccessibilityPage::clearDocument()
     m_document = {};
     m_hasDocument = false;
     m_findings.clear();
+    m_contrastFindings.clear();
     m_documentLabel->setText(QStringLiteral("No document open"));
     m_recheckButton->setEnabled(false);
     m_remediateButton->setEnabled(false);
     m_severityFilter->setEnabled(false);
     m_statusFilter->setEnabled(false);
+    m_contrastButton->setEnabled(false);
     m_findingsList->clear();
+    m_contrastList->clear();
+    m_contrastReport->clear();
+    m_contrastSummary->setText(
+        QStringLiteral("Open a document to measure the contrast of its text."));
     clearDetail();
     refreshSummary();
 }
@@ -223,6 +291,102 @@ void AccessibilityPage::runCheck()
     m_shownFinding = -1;
     refreshFindings();
     refreshSummary();
+}
+
+void AccessibilityPage::runContrastCheck()
+{
+    m_contrastFindings.clear();
+    m_contrastList->clear();
+    m_contrastReport->clear();
+
+    if (!m_hasDocument) {
+        m_contrastSummary->setText(
+            QStringLiteral("Open a document to measure the contrast of its text."));
+        return;
+    }
+
+    const ContrastAnalyzer analyzer;
+    m_contrastFindings = analyzer.analyzeDocument(m_document);
+
+    int problems = 0;
+    for (int index = 0; index < m_contrastFindings.size(); ++index) {
+        const AccessibilityFinding &finding = m_contrastFindings[index];
+        if (finding.status == FindingStatus::Failed
+            || finding.status == FindingStatus::NeedsReview) {
+            ++problems;
+        }
+        auto *item = new QListWidgetItem(m_contrastList);
+        item->setText(QStringLiteral("%1  \u00b7  %2\n%3")
+                          .arg(findingStatusName(finding.status), locationText(finding),
+                               finding.evidence));
+        item->setData(Qt::UserRole, index);
+        item->setToolTip(finding.description);
+    }
+
+    const QString plural = m_contrastFindings.size() == 1 ? QString() : QStringLiteral("s");
+    m_contrastSummary->setText(
+        problems == 0
+            ? QStringLiteral("%1 contrast finding%2; none need attention.")
+                  .arg(m_contrastFindings.size())
+                  .arg(plural)
+            : QStringLiteral("%1 contrast finding%2; %3 failed or need review.")
+                  .arg(m_contrastFindings.size())
+                  .arg(plural)
+                  .arg(problems));
+
+    if (m_contrastList->count() > 0) {
+        m_contrastList->setCurrentRow(0);
+    }
+}
+
+void AccessibilityPage::showContrastFinding(int findingIndex)
+{
+    m_contrastReport->clear();
+    if (findingIndex < 0 || findingIndex >= m_contrastFindings.size()) {
+        return;
+    }
+
+    const AccessibilityFinding &finding = m_contrastFindings[findingIndex];
+    if (finding.pageIndex < 0 || finding.pageIndex >= m_document.pages.size()
+        || finding.blockId == 0) {
+        return;
+    }
+
+    for (const Block &block : m_document.pages[finding.pageIndex].blocks) {
+        if (block.id != finding.blockId) {
+            continue;
+        }
+        const TextSpan *worst = nullptr;
+        double worstRatio = std::numeric_limits<double>::max();
+        for (const TextSpan &span : block.spans) {
+            if (!span.color.isValid()) {
+                continue;
+            }
+            const double ratio = ContrastAnalyzer::contrastRatio(span.color, QColor(Qt::white));
+            if (worst == nullptr || ratio < worstRatio) {
+                worst = &span;
+                worstRatio = ratio;
+            }
+        }
+        if (worst != nullptr) {
+            const ContrastAnalyzer analyzer;
+            m_contrastReport->setResult(analyzer.evaluate(
+                worst->color, QColor(Qt::white), worst->fontSize, worst->bold));
+        }
+        return;
+    }
+}
+
+void AccessibilityPage::navigateToContrastFinding(int findingIndex)
+{
+    if (findingIndex < 0 || findingIndex >= m_contrastFindings.size()) {
+        return;
+    }
+    const AccessibilityFinding &finding = m_contrastFindings[findingIndex];
+    if (finding.pageIndex < 0) {
+        return;
+    }
+    emit navigateToLocation(finding.pageIndex, static_cast<quint64>(finding.blockId));
 }
 
 void AccessibilityPage::openRemediation()
