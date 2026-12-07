@@ -100,7 +100,9 @@ struct ZipArchive::Impl
                 return fail(ErrorCode::InvalidDocument,
                             QStringLiteral("The archive contains an unreadable entry"));
             }
-            if (info->uncompressed_size > static_cast<quint64>(std::numeric_limits<qint64>::max())) {
+            if (info->uncompressed_size < 0
+                || static_cast<quint64>(info->uncompressed_size)
+                    > static_cast<quint64>(std::numeric_limits<qint64>::max())) {
                 return fail(ErrorCode::ResourceLimit,
                             QStringLiteral("An archive entry is too large"),
                             QString::fromUtf8(info->filename));
