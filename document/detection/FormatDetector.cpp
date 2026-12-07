@@ -109,7 +109,7 @@ FormatInfo FormatDetector::detect(const QString &path, const QByteArray &header)
     if (startsWith("\xFF\xD8\xFF")) {
         return infoFor(DocumentFormat::Jpeg);
     }
-    if (startsWith("II*\0") || startsWith("MM\0*")) {
+    if (header.startsWith(QByteArray("II*\0", 4)) || header.startsWith(QByteArray("MM\0*", 4))) {
         return infoFor(DocumentFormat::Tiff);
     }
     if (startsWith("BM")) {

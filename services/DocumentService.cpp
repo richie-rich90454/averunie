@@ -37,8 +37,9 @@ Result<Document> DocumentService::open(const QString &path, const LoadOptions &o
         }
         emit recentDocumentsChanged();
     }
-    emit documentOpened(fileInfo.absoluteFilePath(), m_document->pageCount());
-    return *m_document;
+    Document opened = *m_document;
+    emit documentOpened(fileInfo.absoluteFilePath(), opened.pageCount());
+    return opened;
 }
 
 void DocumentService::close()

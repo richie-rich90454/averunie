@@ -6,7 +6,6 @@
 #include <QJsonValue>
 
 #include <algorithm>
-#include <array>
 #include <cstdio>
 #include <exception>
 #include <memory>
@@ -374,7 +373,7 @@ int WorkerServer::run(QIODevice *input, QIODevice *output, QIODevice *diagnostic
     }
 
     FrameReader reader(m_maxFrameSize);
-    std::array<char, 64 * 1024> buffer{};
+    QByteArray buffer(64 * 1024, Qt::Uninitialized);
 
     for (;;) {
         const qint64 read = input->read(buffer.data(), static_cast<qint64>(buffer.size()));
