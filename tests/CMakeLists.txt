@@ -85,6 +85,8 @@ averunie_add_test(averunie_search_service_test unit/SearchServiceTest.cpp MAIN o
     LIBRARIES averunie_core averunie_storage Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_settings_backup_test unit/SettingsBackupTest.cpp MAIN own
     LIBRARIES averunie_core averunie_storage Qt6::Core)
+averunie_add_test(averunie_session_service_test unit/SessionServiceTest.cpp MAIN own
+    LIBRARIES averunie_core averunie_storage Qt6::Core)
 
 if(AVERUNIE_BUILD_FUZZERS)
     add_subdirectory(fuzz)
