@@ -1,4 +1,5 @@
 add_library(averunie_core STATIC
+    crash/CrashHandler.cpp
     logging/Logger.cpp
     services/SettingsService.cpp
     services/BookmarkService.cpp
@@ -15,3 +16,9 @@ target_link_libraries(averunie_core
         averunie_storage
         averunie_build_options
 )
+
+target_compile_definitions(averunie_core PRIVATE AVERUNIE_VERSION="${PROJECT_VERSION}")
+
+if(WIN32)
+    target_link_libraries(averunie_core PUBLIC dbghelp)
+endif()
