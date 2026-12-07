@@ -24,7 +24,12 @@
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
+#include <exception>
 #include <utility>
+
+#ifdef AVERUNIE_HAVE_QPDF
+#include <qpdf/QPDF.hh>
+#endif
 
 namespace averunie {
 namespace {
@@ -318,6 +323,42 @@ QWidget *PdfToolsPage::buildCompressionTab()
     layout->addWidget(m_lossyLabel);
     layout->addWidget(m_compressionSummary);
 
+    auto *webBox = new QGroupBox(QStringLiteral("Web optimization"), tab);
+    auto *webLayout = new QVBoxLayout(webBox);
+    m_linearize = new QCheckBox(QStringLiteral("Linearize for web (progressive access)"), webBox);
+    m_linearize->setAccessibleName(QStringLiteral("Linearize PDF for web delivery"));
+    m_linearize->setToolTip(QStringLiteral("Rearrange the PDF so a viewer can show the first page before the whole file arrives."));
+    webLayout->addWidget(m_linearize);
+    auto *webExplanation = new QLabel(
+        QStringLiteral("Linearization is not a size reduction. It reorders the file for progressive access over HTTP, and the linearized output may be larger than the input."),
+        webBox);
+    webExplanation->setWordWrap(true);
+    webExplanation->setObjectName(QStringLiteral("subtle"));
+    webLayout->addWidget(webExplanation);
+    m_webOptimizationStatus = new QLabel(webBox);
+    m_webOptimizationStatus->setWordWrap(true);
+    m_webOptimizationStatus->setObjectName(QStringLiteral("subtle"));
+    m_webOptimizationStatus->setAccessibleName(QStringLiteral("Web optimization status"));
+    webLayout->addWidget(m_webOptimizationStatus);
+    layout->addWidget(webBox);
+
+    auto *metadataBox = new QGroupBox(QStringLiteral("Metadata"), tab);
+    auto *metadataForm = new QFormLayout(metadataBox);
+    m_metadataCombo = new QComboBox(metadataBox);
+    m_metadataCombo->setAccessibleName(QStringLiteral("Metadata handling"));
+    for (const MetadataHandling handling : {MetadataHandling::Preserve, MetadataHandling::StripAll,
+                                             MetadataHandling::RemoveXmp}) {
+        m_metadataCombo->addItem(metadataHandlingName(handling), static_cast<int>(handling));
+    }
+    metadataForm->addRow(QStringLiteral("Handling"), m_metadataCombo);
+    auto *metadataWarning = new QLabel(
+        QStringLiteral("Removing metadata reduces embedded identifiers such as author, title and XMP, but it does not guarantee that every embedded identifier is gone. Document content, fonts, images and embedded files may still contain identifying data."),
+        metadataBox);
+    metadataWarning->setWordWrap(true);
+    metadataWarning->setObjectName(QStringLiteral("subtle"));
+    metadataForm->addRow(QString(), metadataWarning);
+    layout->addWidget(metadataBox);
+
     m_customPanel = new QGroupBox(QStringLiteral("Custom settings"), tab);
     auto *customForm = new QFormLayout(m_customPanel);
     m_jpegQuality = new QSpinBox(m_customPanel);
@@ -347,16 +388,6 @@ QWidget *PdfToolsPage::buildCompressionTab()
 
     m_recompressStreams = new QCheckBox(QStringLiteral("Recompress streams"), m_customPanel);
     customForm->addRow(QString(), m_recompressStreams);
-
-    m_linearize = new QCheckBox(QStringLiteral("Linearize for web delivery"), m_customPanel);
-    customForm->addRow(QString(), m_linearize);
-
-    m_metadataCombo = new QComboBox(m_customPanel);
-    for (const MetadataHandling handling : {MetadataHandling::Preserve, MetadataHandling::StripAll,
-                                             MetadataHandling::RemoveXmp}) {
-        m_metadataCombo->addItem(metadataHandlingName(handling), static_cast<int>(handling));
-    }
-    customForm->addRow(QStringLiteral("Metadata"), m_metadataCombo);
 
     m_flateLevel = new QSpinBox(m_customPanel);
     m_flateLevel->setRange(0, 9);
@@ -551,10 +582,18 @@ void PdfToolsPage::updateCompressionControls()
     for (QSpinBox *spin : {m_jpegQuality, m_colorDpi, m_grayDpi, m_monoDpi, m_flateLevel}) {
         spin->setEnabled(!m_busy && custom);
     }
-    for (QCheckBox *check : {m_optimizeImages, m_objectStreams, m_recompressStreams, m_linearize}) {
+    for (QCheckBox *check : {m_optimizeImages, m_objectStreams, m_recompressStreams}) {
         check->setEnabled(!m_busy && custom);
     }
-    m_metadataCombo->setEnabled(!m_busy && custom);
+    m_metadataCombo->setEnabled(!m_busy);
+    m_linearize->setEnabled(!m_busy && qpdfAvailable);
+    if (!qpdfAvailable) {
+        m_webOptimizationStatus->setText(QStringLiteral("Web optimization is unavailable: this build was compiled without qpdf, which performs and verifies linearization."));
+    } else if (m_linearize->isChecked()) {
+        m_webOptimizationStatus->setText(QStringLiteral("The output will be linearized for progressive access. This can increase the file size; the report shows the before and after sizes."));
+    } else {
+        m_webOptimizationStatus->setText(QStringLiteral("Linearization is off. Turn it on to reorder the output for progressive access over HTTP."));
+    }
 
     bool canRun = false;
     if (settings.backend() == CompressionBackend::Ghostscript) {
@@ -974,6 +1013,10 @@ void PdfToolsPage::runCompression()
     preview.details << QStringLiteral("Lossy: %1").arg(request.settings.isLossy()
                                                           ? QStringLiteral("yes")
                                                           : QStringLiteral("no"));
+    preview.details << QStringLiteral("Metadata: %1").arg(metadataHandlingName(request.settings.metadata));
+    if (request.settings.linearize) {
+        preview.details << QStringLiteral("Web optimization: linearization requested. The output may be larger than the input.");
+    }
     const QFileInfo inputInfo(request.inputPath);
     if (inputInfo.isFile()) {
         preview.details << QStringLiteral("File size: %1").arg(QLocale().formattedDataSize(inputInfo.size()));
@@ -1061,7 +1104,30 @@ void PdfToolsPage::finishCompression(const Result<CompressionReport> &result)
     }
     const CompressionReport &report = *result;
     m_sizeLabel->setText(report.sizeSummary());
-    showText(report.toPlainText());
+    showText(report.toPlainText() + QLatin1Char('\n') + linearizationSummary(report.outputPath));
+}
+
+QString PdfToolsPage::linearizationSummary(const QString &path) const
+{
+#ifdef AVERUNIE_HAVE_QPDF
+    if (!PdfCompressor::isQpdfAvailable()) {
+        return QStringLiteral("Web optimization check: qpdf is not available, so linearization was not inspected.");
+    }
+    try {
+        QPDF pdf;
+        const std::string input = path.toStdString();
+        pdf.processFile(input.c_str());
+        return pdf.isLinearized()
+            ? QStringLiteral("Web optimization check: the output is linearized (qpdf found a /Linearized structure).")
+            : QStringLiteral("Web optimization check: the output is not linearized (qpdf found no /Linearized structure).");
+    } catch (const std::exception &exception) {
+        return QStringLiteral("Web optimization check: qpdf could not inspect the output (%1).")
+            .arg(QString::fromUtf8(exception.what()));
+    }
+#else
+    Q_UNUSED(path);
+    return QStringLiteral("Web optimization check: this build was compiled without qpdf, so linearization could not be inspected.");
+#endif
 }
 
 void PdfToolsPage::showText(const QString &text)
@@ -1101,6 +1167,8 @@ CompressionSettings PdfToolsPage::currentCompressionSettings() const
 {
     const auto preset = static_cast<CompressionPreset>(m_presetCombo->currentData().toInt());
     CompressionSettings settings = CompressionSettings::forPreset(preset);
+    settings.linearize = m_linearize->isChecked();
+    settings.metadata = static_cast<MetadataHandling>(m_metadataCombo->currentData().toInt());
     if (preset == CompressionPreset::Custom) {
         settings.preset = CompressionPreset::Custom;
         settings.jpegQuality = m_jpegQuality->value();
@@ -1110,8 +1178,6 @@ CompressionSettings PdfToolsPage::currentCompressionSettings() const
         settings.optimizeImages = m_optimizeImages->isChecked();
         settings.generateObjectStreams = m_objectStreams->isChecked();
         settings.recompressStreams = m_recompressStreams->isChecked();
-        settings.linearize = m_linearize->isChecked();
-        settings.metadata = static_cast<MetadataHandling>(m_metadataCombo->currentData().toInt());
         settings.flateCompressionLevel = m_flateLevel->value();
     }
     return settings;

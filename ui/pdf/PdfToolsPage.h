@@ -71,6 +71,7 @@ private:
     [[nodiscard]] QStringList selectedInputs() const;
     [[nodiscard]] Result<int> pageCountFor(const QString &path) const;
     [[nodiscard]] CompressionSettings currentCompressionSettings() const;
+    [[nodiscard]] QString linearizationSummary(const QString &path) const;
 
     // Page operations
     QListWidget *m_inputList = nullptr;
@@ -105,6 +106,7 @@ private:
     QCheckBox *m_objectStreams = nullptr;
     QCheckBox *m_recompressStreams = nullptr;
     QCheckBox *m_linearize = nullptr;
+    QLabel *m_webOptimizationStatus = nullptr;
     QComboBox *m_metadataCombo = nullptr;
     QSpinBox *m_flateLevel = nullptr;
     QLineEdit *m_ghostscriptPath = nullptr;
