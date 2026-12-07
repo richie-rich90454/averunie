@@ -1,0 +1,73 @@
+name: macOS
+
+# Authored, not executed. The CMake tree in this checkout is incomplete
+# (see docs/development/building.md), so this workflow has not been run against
+# a green build. Do not treat it as verification until it has run on GitHub.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Apple Clang
+    runs-on: macos-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      # Qt PDF (Qt6Pdf/Qt6PdfWidgets) is no longer part of the open-source
+      # online installer's base packages. The build treats it as optional and
+      # disables the PDF viewer when it is absent. To enable it, build Qt PDF
+      # from source or install it separately and add it to CMAKE_PREFIX_PATH.
+      #
+      # The Qt version must match the baseline in docs/development/building.md.
+      # Adjust it if the online installer does not offer this exact version.
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.12.1'
+          arch: clang_64
+          modules: qtsvg
+          cache: true
+
+      - name: Note missing Qt PDF
+        run: echo "::warning::Qt PDF is not installed by this workflow, so the PDF viewer will be disabled. Build or install Qt PDF separately to enable it."
+
+      - name: Configure (tests)
+        run: cmake --preset macos-debug
+
+      - name: Build (tests)
+        run: cmake --build --preset macos-debug
+
+      - name: Test
+        run: ctest --preset macos-debug
+
+      - name: Configure (release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cmake --preset macos-release
+
+      - name: Build (release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: cmake --build --preset macos-release
+
+      - name: Package portable distribution
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: bash tools/package/package-macos.sh --qt-root "$QT_ROOT_DIR"
+
+      - name: Upload portable package
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: Averunie-macos-portable
+          path: dist/Averunie-*-portable-macos.zip
+          if-no-files-found: error
