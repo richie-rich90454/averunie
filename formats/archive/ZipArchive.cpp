@@ -8,6 +8,8 @@
 
 #if defined(AVERUNIE_HAVE_MINIZIP)
 #include <minizip-ng/mz.h>
+#include <minizip-ng/mz_strm.h>
+#include <minizip-ng/mz_zip.h>
 #include <minizip-ng/mz_zip_rw.h>
 #elif defined(__has_include)
 #    if __has_include(<private/qzipreader_p.h>)
@@ -21,7 +23,7 @@ namespace averunie {
 struct ZipArchive::Impl
 {
 #if defined(AVERUNIE_HAVE_MINIZIP)
-    mz_zip_reader *reader = nullptr;
+    void *reader = nullptr;
 #elif defined(AVERUNIE_HAVE_QZIPREADER)
     std::unique_ptr<QZipReader> reader;
 #endif
@@ -199,7 +201,8 @@ Status ZipArchive::open(const QString &path, const ZipLimits &limits)
     impl->limits = limits;
 
 #if defined(AVERUNIE_HAVE_MINIZIP)
-    if (mz_zip_reader_create(&impl->reader) != MZ_OK) {
+    impl->reader = mz_zip_reader_create();
+    if (impl->reader == nullptr) {
         return fail(ErrorCode::General, QStringLiteral("Could not initialize the ZIP reader"));
     }
     const QByteArray encoded = QFile::encodeName(path);

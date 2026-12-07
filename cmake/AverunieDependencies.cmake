@@ -65,19 +65,66 @@ else()
 endif()
 
 # Minizip-ng: ZIP-based document packages.
-find_path(MINIZIP_INCLUDE_DIR minizip-ng/mz.h)
-find_library(MINIZIP_LIBRARY NAMES minizip-ng minizip)
-if(MINIZIP_INCLUDE_DIR AND MINIZIP_LIBRARY)
+#
+# The sources are vendored together with zlib so that archive support does not
+# depend on a system package and is built with the same compiler as Averunie.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minizip-ng/CMakeLists.txt"
+   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/CMakeLists.txt")
+    set(_averunie_build_shared_backup "${BUILD_SHARED_LIBS}")
+    set(BUILD_SHARED_LIBS OFF)
+    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib"
+                     "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib" EXCLUDE_FROM_ALL)
+    # Pin FindZLIB to the vendored copy. Without this, a zlib that happens to
+    # live next to the CMake executable (for example in an MSYS2 prefix) is
+    # picked up and mixes foreign headers into an MSVC build.
+    # zlib.h lives in the source tree while zconf.h is generated into the build
+    # tree, so expose one combined include directory to FindZLIB.
+    set(_averunie_zlib_include "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib-include")
+    file(MAKE_DIRECTORY "${_averunie_zlib_include}")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/zlib.h"
+              "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zconf.h"
+         DESTINATION "${_averunie_zlib_include}")
+    set(ZLIB_INCLUDE_DIR "${_averunie_zlib_include}" CACHE PATH "" FORCE)
+    set(ZLIB_LIBRARY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstatic.lib"
+        CACHE FILEPATH "" FORCE)
+    set(ZLIB_LIBRARY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstaticd.lib"
+        CACHE FILEPATH "" FORCE)
+    if(NOT TARGET ZLIB::ZLIB)
+        add_library(ZLIB::ZLIB ALIAS zlibstatic)
+    endif()
+
+    set(MZ_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(MZ_BUILD_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+    set(MZ_COMPAT OFF CACHE BOOL "" FORCE)
+    set(MZ_BZIP2 OFF CACHE BOOL "" FORCE)
+    set(MZ_LZMA OFF CACHE BOOL "" FORCE)
+    set(MZ_ZSTD OFF CACHE BOOL "" FORCE)
+    set(MZ_LIBCOMP OFF CACHE BOOL "" FORCE)
+    set(MZ_PKCRYPT OFF CACHE BOOL "" FORCE)
+    set(MZ_WZAES OFF CACHE BOOL "" FORCE)
+    set(MZ_OPENSSL OFF CACHE BOOL "" FORCE)
+    set(MZ_ICONV OFF CACHE BOOL "" FORCE)
+    set(MZ_SIGNING OFF CACHE BOOL "" FORCE)
+    set(MZ_FETCH_LIBS OFF CACHE BOOL "" FORCE)
+    set(MZ_ZLIB ON CACHE BOOL "" FORCE)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/minizip-ng"
+                     "${CMAKE_CURRENT_BINARY_DIR}/third_party/minizip-ng" EXCLUDE_FROM_ALL)
+    set(BUILD_SHARED_LIBS "${_averunie_build_shared_backup}")
+
     set(AVERUNIE_HAVE_MINIZIP ON)
-    add_library(averunie_minizip UNKNOWN IMPORTED)
-    set_target_properties(averunie_minizip PROPERTIES
-        IMPORTED_LOCATION "${MINIZIP_LIBRARY}"
-        INTERFACE_INCLUDE_DIRECTORIES "${MINIZIP_INCLUDE_DIR}"
-    )
-    message(STATUS "Minizip-ng found: ${MINIZIP_LIBRARY}")
+    add_library(averunie_minizip INTERFACE)
+    target_link_libraries(averunie_minizip INTERFACE MINIZIP::minizip)
+    # Adapters include headers as <minizip-ng/mz.h>, matching an installed
+    # layout, while the vendored source tree keeps them at its root.
+    target_include_directories(averunie_minizip INTERFACE
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
+        "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib"
+        "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib")
+    message(STATUS "Minizip-ng: using the vendored source tree")
 else()
     set(AVERUNIE_HAVE_MINIZIP OFF)
-    message(STATUS "Minizip-ng not found: ZIP package extraction uses the Qt fallback")
+    message(STATUS "Minizip-ng not vendored: ZIP package extraction is unavailable")
 endif()
 
 # Ghostscript is never linked. It is discovered at runtime as an optional
