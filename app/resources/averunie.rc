@@ -1,0 +1,64 @@
+#include <windows.h>
+
+/*
+ * Version information. The integrator passes these from PROJECT_VERSION; the
+ * fallbacks below keep the resource compiler usable on its own.
+ */
+#ifndef AVERUNIE_VERSION_MAJOR
+#define AVERUNIE_VERSION_MAJOR 0
+#endif
+#ifndef AVERUNIE_VERSION_MINOR
+#define AVERUNIE_VERSION_MINOR 1
+#endif
+#ifndef AVERUNIE_VERSION_PATCH
+#define AVERUNIE_VERSION_PATCH 0
+#endif
+#define AVERUNIE_STRINGIFY_INNER(value) #value
+#define AVERUNIE_STRINGIFY(value) AVERUNIE_STRINGIFY_INNER(value)
+#define AVERUNIE_VERSION_STRING \
+    AVERUNIE_STRINGIFY(AVERUNIE_VERSION_MAJOR) "." \
+    AVERUNIE_STRINGIFY(AVERUNIE_VERSION_MINOR) "." \
+    AVERUNIE_STRINGIFY(AVERUNIE_VERSION_PATCH)
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION AVERUNIE_VERSION_MAJOR,AVERUNIE_VERSION_MINOR,AVERUNIE_VERSION_PATCH,0
+ PRODUCTVERSION AVERUNIE_VERSION_MAJOR,AVERUNIE_VERSION_MINOR,AVERUNIE_VERSION_PATCH,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS VS_FF_DEBUG
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "Averunie"
+            VALUE "FileDescription", "Averunie document accessibility environment"
+            VALUE "FileVersion", AVERUNIE_VERSION_STRING
+            VALUE "InternalName", "Averunie"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Averunie contributors. Licensed under GPL-3.0-or-later."
+            VALUE "OriginalFilename", "Averunie.exe"
+            VALUE "ProductName", "Averunie"
+            VALUE "ProductVersion", AVERUNIE_VERSION_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+/* Executable icon. Generated from resources/icons/averunie.svg by generate-icons.ps1. */
+1 ICON "averunie.ico"
+
+/*
+ * Application manifest, embedded as RT_MANIFEST (24) with resource ID 1
+ * (CREATEPROCESS_MANIFEST_RESOURCE_ID). This supplies asInvoker, per-monitor
+ * v2 DPI awareness, and long-path awareness, so /MANIFESTUAC is not needed.
+ */
+1 24 "averunie.manifest"
