@@ -9,6 +9,8 @@ add_library(averunie_formats STATIC
     office/XlsxAdapter.cpp
     office/PptxAdapter.cpp
     office/OdfAdapter.cpp
+    office/LibreOfficeConverter.cpp
+    office/OfficeRenderAdapter.cpp
     epub/EpubAdapter.cpp
 )
 
