@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 
+#include "batch/operations/BatchOperationProcessor.h"
 #include "batch/queue/BatchQueue.h"
 #include "batch/scheduling/BatchScheduler.h"
 #include "core/domain/AccessibilityFinding.h"
@@ -340,6 +341,7 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     m_ocrPage = new OcrPage(m_pages);
     m_pdfToolsPage = new PdfToolsPage(m_pages);
     m_batchPage = new BatchPage(m_pages);
+    m_workerService = new ProcessingWorkerService(QString(), this);
     m_settingsPage = new SettingsPage(m_settings, m_themeManager, m_pages);
 
     m_pages->addWidget(m_homePage);
@@ -402,6 +404,51 @@ void MainWindow::configureBatch()
         qWarning() << "Could not create the batch output directory" << defaultOutput;
     }
     m_batchPage->setOutputDirectory(defaultOutput);
+
+    // Compression runs in the isolated AverunieWorker process when it is
+    // deployed, and every other operation goes through the shared catalog.
+    m_batchPage->setProcessor(
+        [this](BatchItem &item, BatchScheduler::ProgressCallback progress,
+               std::stop_token token) -> Result<QString> {
+            const QFileInfo input(item.inputPath);
+            QString output = item.outputPath;
+            if (output.isEmpty()) {
+                output = QDir(input.absolutePath()).filePath(input.completeBaseName());
+            }
+            const QString outputDirectory = QFileInfo(output).absolutePath();
+
+            if (item.operationId == QStringLiteral("compress")) {
+                const QString presetName = m_settings->stringValue(
+                    SettingsService::kCompressionPreset, QStringLiteral("lossless"));
+                CompressionPreset preset = CompressionPreset::Lossless;
+                if (presetName == QStringLiteral("balanced")) {
+                    preset = CompressionPreset::Balanced;
+                } else if (presetName == QStringLiteral("small")) {
+                    preset = CompressionPreset::SmallFile;
+                } else if (presetName == QStringLiteral("maximum")) {
+                    preset = CompressionPreset::Maximum;
+                }
+                QString target = QDir(outputDirectory)
+                    .filePath(QFileInfo(output).completeBaseName() + QStringLiteral(".pdf"));
+                if (QFileInfo(target) == input) {
+                    target = QDir(outputDirectory)
+                        .filePath(QFileInfo(output).completeBaseName()
+                                  + QStringLiteral("-compressed.pdf"));
+                }
+                return compressPdfWithWorkerFallback(
+                    m_workerService, m_statusLabel, input.absoluteFilePath(), target,
+                    CompressionSettings::forPreset(preset),
+                    m_settings->stringValue(SettingsService::kGhostscriptPath), progress,
+                    token);
+            }
+
+            const BatchScheduler::Processor inner =
+                BatchOperationProcessor::create(item.operationId, outputDirectory);
+            if (!inner) {
+                return fail(QStringLiteral("The selected batch operation is unavailable"));
+            }
+            return inner(item, progress, token);
+        });
 }
 
 void MainWindow::createNavigation()
