@@ -9,13 +9,16 @@
 #include <thread>
 
 #include "core/domain/DocumentModel.h"
+#include "pdf/annotations/PdfAnnotationWriter.h"
 #include "pdf/attachments/PageLabels.h"
 
+class QAction;
 class QComboBox;
 class QHBoxLayout;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QMenu;
 class QSpinBox;
 class QStackedWidget;
 class QTabWidget;
@@ -37,6 +40,7 @@ class BookmarkService;
 class BookmarkPanel;
 class FormsPanel;
 class OutlinePanel;
+class PdfDragSelectionLayer;
 class PdfSpreadView;
 class SignaturesPanel;
 struct PdfStructureReport;
@@ -101,6 +105,16 @@ private:
     void scheduleThumbnails();
     void renderNextThumbnail();
 
+    void buildAnnotationMenu(QHBoxLayout *layout);
+    void updateAnnotationActions();
+    void setAnnotationTool(AnnotationType type, bool rectangle);
+    void useTextSelection(int page, const QVector<QRectF> &lines, const QString &text);
+    void authorAnnotation(AnnotationType type, int page, const QVector<QRectF> &rectangles,
+                          const QString &text);
+    void clearAnnotationSelection();
+    void refreshAnnotationsTab(const QString &path);
+    void showAnnotationStatus(const QString &message);
+
     void setStructureTabVisible(bool visible);
     void requestStructureAnalysis(const QString &path);
     void cancelStructureAnalysis();
@@ -124,6 +138,20 @@ private:
     QComboBox *m_layoutSelector = nullptr;
     QLineEdit *m_searchField = nullptr;
     QLabel *m_searchStatus = nullptr;
+    QToolButton *m_annotateButton = nullptr;
+    QMenu *m_annotateMenu = nullptr;
+    QAction *m_selectTextAction = nullptr;
+    QAction *m_highlightAction = nullptr;
+    QAction *m_underlineAction = nullptr;
+    QAction *m_strikeoutAction = nullptr;
+    QAction *m_textNoteAction = nullptr;
+    QAction *m_freeTextAction = nullptr;
+    QAction *m_clearAnnotationSelectionAction = nullptr;
+    QLabel *m_annotationStatus = nullptr;
+    AnnotationType m_annotationToolType = AnnotationType::Highlight;
+    int m_annotationPage = -1;
+    QVector<QRectF> m_annotationRectangles;
+    QString m_annotationText;
     QTextBrowser *m_textView = nullptr;
     QTextBrowser *m_detailsView = nullptr;
     QTextBrowser *m_textInspector = nullptr;
@@ -173,6 +201,7 @@ private:
     QPdfDocument *m_pdfDocument = nullptr;
     QPdfView *m_pdfView = nullptr;
     PdfSpreadView *m_spreadView = nullptr;
+    PdfDragSelectionLayer *m_annotationLayer = nullptr;
     QPdfSearchModel *m_searchModel = nullptr;
     bool m_spreadActive = false;
 #endif

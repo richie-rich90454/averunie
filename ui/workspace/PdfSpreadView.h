@@ -1,17 +1,91 @@
 #pragma once
 
+#include <QPdfSelection>
 #include <QPdfView>
+#include <QVector>
 #include <QWidget>
 
 #include <functional>
+#include <optional>
 
 class QBoxLayout;
 class QEvent;
+class QMouseEvent;
 class QPdfDocument;
 class QPdfSearchModel;
 class QResizeEvent;
+class QWheelEvent;
 
 namespace averunie {
+
+/// Transparent layer over a QPdfView viewport that turns mouse drags into a
+/// text selection or a page-relative rectangle.
+///
+/// QPdfView exposes no selection API in Qt 6.12, so this layer reconstructs
+/// the view's page layout (the same margins, spacing, and zoom math the view
+/// uses) to map viewport pixels to page points, then asks QPdfDocument for the
+/// text under the drag. It is only shown while an annotation tool is active,
+/// so ordinary viewing and scrolling keep working.
+class PdfDragSelectionLayer : public QWidget
+{
+public:
+    enum class Mode
+    {
+        Off,
+        SelectText,
+        Rectangle
+    };
+
+    PdfDragSelectionLayer(QPdfView *view, QPdfDocument *document,
+                          QWidget *parent = nullptr);
+
+    void setMode(Mode mode);
+    [[nodiscard]] Mode mode() const { return m_mode; }
+    void clearSelection();
+    [[nodiscard]] bool hasSelection() const;
+    [[nodiscard]] std::optional<QPdfSelection> selection() const { return m_selection; }
+    [[nodiscard]] int selectionPage() const { return m_selectionPage; }
+
+    /// Called after a drag with the text found under it. The selection is
+    /// invalid when the drag covered no text.
+    std::function<void(int page, const QPdfSelection &selection)> onTextSelected;
+    /// Called after a rectangle drag with the normalized (0..1, top-left)
+    /// rectangle.
+    std::function<void(int page, const QRectF &normalized)> onRectangleSelected;
+
+protected:
+    void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
+    void wheelEvent(QWheelEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
+private:
+    struct PageGeometry
+    {
+        int page = 0;
+        QRectF rect;
+        QSizeF pointSize;
+        qreal scale = 1.0;
+    };
+
+    [[nodiscard]] QVector<PageGeometry> pageGeometries() const;
+    [[nodiscard]] bool hitTest(const QPointF &viewportPoint, PageGeometry &geometry,
+                               QPointF &pagePoint) const;
+    [[nodiscard]] QPointF clampToPage(int page, const QPointF &viewportPoint) const;
+    void updateGeometryToViewport();
+
+    QPdfView *m_view = nullptr;
+    QPdfDocument *m_document = nullptr;
+    Mode m_mode = Mode::Off;
+    bool m_dragging = false;
+    int m_dragPage = -1;
+    QPointF m_dragStart;
+    QPointF m_dragCurrent;
+    std::optional<QPdfSelection> m_selection;
+    int m_selectionPage = -1;
+};
 
 /// Two synchronized single-page PDF views showing a page spread.
 ///
