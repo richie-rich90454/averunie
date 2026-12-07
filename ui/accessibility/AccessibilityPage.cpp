@@ -1,12 +1,15 @@
 #include "AccessibilityPage.h"
 
 #include "processing/accessibility/AccessibilityEngine.h"
+#include "processing/accessibility/RemediationEngine.h"
+#include "ui/accessibility/RemediationDialog.h"
 
 #include <QComboBox>
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTextBrowser>
@@ -85,8 +88,10 @@ void AccessibilityPage::buildUi()
     m_documentLabel->setObjectName(QStringLiteral("sectionTitle"));
     m_recheckButton = new QPushButton(QStringLiteral("Re-check"), this);
     m_recheckButton->setObjectName(QStringLiteral("primaryButton"));
+    m_remediateButton = new QPushButton(QStringLiteral("Remediate"), this);
     headerRow->addWidget(m_documentLabel, 1);
     headerRow->addWidget(m_recheckButton);
+    headerRow->addWidget(m_remediateButton);
     layout->addLayout(headerRow);
 
     m_summaryLabel = new QLabel(this);
@@ -131,6 +136,7 @@ void AccessibilityPage::buildUi()
     auto *splitter = new QSplitter(Qt::Horizontal, this);
     m_findingsList = new QListWidget(splitter);
     m_findingsList->setObjectName(QStringLiteral("findingsList"));
+    m_findingsList->setAccessibleName(QStringLiteral("Accessibility findings"));
     m_findingsList->setSelectionMode(QAbstractItemView::SingleSelection);
     m_findingsList->setAlternatingRowColors(true);
     m_findingsList->setWordWrap(true);
@@ -155,6 +161,7 @@ void AccessibilityPage::buildUi()
     layout->addWidget(splitter, 1);
 
     connect(m_recheckButton, &QPushButton::clicked, this, &AccessibilityPage::runCheck);
+    connect(m_remediateButton, &QPushButton::clicked, this, &AccessibilityPage::openRemediation);
     connect(m_severityFilter, &QComboBox::currentIndexChanged, this, &AccessibilityPage::refreshFindings);
     connect(m_statusFilter, &QComboBox::currentIndexChanged, this, &AccessibilityPage::refreshFindings);
     connect(m_findingsList, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -185,6 +192,7 @@ void AccessibilityPage::setDocument(const Document &document)
     }
     m_documentLabel->setText(name.isEmpty() ? QStringLiteral("Untitled document") : name);
     m_recheckButton->setEnabled(true);
+    m_remediateButton->setEnabled(true);
     m_severityFilter->setEnabled(true);
     m_statusFilter->setEnabled(true);
     runCheck();
@@ -197,6 +205,7 @@ void AccessibilityPage::clearDocument()
     m_findings.clear();
     m_documentLabel->setText(QStringLiteral("No document open"));
     m_recheckButton->setEnabled(false);
+    m_remediateButton->setEnabled(false);
     m_severityFilter->setEnabled(false);
     m_statusFilter->setEnabled(false);
     m_findingsList->clear();
@@ -214,6 +223,29 @@ void AccessibilityPage::runCheck()
     m_shownFinding = -1;
     refreshFindings();
     refreshSummary();
+}
+
+void AccessibilityPage::openRemediation()
+{
+    if (!m_hasDocument) {
+        return;
+    }
+    const RemediationEngine engine;
+    const QVector<RemediationProposal> proposals = engine.buildProposals(m_document, m_findings);
+    if (proposals.isEmpty()) {
+        QMessageBox::information(
+            this, QStringLiteral("No automatic remediation"),
+            QStringLiteral("None of the current findings can be remediated automatically. "
+                           "Findings that need human review must be fixed in the source document."));
+        return;
+    }
+    auto *dialog = new RemediationDialog(m_document, proposals, this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    connect(dialog, &RemediationDialog::applied, this, [this](const Document &document) {
+        m_document = document;
+        runCheck();
+    });
+    dialog->open();
 }
 
 void AccessibilityPage::refreshSummary()

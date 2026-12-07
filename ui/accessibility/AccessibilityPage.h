@@ -32,6 +32,7 @@ signals:
 private:
     void buildUi();
     void runCheck();
+    void openRemediation();
     void refreshSummary();
     void refreshFindings();
     void showFinding(int findingIndex);
@@ -50,6 +51,7 @@ private:
     QListWidget *m_findingsList = nullptr;
     QTextBrowser *m_detailView = nullptr;
     QPushButton *m_recheckButton = nullptr;
+    QPushButton *m_remediateButton = nullptr;
     QPushButton *m_navigateButton = nullptr;
 };
 

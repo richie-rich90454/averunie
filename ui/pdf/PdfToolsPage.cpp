@@ -242,6 +242,7 @@ QWidget *PdfToolsPage::buildCompressionTab()
     auto *inputLayout = new QHBoxLayout(inputRow);
     inputLayout->setContentsMargins(0, 0, 0, 0);
     m_compressInput = new QLineEdit(inputRow);
+    m_compressInput->setAccessibleName(QStringLiteral("Input PDF for compression"));
     auto *inputBrowse = new QPushButton(QStringLiteral("Browse..."), inputRow);
     inputLayout->addWidget(m_compressInput, 1);
     inputLayout->addWidget(inputBrowse);
@@ -251,6 +252,7 @@ QWidget *PdfToolsPage::buildCompressionTab()
     auto *outputLayout = new QHBoxLayout(outputRow);
     outputLayout->setContentsMargins(0, 0, 0, 0);
     m_compressOutput = new QLineEdit(outputRow);
+    m_compressOutput->setAccessibleName(QStringLiteral("Compressed output PDF"));
     auto *outputBrowse = new QPushButton(QStringLiteral("Browse..."), outputRow);
     outputLayout->addWidget(m_compressOutput, 1);
     outputLayout->addWidget(outputBrowse);
