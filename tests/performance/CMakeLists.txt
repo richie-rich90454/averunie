@@ -31,3 +31,10 @@ if(WIN32)
     # GetProcessMemoryInfo lives in psapi on the MSVC toolchain.
     target_link_libraries(averunie_memory_benchmark PRIVATE psapi)
 endif()
+
+add_executable(averunie_large_document_benchmark LargeDocumentBenchmark.cpp)
+target_link_libraries(averunie_large_document_benchmark
+    PRIVATE averunie_pdf averunie_core Qt6::Core Qt6::Gui)
+if(WIN32)
+    target_link_libraries(averunie_large_document_benchmark PRIVATE psapi)
+endif()
