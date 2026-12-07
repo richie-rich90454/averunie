@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QJsonValue>
+#include <QPainter>
 #include <QSaveFile>
 #include <QSet>
 #include <QSize>
@@ -55,6 +56,8 @@
 #include "processing/export/ExportTypes.h"
 #include "processing/ocr/OcrEngine.h"
 #include "processing/ocr/OcrTypes.h"
+#include "processing/ocr/SearchablePdfWriter.h"
+#include "storage/filesystem/AppPaths.h"
 
 namespace averunie::cli {
 namespace {
@@ -107,7 +110,8 @@ struct ParsedArgs
 };
 
 std::optional<ParsedArgs> parseOptions(const QStringList &arguments,
-                                      const QSet<QString> &valueOptions, QString *error)
+                                      const QSet<QString> &valueOptions, QString *error,
+                                      const QSet<QString> &flagOptions = {})
 {
     ParsedArgs parsed;
     for (qsizetype index = 0; index < arguments.size(); ++index) {
@@ -140,6 +144,12 @@ std::optional<ParsedArgs> parseOptions(const QStringList &arguments,
             }
             parsed.flags.insert(name);
             parsed.json = true;
+        } else if (flagOptions.contains(name)) {
+            if (hasInlineValue) {
+                *error = QStringLiteral("--%1 does not take a value.").arg(name);
+                return std::nullopt;
+            }
+            parsed.flags.insert(name);
         } else if (valueOptions.contains(name)) {
             QString value;
             if (hasInlineValue) {
@@ -1346,16 +1356,58 @@ struct OcrPages
     QString engineName;
     QString language;
     QVector<OcrPageResult> pages;
+    QVector<QImage> images;
+    QVector<int> pageNumbers;
+    int dpi = 200;
 };
 
-Result<QVector<QImage>> loadOcrImages(const QString &path)
+struct RenderedOcrInput
 {
-    const QImage image(path);
+    QVector<QImage> images;
+    QVector<int> pageNumbers;
+    int totalPages = 0;
+    QString rangeText;
+};
+
+/// PDF pages are rendered with a transparent background, and a grayscale
+/// conversion makes transparent pixels black. Composite onto white so the
+/// text stays dark on light before it reaches the OCR preprocessor.
+QImage flattenForOcr(const QImage &source)
+{
+    if (!source.hasAlphaChannel()) {
+        return source;
+    }
+    QImage flattened(source.size(), QImage::Format_RGB32);
+    flattened.fill(Qt::white);
+    QPainter painter(&flattened);
+    painter.drawImage(0, 0, source);
+    painter.end();
+    return flattened;
+}
+
+Result<RenderedOcrInput> loadOcrImages(const QString &path, int dpi, const QString &pagesSpec)
+{
+    // Qt can also hand a PDF to QImage through an image plugin, which would
+    // silently read only page 1. Detect the format first so PDFs always go
+    // through QPdfDocument.
+    const FormatInfo info = FormatDetector::detect(path);
+    const QImage image =
+        info.format == DocumentFormat::Pdf ? QImage() : QImage(path);
     if (!image.isNull()) {
-        return QVector<QImage>{image};
+        if (!pagesSpec.trimmed().isEmpty()) {
+            const Result<PageRange> range = PageRange::parse(pagesSpec, 1);
+            if (!range) {
+                return std::unexpected(range.error());
+            }
+        }
+        RenderedOcrInput input;
+        input.totalPages = 1;
+        input.rangeText = QStringLiteral("1");
+        input.images.append(flattenForOcr(image));
+        input.pageNumbers.append(1);
+        return input;
     }
 
-    const FormatInfo info = FormatDetector::detect(path);
     if (info.format == DocumentFormat::Pdf) {
 #ifdef AVERUNIE_HAVE_QT_PDF
         QPdfDocument document;
@@ -1368,22 +1420,38 @@ Result<QVector<QImage>> loadOcrImages(const QString &path)
             return fail(ErrorCode::InvalidDocument, QStringLiteral("The PDF has no pages"),
                         path);
         }
-        QVector<QImage> images;
-        images.reserve(pageCount);
-        for (int page = 0; page < pageCount; ++page) {
+        const Result<PageRange> range = pagesSpec.trimmed().isEmpty()
+            ? PageRange::parse(QStringLiteral("1-%1").arg(pageCount), pageCount)
+            : PageRange::parse(pagesSpec, pageCount);
+        if (!range) {
+            return std::unexpected(range.error());
+        }
+
+        RenderedOcrInput input;
+        input.totalPages = pageCount;
+        input.rangeText = range->toString();
+        input.images.reserve(range->count());
+        input.pageNumbers.reserve(range->count());
+        const double scale = static_cast<double>(dpi) / 72.0;
+        for (const int page : range->pages()) {
+            if (g_interrupted.load(std::memory_order_relaxed)) {
+                return fail(QStringLiteral("Cancelled"),
+                            QStringLiteral("OCR stopped before the output was written."));
+            }
             const QSizeF points = document.pagePointSize(page);
             const int width =
-                std::max(1, static_cast<int>(std::lround(points.width() * 150.0 / 72.0)));
+                std::max(1, static_cast<int>(std::lround(points.width() * scale)));
             const int height =
-                std::max(1, static_cast<int>(std::lround(points.height() * 150.0 / 72.0)));
+                std::max(1, static_cast<int>(std::lround(points.height() * scale)));
             const QImage rendered = document.render(page, QSize(width, height));
             if (rendered.isNull()) {
                 return fail(QStringLiteral("Could not render PDF page"),
                             QString::number(page + 1));
             }
-            images.append(rendered);
+            input.images.append(flattenForOcr(rendered));
+            input.pageNumbers.append(page + 1);
         }
-        return images;
+        return input;
 #else
         return fail(ErrorCode::ExternalToolUnavailable,
                     QStringLiteral("PDF input requires Qt PDF"),
@@ -1396,15 +1464,10 @@ Result<QVector<QImage>> loadOcrImages(const QString &path)
                 QStringLiteral("%1 is not an image or a PDF.").arg(path));
 }
 
-Result<OcrPages> recognizeDocument(const QString &path, const OcrOptions &options,
-                                   const std::function<void(int, int)> &progress,
-                                   std::stop_token token = {})
+Result<OcrPages> recognizeImages(const RenderedOcrInput &input, const OcrOptions &options,
+                                 const std::function<void(int, int)> &progress,
+                                 std::stop_token token = {})
 {
-    const Result<QVector<QImage>> images = loadOcrImages(path);
-    if (!images) {
-        return std::unexpected(images.error());
-    }
-
     OcrEngine engine;
     if (!engine.isAvailable(options.engine)) {
         return fail(ErrorCode::ExternalToolUnavailable,
@@ -1413,7 +1476,9 @@ Result<OcrPages> recognizeDocument(const QString &path, const OcrOptions &option
 
     OcrPages result;
     result.language = options.language;
-    const int total = static_cast<int>(images->size());
+    result.images = input.images;
+    result.pageNumbers = input.pageNumbers;
+    const int total = static_cast<int>(input.images.size());
     for (int index = 0; index < total; ++index) {
         if (g_interrupted.load(std::memory_order_relaxed) || token.stop_requested()) {
             return fail(QStringLiteral("Cancelled"),
@@ -1422,7 +1487,7 @@ Result<OcrPages> recognizeDocument(const QString &path, const OcrOptions &option
         if (progress) {
             progress(index, total);
         }
-        const Result<OcrPageResult> page = engine.recognize(images->at(index), options);
+        const Result<OcrPageResult> page = engine.recognize(input.images.at(index), options);
         if (!page) {
             return std::unexpected(page.error());
         }
@@ -1434,21 +1499,43 @@ Result<OcrPages> recognizeDocument(const QString &path, const OcrOptions &option
     return result;
 }
 
+Result<OcrPages> recognizeDocument(const QString &path, const OcrOptions &options,
+                                   const std::function<void(int, int)> &progress,
+                                   std::stop_token token = {})
+{
+    const Result<RenderedOcrInput> input = loadOcrImages(path, 200, {});
+    if (!input) {
+        return std::unexpected(input.error());
+    }
+    return recognizeImages(*input, options, progress, token);
+}
+
 QByteArray ocrJson(const OcrPages &pages)
 {
     QJsonObject root;
     root.insert(QStringLiteral("engine"), pages.engineName);
     root.insert(QStringLiteral("language"), pages.language);
+    root.insert(QStringLiteral("dpi"), pages.dpi);
 
     QJsonArray array;
-    int pageNumber = 1;
-    for (const OcrPageResult &page : pages.pages) {
+    QStringList emptyPages;
+    for (int index = 0; index < pages.pages.size(); ++index) {
+        const OcrPageResult &page = pages.pages.at(index);
+        const int pageNumber = pages.pageNumbers.value(index, index + 1);
+        const bool recognized = !page.text.trimmed().isEmpty() || !page.words.isEmpty();
+
         QJsonObject object;
-        object.insert(QStringLiteral("page"), pageNumber++);
+        object.insert(QStringLiteral("page"), pageNumber);
         object.insert(QStringLiteral("text"), page.text);
         object.insert(QStringLiteral("meanConfidence"), page.meanConfidence);
         object.insert(QStringLiteral("language"), page.language);
         object.insert(QStringLiteral("engine"), page.engineName);
+        object.insert(QStringLiteral("wordCount"), static_cast<int>(page.words.size()));
+        object.insert(QStringLiteral("lineCount"), static_cast<int>(page.lines.size()));
+        object.insert(QStringLiteral("recognized"), recognized);
+        if (!recognized) {
+            emptyPages.append(QString::number(pageNumber));
+        }
 
         QJsonArray lines;
         for (const OcrLine &line : page.lines) {
@@ -1473,6 +1560,7 @@ QByteArray ocrJson(const OcrPages &pages)
         array.append(object);
     }
     root.insert(QStringLiteral("pages"), array);
+    root.insert(QStringLiteral("emptyPages"), toJsonArray(emptyPages));
     return QJsonDocument(root).toJson(QJsonDocument::Indented);
 }
 
@@ -1489,12 +1577,109 @@ QString ocrText(const OcrPages &pages)
     return text;
 }
 
+QStringList languageCodes(const QString &language)
+{
+    QStringList codes;
+    for (const QString &part : language.split(QLatin1Char('+'), Qt::SkipEmptyParts)) {
+        const QString code = part.trimmed();
+        if (!code.isEmpty() && !codes.contains(code)) {
+            codes.append(code);
+        }
+    }
+    return codes;
+}
+
+struct LanguageDataLocation
+{
+    QString directory;
+    QStringList searched;
+};
+
+/// Resolves the directory that holds <language>.traineddata. An explicit
+/// --models directory wins, then TESSDATA_PREFIX, then the portable model
+/// directory. Each location is also checked with a "tessdata" child because
+/// Tesseract installations use both layouts.
+Result<LanguageDataLocation> resolveLanguageData(const QString &language,
+                                                 const QString &requestedModels)
+{
+    QStringList roots;
+    if (!requestedModels.trimmed().isEmpty()) {
+        roots.append(QFileInfo(requestedModels).absoluteFilePath());
+    } else {
+        const QString prefix = qEnvironmentVariable("TESSDATA_PREFIX");
+        if (!prefix.trimmed().isEmpty()) {
+            roots.append(QFileInfo(prefix).absoluteFilePath());
+        } else {
+            AppPaths::initialize();
+            roots.append(QDir(AppPaths::modelDirectory()).filePath(QStringLiteral("tesseract")));
+        }
+    }
+
+    LanguageDataLocation location;
+    for (const QString &root : roots) {
+        for (const QString &candidate :
+             {root, QDir(root).filePath(QStringLiteral("tessdata"))}) {
+            if (!location.searched.contains(candidate)) {
+                location.searched.append(candidate);
+            }
+        }
+    }
+
+    QStringList codes = languageCodes(language);
+    if (codes.isEmpty()) {
+        codes.append(QStringLiteral("eng"));
+    }
+    for (const QString &candidate : location.searched) {
+        bool complete = true;
+        for (const QString &code : codes) {
+            if (!QFileInfo::exists(
+                    QDir(candidate).filePath(code + QStringLiteral(".traineddata")))) {
+                complete = false;
+                break;
+            }
+        }
+        if (complete) {
+            location.directory = candidate;
+            return location;
+        }
+    }
+
+    QStringList expected;
+    for (const QString &code : codes) {
+        expected.append(code + QStringLiteral(".traineddata"));
+    }
+    return fail(ErrorCode::ExternalToolUnavailable,
+                QStringLiteral("No OCR language data found"),
+                QStringLiteral("Looked for %1 in: %2. Set TESSDATA_PREFIX or pass "
+                               "--models <directory>.")
+                    .arg(expected.join(QStringLiteral(", ")),
+                         location.searched.join(QStringLiteral(", "))));
+}
+
+QString searchableWarningName(SearchablePdfWarningCode code)
+{
+    switch (code) {
+    case SearchablePdfWarningCode::UnmappedText:
+        return QStringLiteral("unmapped-text");
+    case SearchablePdfWarningCode::UnicodeFontUnavailable:
+        return QStringLiteral("unicode-font-unavailable");
+    case SearchablePdfWarningCode::ValidationFailed:
+        return QStringLiteral("validation-failed");
+    case SearchablePdfWarningCode::ValidationSkipped:
+        return QStringLiteral("validation-skipped");
+    }
+    return QStringLiteral("unknown");
+}
+
 CommandResult ocrCommand(const QStringList &arguments, const CliOutput &out)
 {
     const QString command = QStringLiteral("ocr");
     QString error;
-    const std::optional<ParsedArgs> parsed =
-        parseOptions(arguments, QSet<QString>{QStringLiteral("language")}, &error);
+    const std::optional<ParsedArgs> parsed = parseOptions(
+        arguments,
+        QSet<QString>{QStringLiteral("language"), QStringLiteral("models"),
+                      QStringLiteral("dpi"), QStringLiteral("pages")},
+        &error, QSet<QString>{QStringLiteral("searchable-pdf")});
     if (!parsed) {
         return failure(command, ExitCode::Usage, error);
     }
@@ -1514,20 +1699,50 @@ CommandResult ocrCommand(const QStringList &arguments, const CliOutput &out)
         return failure(command, ExitCode::Usage, message, detail);
     }
 
-    const QString suffix = QFileInfo(output).suffix().toLower();
-    if (suffix == QStringLiteral("pdf")) {
-        return unsupported(
-            command, QStringLiteral("Searchable PDF output is not implemented"),
-            QStringLiteral("The shared OCR engine returns text only. Write to .txt, .md, "
-                           "or .json instead."));
+    int dpi = 200;
+    if (parsed->values.contains(QStringLiteral("dpi"))
+        && (!parseInt(parsed->value(QStringLiteral("dpi")), &dpi) || dpi < 72
+            || dpi > 600)) {
+        return failure(command, ExitCode::Usage,
+                       QStringLiteral("--dpi must be a whole number between 72 and 600."),
+                       parsed->value(QStringLiteral("dpi")));
     }
 
-    OcrOptions options;
-    options.language = parsed->value(QStringLiteral("language"), QStringLiteral("eng"));
+    const QString language = parsed->value(QStringLiteral("language"), QStringLiteral("eng"));
+    if (languageCodes(language).isEmpty()) {
+        return failure(command, ExitCode::Usage,
+                       QStringLiteral("--language needs a language code."),
+                       QStringLiteral("For example eng, or eng+deu."));
+    }
 
-    const Result<OcrPages> pages = recognizeDocument(
-        input, options,
-        [&out](int index, int total) {
+    const QString suffix = QFileInfo(output).suffix().toLower();
+    const bool searchablePdf = parsed->flags.contains(QStringLiteral("searchable-pdf"))
+        || suffix == QStringLiteral("pdf");
+
+    const Result<LanguageDataLocation> languageData =
+        resolveLanguageData(language, parsed->value(QStringLiteral("models")));
+    if (!languageData) {
+        return failure(command, ExitCode::Unsupported, languageData.error().message,
+                       languageData.error().detail, languageData.error().code);
+    }
+    // OcrEngine reads TESSDATA_PREFIX directly, so point it at what was found.
+    qputenv("TESSDATA_PREFIX", languageData->directory.toUtf8());
+
+    const Result<RenderedOcrInput> rendered =
+        loadOcrImages(input, dpi, parsed->value(QStringLiteral("pages")));
+    if (!rendered) {
+        return fromError(command, rendered.error());
+    }
+
+    out.progress(QStringLiteral("Recognizing %1 page(s) at %2 dpi (%3)...")
+                     .arg(rendered->images.size())
+                     .arg(dpi)
+                     .arg(language));
+
+    OcrOptions options;
+    options.language = language;
+    const Result<OcrPages> pages = recognizeImages(
+        *rendered, options, [&out](int index, int total) {
             out.progress(QStringLiteral("OCR page %1 of %2").arg(index + 1).arg(total));
         });
 
@@ -1537,30 +1752,155 @@ CommandResult ocrCommand(const QStringList &arguments, const CliOutput &out)
     if (!pages) {
         return fromError(command, pages.error());
     }
+    OcrPages recognized = *pages;
+    recognized.dpi = dpi;
 
-    const QByteArray bytes =
-        suffix == QStringLiteral("json") ? ocrJson(*pages) : ocrText(*pages).toUtf8();
-    if (const Status written = writeBytes(output, bytes); !written) {
-        return fromError(command, written.error());
-    }
-
+    QStringList emptyPages;
+    QJsonArray pageDetails;
+    int words = 0;
     int characters = 0;
-    for (const OcrPageResult &page : pages->pages) {
+    double confidenceSum = 0.0;
+    int confidenceWords = 0;
+    for (int index = 0; index < recognized.pages.size(); ++index) {
+        const OcrPageResult &page = recognized.pages.at(index);
+        const int pageNumber = recognized.pageNumbers.value(index, index + 1);
+        const bool hasText = !page.text.trimmed().isEmpty() || !page.words.isEmpty();
+        if (!hasText) {
+            emptyPages.append(QString::number(pageNumber));
+        }
+        words += static_cast<int>(page.words.size());
         characters += static_cast<int>(page.text.size());
+        confidenceSum += page.meanConfidence * page.words.size();
+        confidenceWords += static_cast<int>(page.words.size());
+
+        QJsonObject entry;
+        entry.insert(QStringLiteral("page"), pageNumber);
+        entry.insert(QStringLiteral("words"), static_cast<int>(page.words.size()));
+        entry.insert(QStringLiteral("lines"), static_cast<int>(page.lines.size()));
+        entry.insert(QStringLiteral("confidence"), page.meanConfidence);
+        entry.insert(QStringLiteral("engine"), page.engineName);
+        entry.insert(QStringLiteral("recognized"), hasText);
+        pageDetails.append(entry);
     }
+    const double meanConfidence =
+        confidenceWords > 0 ? confidenceSum / confidenceWords : 0.0;
 
     QJsonObject json;
     json.insert(QStringLiteral("input"), input);
     json.insert(QStringLiteral("output"), QFileInfo(output).absoluteFilePath());
-    json.insert(QStringLiteral("pages"), static_cast<int>(pages->pages.size()));
-    json.insert(QStringLiteral("language"), pages->language);
-    json.insert(QStringLiteral("engine"), pages->engineName);
+    json.insert(QStringLiteral("pages"), static_cast<int>(recognized.pages.size()));
+    json.insert(QStringLiteral("pageRange"), rendered->rangeText);
+    json.insert(QStringLiteral("language"), recognized.language);
+    json.insert(QStringLiteral("models"), languageData->directory);
+    json.insert(QStringLiteral("dpi"), dpi);
+    json.insert(QStringLiteral("engine"), recognized.engineName);
+    json.insert(QStringLiteral("words"), words);
     json.insert(QStringLiteral("characters"), characters);
-    return makeResult(command, ExitCode::Success, json,
-                      QStringLiteral("OCR wrote %1 page(s) to %2 (%3 characters).")
-                          .arg(static_cast<int>(pages->pages.size()))
-                          .arg(QFileInfo(output).absoluteFilePath())
-                          .arg(characters));
+    json.insert(QStringLiteral("meanConfidence"), meanConfidence);
+    json.insert(QStringLiteral("emptyPages"), toJsonArray(emptyPages));
+    json.insert(QStringLiteral("pageDetails"), pageDetails);
+    json.insert(QStringLiteral("searchablePdf"), searchablePdf);
+
+    QStringList summary;
+    ExitCode exitCode = ExitCode::Success;
+
+    if (searchablePdf) {
+        QVector<SearchablePdfWriter::PageInput> writerPages;
+        writerPages.reserve(recognized.pages.size());
+        for (int index = 0; index < recognized.pages.size(); ++index) {
+            writerPages.append(SearchablePdfWriter::PageInput{
+                recognized.images.value(index), recognized.pages.at(index)});
+        }
+        SearchablePdfWriter::Options writerOptions;
+        writerOptions.title = QFileInfo(input).completeBaseName();
+        const Result<SearchablePdfResult> written =
+            SearchablePdfWriter::write(output, writerPages, writerOptions);
+        if (!written) {
+            return fromError(command, written.error());
+        }
+
+        QJsonObject validation;
+        validation.insert(QStringLiteral("performed"), written->validation.performed);
+        validation.insert(QStringLiteral("opened"), written->validation.opened);
+        validation.insert(QStringLiteral("pageCountMatches"),
+                          written->validation.pageCountMatches);
+        validation.insert(QStringLiteral("textExtractionMatches"),
+                          written->validation.textExtractionMatches);
+        validation.insert(QStringLiteral("pages"), written->validation.actualPageCount);
+        validation.insert(QStringLiteral("missingSamples"),
+                          toJsonArray(written->validation.missingSamples));
+        json.insert(QStringLiteral("outputValidation"), validation);
+        json.insert(QStringLiteral("placedWords"), written->placedWords);
+        json.insert(QStringLiteral("unmappedWords"), written->unmappedWords);
+
+        QJsonArray warnings;
+        for (const SearchablePdfWarning &warning : written->warnings) {
+            QJsonObject entry;
+            entry.insert(QStringLiteral("code"), searchableWarningName(warning.code));
+            entry.insert(QStringLiteral("message"), warning.message);
+            entry.insert(QStringLiteral("detail"), warning.detail);
+            warnings.append(entry);
+        }
+        json.insert(QStringLiteral("warnings"), warnings);
+
+        summary << QStringLiteral("OCR wrote %1 page(s) to %2 as a searchable PDF.")
+                       .arg(static_cast<int>(recognized.pages.size()))
+                       .arg(QFileInfo(output).absoluteFilePath());
+        summary << QStringLiteral("Text layer: %1 word(s) placed, %2 unmapped.")
+                       .arg(written->placedWords)
+                       .arg(written->unmappedWords);
+        if (written->validation.performed) {
+            const bool valid = written->validation.opened
+                && written->validation.pageCountMatches
+                && written->validation.textExtractionMatches;
+            if (valid) {
+                summary << QStringLiteral("Output validation passed: the PDF reopens and its "
+                                          "text is extractable.");
+            } else {
+                exitCode = ExitCode::Processing;
+                summary << QStringLiteral(
+                               "Output validation failed: reopened=%1, page count match=%2, "
+                               "text extraction match=%3.")
+                               .arg(written->validation.opened ? QStringLiteral("yes")
+                                                               : QStringLiteral("no"),
+                                    written->validation.pageCountMatches
+                                        ? QStringLiteral("yes")
+                                        : QStringLiteral("no"),
+                                    written->validation.textExtractionMatches
+                                        ? QStringLiteral("yes")
+                                        : QStringLiteral("no"));
+                if (!written->validation.missingSamples.isEmpty()) {
+                    summary << QStringLiteral("Missing text samples: %1")
+                                   .arg(written->validation.missingSamples.join(
+                                       QStringLiteral(", ")));
+                }
+            }
+        } else {
+            summary << QStringLiteral(
+                "Output validation was skipped because this build has no PDF reader.");
+        }
+        for (const SearchablePdfWarning &warning : written->warnings) {
+            summary << QStringLiteral("Warning: %1 %2").arg(warning.message, warning.detail);
+        }
+    } else {
+        const QByteArray bytes = suffix == QStringLiteral("json")
+            ? ocrJson(recognized)
+            : ocrText(recognized).toUtf8();
+        if (const Status written = writeBytes(output, bytes); !written) {
+            return fromError(command, written.error());
+        }
+        summary << QStringLiteral("OCR wrote %1 page(s) to %2 (%3 characters).")
+                       .arg(static_cast<int>(recognized.pages.size()))
+                       .arg(QFileInfo(output).absoluteFilePath())
+                       .arg(characters);
+    }
+
+    if (!emptyPages.isEmpty()) {
+        summary << QStringLiteral("No text was recognized on page(s): %1.")
+                       .arg(emptyPages.join(QStringLiteral(", ")));
+    }
+
+    return makeResult(command, exitCode, json, summary.join(QLatin1Char('\n')));
 }
 
 // ---------------------------------------------------------------------------
@@ -2081,7 +2421,13 @@ QString helpText()
     lines << QStringLiteral("  pdf merge <input...> <output> [--json]");
     lines << QStringLiteral(
         "  pdf rotate <input> <output> --pages 1-3 [--degrees 90] [--json]");
-    lines << QStringLiteral("  ocr <input> <output> --language eng [--json]");
+    lines << QStringLiteral(
+        "  ocr <input> <output> --language eng [--searchable-pdf] [--models directory]");
+    lines << QStringLiteral(
+        "      [--dpi 200] [--pages 1-3,7] [--json]  (add --searchable-pdf or use a .pdf");
+    lines << QStringLiteral(
+        "      output for a searchable PDF; language data is read from --models,");
+    lines << QStringLiteral("      TESSDATA_PREFIX, or the model directory)");
     lines << QStringLiteral("  batch --config batch.json [--json]");
     lines << QString();
     lines << QStringLiteral("Global options:");
