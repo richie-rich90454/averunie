@@ -4,6 +4,7 @@
 #include "PdfSpreadView.h"
 #endif
 #include "pdf/navigation/DocumentOutline.h"
+#include "pdf/accessibility/PdfStructureReport.h"
 #include "ui/components/AnnotationsPanel.h"
 #include "ui/components/AttachmentsPanel.h"
 #include "ui/components/BookmarkPanel.h"
@@ -13,7 +14,9 @@
 
 #include <QComboBox>
 #include <QFileInfo>
+#include <QFont>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QIcon>
@@ -22,6 +25,7 @@
 #include <QListWidget>
 #include <QPainter>
 #include <QScrollBar>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
@@ -30,6 +34,8 @@
 #include <QTextBrowser>
 #include <QTimer>
 #include <QToolButton>
+#include <QTreeWidget>
+#include <QTreeWidgetItem>
 #include <QVBoxLayout>
 
 #ifdef AVERUNIE_HAVE_PRINTSUPPORT
@@ -63,6 +69,142 @@ QLabel *makeSubtleLabel(QWidget *parent)
     return label;
 }
 
+constexpr int kStructurePageRole = Qt::UserRole;
+/// The inspector is a summary, not a full dump: very large tagged files stay
+/// responsive because only the first rows are materialized.
+constexpr int kMaxStructureRows = 2000;
+
+QString orDash(const QString &text)
+{
+    return text.trimmed().isEmpty() ? QStringLiteral("\u2014") : text;
+}
+
+void addStructureBranch(QTreeWidget *tree, const PdfStructureTree &structure, int elementIndex,
+                        QTreeWidgetItem *parentItem, QSet<int> &visited, int depth, int &shown)
+{
+    if (shown >= kMaxStructureRows || depth > 128) {
+        return;
+    }
+    if (elementIndex < 0 || elementIndex >= structure.elements.size()
+        || visited.contains(elementIndex)) {
+        return;
+    }
+    const StructureElement &element = structure.elements.at(elementIndex);
+    visited.insert(elementIndex);
+
+    auto *item = parentItem != nullptr ? new QTreeWidgetItem(parentItem)
+                                       : new QTreeWidgetItem(tree);
+    QString role = element.role.isEmpty() ? structureRoleName(element.roleKind) : element.role;
+    if (element.malformed) {
+        role += QStringLiteral(" (malformed)");
+    }
+    item->setText(0, role);
+    item->setText(1, element.pageIndex >= 0 ? QString::number(element.pageIndex + 1)
+                                           : QStringLiteral("\u2014"));
+    item->setText(2, orDash(element.altText));
+    item->setText(3, orDash(element.language));
+
+    QString tooltip = structureRoleName(element.roleKind);
+    if (element.headingLevel > 0) {
+        tooltip += QStringLiteral(" \u00b7 level %1").arg(element.headingLevel);
+    }
+    if (element.pageIndex >= 0) {
+        tooltip += QStringLiteral(" \u00b7 page %1").arg(element.pageIndex + 1);
+    }
+    if (!element.tooltip.isEmpty()) {
+        tooltip += QStringLiteral("\n") + element.tooltip;
+    }
+    if (!element.altText.isEmpty()) {
+        tooltip += QStringLiteral("\nAlt: ") + element.altText;
+    }
+    if (element.malformed) {
+        tooltip += QStringLiteral("\nA child reference was cyclic, duplicated or out of bounds.");
+    }
+    for (int column = 0; column < 4; ++column) {
+        item->setToolTip(column, tooltip);
+    }
+
+    ++shown;
+    for (const int child : element.children) {
+        addStructureBranch(tree, structure, child, item, visited, depth + 1, shown);
+    }
+}
+
+int populateStructureTree(QTreeWidget *tree, const PdfStructureTree &structure)
+{
+    tree->clear();
+    QVector<int> roots = structure.roots;
+    if (roots.isEmpty()) {
+        for (int index = 0; index < structure.elements.size(); ++index) {
+            if (structure.elements.at(index).parent < 0) {
+                roots.append(index);
+            }
+        }
+    }
+    QSet<int> visited;
+    int shown = 0;
+    for (const int root : roots) {
+        addStructureBranch(tree, structure, root, nullptr, visited, 0, shown);
+    }
+    // Two levels give the document/part/section shape without expanding a
+    // multi-thousand-element tree.
+    tree->expandToDepth(1);
+    return shown;
+}
+
+void populateFindingsTree(QTreeWidget *tree, const QVector<AccessibilityFinding> &findings)
+{
+    tree->clear();
+    const QVector<FindingStatus> groups = {FindingStatus::Failed, FindingStatus::NeedsReview,
+                                           FindingStatus::Passed, FindingStatus::NotApplicable,
+                                           FindingStatus::NotChecked};
+    for (const FindingStatus status : groups) {
+        QVector<const AccessibilityFinding *> matching;
+        for (const AccessibilityFinding &finding : findings) {
+            if (finding.status == status) {
+                matching.append(&finding);
+            }
+        }
+        if (matching.isEmpty()) {
+            continue;
+        }
+
+        auto *group = new QTreeWidgetItem(tree);
+        group->setText(0, QStringLiteral("%1 (%2)").arg(findingStatusName(status))
+                              .arg(matching.size()));
+        group->setFirstColumnSpanned(true);
+        QFont groupFont = group->font(0);
+        groupFont.setBold(true);
+        group->setFont(0, groupFont);
+        group->setFlags(group->flags() & ~Qt::ItemIsSelectable);
+        group->setExpanded(status == FindingStatus::Failed
+                           || status == FindingStatus::NeedsReview);
+
+        for (const AccessibilityFinding *finding : matching) {
+            auto *item = new QTreeWidgetItem(group);
+            item->setText(0, finding->title);
+            item->setText(1, findingSeverityName(finding->severity));
+            item->setText(2, finding->explanation.isEmpty() ? finding->description
+                                                           : finding->explanation);
+            item->setData(0, kStructurePageRole, finding->pageIndex);
+
+            QString tooltip = finding->description;
+            if (!finding->evidence.isEmpty()) {
+                tooltip += QStringLiteral("\nEvidence: ") + finding->evidence;
+            }
+            if (!finding->remediation.isEmpty()) {
+                tooltip += QStringLiteral("\nRemediation: ") + finding->remediation;
+            }
+            tooltip += finding->pageIndex >= 0
+                ? QStringLiteral("\nPage %1. Select to go there.").arg(finding->pageIndex + 1)
+                : QStringLiteral("\nDocument-level finding.");
+            for (int column = 0; column < 3; ++column) {
+                item->setToolTip(column, tooltip);
+            }
+        }
+    }
+}
+
 } // namespace
 
 DocumentWorkspace::DocumentWorkspace(BookmarkService *bookmarkService, QWidget *parent)
@@ -73,6 +215,10 @@ DocumentWorkspace::DocumentWorkspace(BookmarkService *bookmarkService, QWidget *
 
 DocumentWorkspace::~DocumentWorkspace()
 {
+    if (m_structureThread.joinable()) {
+        m_structureThread.request_stop();
+        m_structureThread.join();
+    }
 #ifdef AVERUNIE_HAVE_QT_PDF
     releasePdfViews();
     delete m_pdfDocument;
@@ -181,9 +327,11 @@ void DocumentWorkspace::buildUi()
     m_signaturesPanel = new SignaturesPanel(m_inspector);
     m_annotationsPanel = new AnnotationsPanel(m_inspector);
     m_attachmentsPanel = new AttachmentsPanel(m_inspector);
+    buildStructurePanel();
     m_inspector->addTab(m_detailsView, QStringLiteral("Details"));
     m_inspector->addTab(m_textInspector, QStringLiteral("Text"));
     m_inspector->addTab(m_outlinePanel, QStringLiteral("Outline"));
+    m_inspector->addTab(m_structurePanel, QStringLiteral("Structure"));
     m_inspector->addTab(m_formsPanel, QStringLiteral("Forms"));
     m_inspector->addTab(m_signaturesPanel, QStringLiteral("Signatures"));
     m_inspector->addTab(m_annotationsPanel, QStringLiteral("Annotations"));
@@ -275,6 +423,114 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     connect(m_searchField, &QLineEdit::textChanged, this, &DocumentWorkspace::setSearchText);
     connect(findNextButton, &QToolButton::clicked, this, &DocumentWorkspace::findNext);
     connect(findPreviousButton, &QToolButton::clicked, this, &DocumentWorkspace::findPrevious);
+}
+
+void DocumentWorkspace::buildStructurePanel()
+{
+    m_structurePanel = new QWidget(m_inspector);
+    m_structurePanel->setObjectName(QStringLiteral("structurePanel"));
+    m_structurePanel->setAccessibleName(QStringLiteral("Structure"));
+    m_structurePanel->setAccessibleDescription(QStringLiteral(
+        "Tagged PDF structure tree and automated accessibility findings. This is not a conformance certification."));
+
+    auto *layout = new QVBoxLayout(m_structurePanel);
+    layout->setContentsMargins(10, 10, 10, 10);
+    layout->setSpacing(8);
+
+    auto *notice = new QFrame(m_structurePanel);
+    notice->setObjectName(QStringLiteral("card"));
+    auto *noticeLayout = new QVBoxLayout(notice);
+    noticeLayout->setContentsMargins(10, 8, 10, 8);
+    noticeLayout->setSpacing(3);
+    auto *noticeTitle = new QLabel(QStringLiteral("Automated inspection only"), notice);
+    noticeTitle->setObjectName(QStringLiteral("sectionTitle"));
+    auto *noticeBody = new QLabel(
+        QStringLiteral("These checks do not certify PDF/UA conformance. "
+                       "A person must review the document before relying on this report."),
+        notice);
+    noticeBody->setObjectName(QStringLiteral("subtle"));
+    noticeBody->setWordWrap(true);
+    noticeLayout->addWidget(noticeTitle);
+    noticeLayout->addWidget(noticeBody);
+    layout->addWidget(notice);
+
+    m_structureSummary = new QLabel(m_structurePanel);
+    m_structureSummary->setObjectName(QStringLiteral("subtle"));
+    m_structureSummary->setWordWrap(true);
+    m_structureSummary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_structureSummary->setAccessibleName(QStringLiteral("Structure summary"));
+    layout->addWidget(m_structureSummary);
+
+    m_structureStatus = new QLabel(m_structurePanel);
+    m_structureStatus->setObjectName(QStringLiteral("subtle"));
+    m_structureStatus->setWordWrap(true);
+    m_structureStatus->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_structureStatus->setAccessibleName(QStringLiteral("Structure status and explanation"));
+    layout->addWidget(m_structureStatus);
+
+    auto *splitter = new QSplitter(Qt::Vertical, m_structurePanel);
+
+    auto *structureSection = new QWidget(splitter);
+    auto *structureLayout = new QVBoxLayout(structureSection);
+    structureLayout->setContentsMargins(0, 0, 0, 0);
+    structureLayout->setSpacing(4);
+    auto *structureHeader = new QLabel(QStringLiteral("Structure tree"), structureSection);
+    structureHeader->setObjectName(QStringLiteral("sectionTitle"));
+    m_structureTree = new QTreeWidget(structureSection);
+    m_structureTree->setObjectName(QStringLiteral("structureTree"));
+    m_structureTree->setColumnCount(4);
+    m_structureTree->setHeaderLabels({QStringLiteral("Role"), QStringLiteral("Page"),
+                                      QStringLiteral("Alt text"), QStringLiteral("Language")});
+    m_structureTree->setUniformRowHeights(true);
+    m_structureTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_structureTree->setAccessibleName(QStringLiteral("Tagged structure tree"));
+    m_structureTree->setAccessibleDescription(QStringLiteral(
+        "Structure elements in document order with their role, page, alternative text and language."));
+    m_structureTree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_structureTree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_structureTree->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+    m_structureTree->header()->setSectionResizeMode(3, QHeaderView::ResizeToContents);
+    structureLayout->addWidget(structureHeader);
+    structureLayout->addWidget(m_structureTree, 1);
+
+    auto *findingsSection = new QWidget(splitter);
+    auto *findingsLayout = new QVBoxLayout(findingsSection);
+    findingsLayout->setContentsMargins(0, 0, 0, 0);
+    findingsLayout->setSpacing(4);
+    auto *findingsHeader = new QLabel(QStringLiteral("Findings"), findingsSection);
+    findingsHeader->setObjectName(QStringLiteral("sectionTitle"));
+    m_findingsTree = new QTreeWidget(findingsSection);
+    m_findingsTree->setObjectName(QStringLiteral("structureFindings"));
+    m_findingsTree->setColumnCount(3);
+    m_findingsTree->setHeaderLabels({QStringLiteral("Check"), QStringLiteral("Severity"),
+                                    QStringLiteral("Explanation")});
+    m_findingsTree->setWordWrap(true);
+    m_findingsTree->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_findingsTree->setAccessibleName(QStringLiteral("Structure findings"));
+    m_findingsTree->setAccessibleDescription(QStringLiteral(
+        "Findings grouped by status. Selecting a finding with a page goes to that page."));
+    m_findingsTree->header()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_findingsTree->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_findingsTree->header()->setSectionResizeMode(2, QHeaderView::Stretch);
+    findingsLayout->addWidget(findingsHeader);
+    findingsLayout->addWidget(m_findingsTree, 1);
+
+    splitter->addWidget(structureSection);
+    splitter->addWidget(findingsSection);
+    splitter->setSizes({360, 260});
+    layout->addWidget(splitter, 1);
+
+    connect(m_findingsTree, &QTreeWidget::currentItemChanged, this,
+            [this](QTreeWidgetItem *current, QTreeWidgetItem *) {
+                if (current == nullptr) {
+                    return;
+                }
+                bool resolved = false;
+                const int page = current->data(0, kStructurePageRole).toInt(&resolved);
+                if (resolved && page >= 0) {
+                    goToPage(page);
+                }
+            });
 }
 
 void DocumentWorkspace::display(const Document &document)
@@ -394,7 +650,8 @@ void DocumentWorkspace::refreshDetails(const Document &document)
 
     const bool isPdf = document.format == QStringLiteral("pdf");
     const QList<QWidget *> pdfPanels = {m_formsPanel, m_signaturesPanel,
-                                        m_annotationsPanel, m_attachmentsPanel};
+                                        m_annotationsPanel, m_attachmentsPanel,
+                                        m_structurePanel};
     for (QWidget *panel : pdfPanels) {
         const int index = m_inspector->indexOf(panel);
         if (index >= 0) {
@@ -405,6 +662,176 @@ void DocumentWorkspace::refreshDetails(const Document &document)
     m_signaturesPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
     m_annotationsPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
     m_attachmentsPanel->setDocumentPath(isPdf ? document.sourcePath : QString());
+
+    if (isPdf) {
+        requestStructureAnalysis(document.sourcePath);
+    } else {
+        cancelStructureAnalysis();
+        m_structureTree->clear();
+        m_findingsTree->clear();
+        m_structureSummary->clear();
+        showStructureMessage(QStringLiteral(
+            "Structure inspection is only available for PDF documents."));
+    }
+}
+
+void DocumentWorkspace::setStructureTabVisible(bool visible)
+{
+    if (m_structurePanel == nullptr || m_inspector == nullptr) {
+        return;
+    }
+    const int index = m_inspector->indexOf(m_structurePanel);
+    if (index >= 0) {
+        m_inspector->setTabVisible(index, visible);
+    }
+}
+
+void DocumentWorkspace::requestStructureAnalysis(const QString &path)
+{
+    ++m_structureGeneration;
+    m_structureTree->clear();
+    m_findingsTree->clear();
+    m_structureSummary->clear();
+    showStructureMessage(QStringLiteral("Reading the structure tree and running checks\u2026"));
+
+    if (path.trimmed().isEmpty()) {
+        m_structurePending = false;
+        m_pendingStructurePath.clear();
+        return;
+    }
+    // The newest document wins: an older analysis is stopped and its result is
+    // discarded by the generation check.
+    m_pendingStructurePath = path;
+    m_structurePending = true;
+    tryStartStructureAnalysis();
+}
+
+void DocumentWorkspace::cancelStructureAnalysis()
+{
+    ++m_structureGeneration;
+    m_structurePending = false;
+    m_pendingStructurePath.clear();
+    if (m_structureThread.joinable()) {
+        m_structureThread.request_stop();
+    }
+}
+
+void DocumentWorkspace::tryStartStructureAnalysis()
+{
+    if (!m_structurePending) {
+        return;
+    }
+    if (m_structureRunning.load(std::memory_order_acquire)) {
+        if (m_structureThread.joinable()) {
+            m_structureThread.request_stop();
+        }
+        return;
+    }
+    const QString path = m_pendingStructurePath;
+    m_structurePending = false;
+    m_pendingStructurePath.clear();
+    startStructureThread(path);
+}
+
+void DocumentWorkspace::startStructureThread(const QString &path)
+{
+    m_structureRunning.store(true, std::memory_order_relaxed);
+    const int generation = m_structureGeneration;
+
+    m_structureThread = std::jthread([this, generation, path](const std::stop_token stop) {
+        PdfStructureReport report;
+        QString error;
+        bool cancelled = stop.stop_requested();
+
+        if (!cancelled) {
+            PdfStructureRequest request;
+            request.path = path;
+            const Result<PdfStructureTree> tree = PdfStructureReader::read(request);
+            cancelled = stop.stop_requested();
+            if (!cancelled) {
+                if (tree) {
+                    report = PdfStructureAnalyzer::evaluate(*tree);
+                } else {
+                    error = tree.error().toString();
+                }
+            }
+        }
+
+        m_structureRunning.store(false, std::memory_order_relaxed);
+        QMetaObject::invokeMethod(
+            this,
+            [this, generation, cancelled, report = std::move(report), error]() mutable {
+                if (!cancelled && generation == m_structureGeneration) {
+                    if (error.isEmpty()) {
+                        applyStructureReport(report);
+                    } else {
+                        showStructureMessage(error);
+                    }
+                }
+                tryStartStructureAnalysis();
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void DocumentWorkspace::applyStructureReport(const PdfStructureReport &report)
+{
+    const PdfStructureTree &tree = report.tree;
+    const int shown = populateStructureTree(m_structureTree, tree);
+
+    QStringList summary;
+    summary << QStringLiteral("%1 structure element%2")
+                   .arg(tree.elementCount())
+                   .arg(tree.elementCount() == 1 ? QString() : QStringLiteral("s"));
+    summary << QStringLiteral("%1 failed").arg(report.failedCount());
+    summary << QStringLiteral("%1 need review").arg(report.needsReviewCount());
+    summary << QStringLiteral("%1 passed").arg(report.passedCount());
+    m_structureSummary->setText(summary.join(QStringLiteral("  \u00b7  ")));
+
+    QStringList status;
+    if (!tree.tagged) {
+        status << QStringLiteral(
+            "This document has no tagged structure tree, so its content carries no "
+            "semantic tags for a screen reader or for these checks to inspect.");
+    } else if (tree.isEmpty()) {
+        status << QStringLiteral(
+            "The document declares a structure tree, but no readable structure elements were found.");
+    } else {
+        status << QStringLiteral("Tagged structure tree with %1 elements and a maximum depth of %2.")
+                      .arg(tree.elementCount())
+                      .arg(tree.maxDepth);
+    }
+    if (shown < tree.elementCount()) {
+        status << QStringLiteral("The tree shows the first %1 of %2 elements to stay responsive.")
+                      .arg(shown)
+                      .arg(tree.elementCount());
+    }
+    if (tree.cycleDetected) {
+        status << QStringLiteral("Cyclic references were detected; the tree stops at the repeat.");
+    }
+    if (tree.truncatedBranches > 0) {
+        status << QStringLiteral("%1 branch(es) were cut off by the size or depth limit.")
+                      .arg(tree.truncatedBranches);
+    }
+    for (const QString &note : report.notes) {
+        status << note;
+    }
+    for (const QString &note : tree.notes) {
+        status << note;
+    }
+    m_structureStatus->setText(status.join(QLatin1Char('\n')));
+
+    populateFindingsTree(m_findingsTree, report.findings);
+
+    m_structurePanel->setAccessibleDescription(
+        QStringLiteral("%1. Automated inspection only; this does not certify PDF/UA conformance.")
+            .arg(summary.join(QStringLiteral(", "))));
+    emit structureReportChanged();
+}
+
+void DocumentWorkspace::showStructureMessage(const QString &message)
+{
+    m_structureStatus->setText(message);
 }
 
 void DocumentWorkspace::releasePdfViews()
@@ -451,6 +878,12 @@ void DocumentWorkspace::clear()
     m_signaturesPanel->setDocumentPath(QString());
     m_annotationsPanel->setDocumentPath(QString());
     m_attachmentsPanel->setDocumentPath(QString());
+    cancelStructureAnalysis();
+    m_structureTree->clear();
+    m_findingsTree->clear();
+    m_structureSummary->clear();
+    showStructureMessage(QStringLiteral("Open a PDF to inspect its structure."));
+    setStructureTabVisible(false);
     emit documentCleared();
 }
 

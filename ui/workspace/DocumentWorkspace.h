@@ -2,6 +2,9 @@
 
 #include <QWidget>
 
+#include <atomic>
+#include <thread>
+
 #include "core/domain/DocumentModel.h"
 
 class QComboBox;
@@ -14,6 +17,7 @@ class QStackedWidget;
 class QTabWidget;
 class QTextBrowser;
 class QToolButton;
+class QTreeWidget;
 
 #ifdef AVERUNIE_HAVE_QT_PDF
 class QPdfDocument;
@@ -31,6 +35,7 @@ class FormsPanel;
 class OutlinePanel;
 class PdfSpreadView;
 class SignaturesPanel;
+struct PdfStructureReport;
 
 /// The document canvas: a PDF viewer with thumbnails, search, zoom, and an
 /// inspector, plus a structural preview for non-PDF documents.
@@ -68,10 +73,14 @@ public slots:
 signals:
     void pageChanged(int pageIndex, int pageCount);
     void documentCleared();
+    /// Emitted whenever the structure tab has new content, so tests and
+    /// callers can react without polling the widgets.
+    void structureReportChanged();
 
 private:
     void buildUi();
     void buildToolbar(QWidget *container, QHBoxLayout *layout);
+    void buildStructurePanel();
     void handlePageChange(int page);
     void applyLayoutMode();
     void releasePdfViews();
@@ -82,6 +91,14 @@ private:
     void refreshDetails(const Document &document);
     void scheduleThumbnails();
     void renderNextThumbnail();
+
+    void setStructureTabVisible(bool visible);
+    void requestStructureAnalysis(const QString &path);
+    void cancelStructureAnalysis();
+    void tryStartStructureAnalysis();
+    void startStructureThread(const QString &path);
+    void applyStructureReport(const PdfStructureReport &report);
+    void showStructureMessage(const QString &message);
 
     Document m_document;
     bool m_hasDocument = false;
@@ -109,8 +126,23 @@ private:
     QLabel *m_imageView = nullptr;
     QWidget *m_emptyView = nullptr;
 
+    QWidget *m_structurePanel = nullptr;
+    QLabel *m_structureStatus = nullptr;
+    QLabel *m_structureSummary = nullptr;
+    QTreeWidget *m_structureTree = nullptr;
+    QTreeWidget *m_findingsTree = nullptr;
+
     int m_pendingThumbnail = 0;
     int m_thumbnailPageCount = 0;
+
+    // The structure analysis runs off the GUI thread. A new document only
+    // requests a stop and records the newest path; the running read is joined
+    // when it finishes, so opening a document never waits on it.
+    std::jthread m_structureThread;
+    std::atomic_bool m_structureRunning{false};
+    int m_structureGeneration = 0;
+    QString m_pendingStructurePath;
+    bool m_structurePending = false;
 
 #ifdef AVERUNIE_HAVE_QT_PDF
     QPdfDocument *m_pdfDocument = nullptr;
