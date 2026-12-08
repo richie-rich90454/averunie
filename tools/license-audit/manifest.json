@@ -119,6 +119,17 @@
       "searchRoots": ["resources/fonts"],
       "licenseFilePatterns": ["OFL*", "LICENSE*"]
     },
+        {
+      "id": "paddleocr-model",
+      "name": "PaddleOCR PP-OCRv5 mobile recognition model",
+      "version": "PP-OCRv5_mobile_rec_onnx",
+      "license": "Apache-2.0",
+      "sourceUrl": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx",
+      "role": "bundled-model",
+      "category": "other",
+      "searchRoots": ["models/onnx"],
+      "licenseFilePatterns": ["LICENSE*"]
+    },
     {
       "id": "ghostscript",
       "name": "Ghostscript",
@@ -143,6 +154,7 @@
     }
   ]
 }
+
 
 
 

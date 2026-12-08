@@ -20,6 +20,7 @@ must not be treated as audited.
 | zlib | 1.3.1 | Zlib | bundled-library | https://zlib.net/ | present |
 | Minizip-ng | 4.0.10 | Zlib | bundled-library | https://github.com/zlib-ng/minizip-ng | present |
 | Noto Sans | bundled-in-resources | OFL-1.1 | bundled-font | https://fonts.google.com/noto | present |
+| PaddleOCR PP-OCRv5 mobile recognition model | PP-OCRv5_mobile_rec_onnx | Apache-2.0 | bundled-model | https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx | present |
 | Ghostscript | not bundled | AGPL-3.0-only OR commercial | not-bundled | https://www.ghostscript.com/ | not bundled |
 | LibreOffice | not bundled | Multiple open-source licenses | not-bundled | https://www.libreoffice.org/ | not bundled |
 

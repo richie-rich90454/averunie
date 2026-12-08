@@ -66,6 +66,7 @@
       "licenseTextStatus": "present",
       "licenseFiles": [
         "qpdf/qpdf__LICENSE",
+        "qpdf/qpdf__notices.h",
         "qpdf/qpdf__copyright"
       ]
     },
@@ -169,6 +170,19 @@
       "licenseTextStatus": "present",
       "licenseFiles": [
         "fonts/noto-sans__OFL.txt"
+      ]
+    },
+    {
+      "id": "paddleocr-model",
+      "name": "PaddleOCR PP-OCRv5 mobile recognition model",
+      "version": "PP-OCRv5_mobile_rec_onnx",
+      "declaredLicense": "Apache-2.0",
+      "distributionRole": "bundled-model",
+      "sourceUrl": "https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx",
+      "category": "other",
+      "licenseTextStatus": "present",
+      "licenseFiles": [
+        "other/paddleocr-model__LICENSE"
       ]
     },
     {
