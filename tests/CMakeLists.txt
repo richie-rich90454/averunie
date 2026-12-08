@@ -83,6 +83,8 @@ averunie_add_test(averunie_attachments_test unit/AttachmentsTest.cpp
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_pdf_structure_test unit/PdfStructureTest.cpp
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_pdf_remediation_writer_test unit/PdfRemediationWriterTest.cpp
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_language_packs_test unit/LanguagePacksTest.cpp
     LIBRARIES averunie_processing Qt6::Core)
 averunie_add_test(averunie_export_formats_test unit/ExportFormatsTest.cpp MAIN own

@@ -8,6 +8,7 @@ add_library(averunie_pdf STATIC
     navigation/DocumentOutline.cpp
     accessibility/PdfStructureTree.cpp
     accessibility/PdfStructureReport.cpp
+    accessibility/PdfRemediationWriter.cpp
     forms/PdfFormInspector.cpp
     security/SignatureInspector.cpp
     security/PdfEncryption.cpp

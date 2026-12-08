@@ -1,0 +1,690 @@
+#include "PdfRemediationWriter.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
+#include <QSet>
+#include <QUuid>
+
+#include <exception>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "pdf/accessibility/PdfStructureTree.h"
+#include "pdf/security/SignatureInspector.h"
+
+#ifdef AVERUNIE_HAVE_QPDF
+#include <qpdf/QPDF.hh>
+#include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/QPDFWriter.hh>
+#endif
+
+namespace averunie {
+namespace {
+
+bool pathsReferToSameFile(const QString &first, const QString &second)
+{
+    if (first.trimmed().isEmpty() || second.trimmed().isEmpty()) {
+        return false;
+    }
+    const QString left = QFileInfo(first).absoluteFilePath();
+    const QString right = QFileInfo(second).absoluteFilePath();
+#ifdef Q_OS_WIN
+    return left.compare(right, Qt::CaseInsensitive) == 0;
+#else
+    return left == right;
+#endif
+}
+
+#ifdef AVERUNIE_HAVE_QPDF
+
+QString objectText(QPDFObjectHandle object)
+{
+    if (object.isString()) {
+        try {
+            return QString::fromStdString(object.getUTF8Value()).trimmed();
+        } catch (const std::exception &) {
+            return QString::fromStdString(object.getStringValue()).trimmed();
+        }
+    }
+    if (object.isName()) {
+        QString name = QString::fromStdString(object.getName());
+        if (name.startsWith(QLatin1Char('/'))) {
+            name.remove(0, 1);
+        }
+        return name;
+    }
+    return {};
+}
+
+QString objectKey(QPDFObjectHandle object)
+{
+    const QPDFObjGen id = object.getObjGen();
+    return QStringLiteral("%1.%2").arg(id.getObj()).arg(id.getGen());
+}
+
+QHash<QString, int> buildPageLookup(QPDF &pdf)
+{
+    QHash<QString, int> lookup;
+    QPDFPageDocumentHelper helper(pdf);
+    auto pages = helper.getAllPages();
+    int index = 0;
+    for (auto &page : pages) {
+        lookup.insert(objectKey(page.getObjectHandle()), index);
+        ++index;
+    }
+    return lookup;
+}
+
+int pageIndexFor(QPDFObjectHandle object, const QHash<QString, int> &lookup)
+{
+    if (!object.isDictionary()) {
+        return -1;
+    }
+    const auto found = lookup.constFind(objectKey(object));
+    return found == lookup.constEnd() ? -1 : *found;
+}
+
+void openPdf(QPDF &pdf, const QString &path, const QString &password)
+{
+    const std::string filename = path.toStdString();
+    const std::string secret = password.toStdString();
+    pdf.processFile(filename.c_str(), secret.c_str());
+}
+
+std::unexpected<Error> openError(const QString &password)
+{
+    if (password.isEmpty()) {
+        return fail(ErrorCode::PasswordRequired,
+                    QStringLiteral("The PDF could not be opened"),
+                    QStringLiteral("It may be password protected or damaged. If it is protected, supply the document password."));
+    }
+    return fail(ErrorCode::InvalidDocument,
+                QStringLiteral("The PDF could not be opened"),
+                QStringLiteral("The password may be incorrect, or the file may be damaged."));
+}
+
+Status writeOutput(QPDF &pdf, const QString &outputPath)
+{
+    const QFileInfo info(outputPath);
+    if (!info.absoluteDir().exists()) {
+        return fail(QStringLiteral("Output folder does not exist"), info.absolutePath());
+    }
+
+    const QString temporary = outputPath
+        + QStringLiteral(".averunie-%1.tmp")
+              .arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+    {
+        const std::string filename = temporary.toStdString();
+        QPDFWriter writer(pdf, filename.c_str());
+        writer.setStreamDataMode(qpdf_s_compress);
+        writer.setObjectStreamMode(qpdf_o_generate);
+        writer.write();
+    }
+
+    if (QFileInfo::exists(outputPath) && !QFile::remove(outputPath)) {
+        QFile::remove(temporary);
+        return fail(QStringLiteral("Could not replace the existing output"), outputPath);
+    }
+    if (!QFile::rename(temporary, outputPath)) {
+        QFile::remove(temporary);
+        return fail(QStringLiteral("Could not move the output into place"), outputPath);
+    }
+    return {};
+}
+
+QString xmlEscape(const QString &text)
+{
+    QString escaped;
+    escaped.reserve(text.size());
+    for (const QChar character : text) {
+        switch (character.unicode()) {
+        case u'&':
+            escaped += QLatin1String("&amp;");
+            break;
+        case u'<':
+            escaped += QLatin1String("&lt;");
+            break;
+        case u'>':
+            escaped += QLatin1String("&gt;");
+            break;
+        case u'"':
+            escaped += QLatin1String("&quot;");
+            break;
+        case u'\'':
+            escaped += QLatin1String("&apos;");
+            break;
+        default:
+            escaped += character;
+            break;
+        }
+    }
+    return escaped;
+}
+
+/// Replaces an existing dc:title, or inserts one into an existing
+/// rdf:Description. Refuses when the packet has neither, so it never mangles an
+/// unexpected XMP layout.
+bool updateXmpTitle(const QString &packet, const QString &title, QString &updated, QString &reason)
+{
+    const QString replacement =
+        QStringLiteral("<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">%1</rdf:li></rdf:Alt></dc:title>")
+            .arg(xmlEscape(title));
+
+    const int start = packet.indexOf(QStringLiteral("<dc:title"));
+    if (start >= 0) {
+        const int end = packet.indexOf(QStringLiteral("</dc:title>"), start);
+        if (end < 0) {
+            reason = QStringLiteral("The XMP dc:title element is not closed; it was left untouched.");
+            return false;
+        }
+        updated = packet.left(start) + replacement
+            + packet.mid(end + QStringLiteral("</dc:title>").size());
+        return true;
+    }
+    if (packet.contains(QStringLiteral("dc:title="))) {
+        reason = QStringLiteral(
+            "The XMP packet stores the title as an attribute; Averunie does not rewrite that form.");
+        return false;
+    }
+
+    const int descriptionEnd = packet.indexOf(QStringLiteral("</rdf:Description>"));
+    if (descriptionEnd >= 0) {
+        updated = packet.left(descriptionEnd) + QStringLiteral("   ") + replacement
+            + QLatin1Char('\n') + packet.mid(descriptionEnd);
+        return true;
+    }
+
+    reason = QStringLiteral(
+        "The XMP packet has no dc:title and no rdf:Description to insert one into.");
+    return false;
+}
+
+QString mcidKey(int page, int mcid)
+{
+    return QStringLiteral("%1:%2").arg(page).arg(mcid);
+}
+
+/// One Figure element that owns a page/MCID pair.
+struct FigureOwner
+{
+    QPDFObjectHandle element;
+    QString altText;
+};
+
+using OwnerMap = QHash<QString, std::vector<FigureOwner>>;
+
+bool isMarkedContentReference(QPDFObjectHandle object)
+{
+    return object.isDictionary() && object.getKey("/Type").isName()
+        && object.getKey("/Type").getName() == "/MCR";
+}
+
+void collectDirectContent(QPDFObjectHandle kid, int elementPage,
+                          const QHash<QString, int> &pages,
+                          QVector<QPair<int, int>> &pairs)
+{
+    if (kid.isInteger()) {
+        pairs.append({elementPage, static_cast<int>(kid.getIntValue())});
+        return;
+    }
+    if (!isMarkedContentReference(kid)) {
+        return;
+    }
+    QPDFObjectHandle mcid = kid.getKey("/MCID");
+    if (!mcid.isInteger()) {
+        return;
+    }
+    int page = elementPage;
+    QPDFObjectHandle pageReference = kid.getKey("/Pg");
+    if (pageReference.isDictionary()) {
+        // An explicit page that cannot be resolved must not fall back to an
+        // inherited one: that would be a guess.
+        page = pageIndexFor(pageReference, pages);
+    }
+    pairs.append({page, static_cast<int>(mcid.getIntValue())});
+}
+
+void walkStructure(QPDFObjectHandle node, int inheritedPage,
+                   const QHash<QString, int> &pages, OwnerMap &owners)
+{
+    if (!node.isDictionary()) {
+        return;
+    }
+
+    int elementPage = inheritedPage;
+    if (node.getKey("/Pg").isDictionary()) {
+        elementPage = pageIndexFor(node.getKey("/Pg"), pages);
+    }
+
+    QVector<QPair<int, int>> direct;
+    std::vector<QPDFObjectHandle> children;
+    QPDFObjectHandle kids = node.getKey("/K");
+    auto handleKid = [&](QPDFObjectHandle kid) {
+        if (kid.isInteger() || isMarkedContentReference(kid)) {
+            collectDirectContent(kid, elementPage, pages, direct);
+        } else if (kid.isDictionary()) {
+            children.push_back(kid);
+        }
+    };
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            handleKid(kids.getArrayItem(index));
+        }
+    } else if (kids.isInteger() || kids.isDictionary()) {
+        handleKid(kids);
+    }
+
+    const QString role = objectText(node.getKey("/S"));
+    if (classifyStructureRole(role) == StructureRole::Figure) {
+        const QString altText = objectText(node.getKey("/Alt"));
+        QSet<QString> seen;
+        for (const auto &[page, mcid] : direct) {
+            if (page < 0 || mcid < 0) {
+                continue;
+            }
+            const QString key = mcidKey(page, mcid);
+            if (seen.contains(key)) {
+                continue;
+            }
+            seen.insert(key);
+            owners[key].push_back(FigureOwner{node, altText});
+        }
+    }
+
+    for (QPDFObjectHandle child : children) {
+        walkStructure(child, elementPage, pages, owners);
+    }
+}
+
+OwnerMap scanFigureOwners(QPDF &pdf)
+{
+    OwnerMap owners;
+    const QHash<QString, int> pages = buildPageLookup(pdf);
+    QPDFObjectHandle structRoot = pdf.getRoot().getKey("/StructTreeRoot");
+    if (!structRoot.isDictionary()) {
+        return owners;
+    }
+    QPDFObjectHandle kids = structRoot.getKey("/K");
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            walkStructure(kids.getArrayItem(index), -1, pages, owners);
+        }
+    } else {
+        walkStructure(kids, -1, pages, owners);
+    }
+    return owners;
+}
+
+QString boolText(QPDFObjectHandle object)
+{
+    if (!object.isBool()) {
+        return {};
+    }
+    return object.getBoolValue() ? QStringLiteral("true") : QStringLiteral("false");
+}
+
+#endif // AVERUNIE_HAVE_QPDF
+
+} // namespace
+
+Status PdfRemediationRequest::validate() const
+{
+    if (inputPath.trimmed().isEmpty()) {
+        return fail(QStringLiteral("No input file"),
+                    QStringLiteral("Choose a PDF to remediate."));
+    }
+    if (outputPath.trimmed().isEmpty()) {
+        return fail(QStringLiteral("No output path"),
+                    QStringLiteral("Choose where to write the remediated PDF."));
+    }
+    if (pathsReferToSameFile(inputPath, outputPath)) {
+        return fail(QStringLiteral("Output would overwrite the input"),
+                    QStringLiteral("Choose a different output path; Averunie never overwrites the source document."));
+    }
+    for (const FigureAltTextRemediation &figure : figureAltTexts) {
+        if (figure.pageIndex < 0) {
+            return fail(QStringLiteral("Invalid figure page"),
+                        QStringLiteral("Figure page indexes start at 0."));
+        }
+        if (figure.mcid < 0) {
+            return fail(QStringLiteral("Invalid figure MCID"),
+                        QStringLiteral("A figure must be addressed by a non-negative MCID."));
+        }
+        if (figure.altText.trimmed().isEmpty()) {
+            return fail(QStringLiteral("Empty figure description"),
+                        QStringLiteral("Enter alternate text for the figure, or leave it out."));
+        }
+    }
+    if (language.trimmed().isEmpty() && title.trimmed().isEmpty() && !setDisplayDocTitle
+        && figureAltTexts.isEmpty()) {
+        return fail(QStringLiteral("Nothing to remediate"),
+                    QStringLiteral("Select at least one remediation to apply."));
+    }
+    return {};
+}
+
+QString PdfRemediationReport::summary() const
+{
+    QStringList lines;
+    lines << QStringLiteral("Input: %1").arg(inputPath);
+    lines << QStringLiteral("Output: %1").arg(outputPath);
+    if (pageCount >= 0) {
+        lines << QStringLiteral("Pages: %1").arg(pageCount);
+    }
+    lines << QStringLiteral("Remediations applied: %1").arg(appliedCount());
+    for (const RemediationEntry &entry : applied) {
+        lines << QStringLiteral("- applied %1: %2").arg(entry.kind, entry.detail);
+    }
+    lines << QStringLiteral("Remediations skipped: %1").arg(skippedCount());
+    for (const RemediationEntry &entry : skipped) {
+        lines << QStringLiteral("- skipped %1: %2").arg(entry.kind, entry.detail);
+    }
+    if (outputReopened) {
+        lines << QStringLiteral("Output reopened: page count %1, language %2, title %3, alt texts %4.")
+                     .arg(pageCountMatches ? QStringLiteral("verified")
+                                           : QStringLiteral("mismatch"),
+                          languageReadBack ? QStringLiteral("verified")
+                                           : QStringLiteral("not verified"),
+                          titleReadBack ? QStringLiteral("verified")
+                                        : QStringLiteral("not verified"))
+                     .arg(altTextsReadBack);
+    }
+    if (!warning.isEmpty()) {
+        lines << warning;
+    }
+    for (const QString &note : notes) {
+        lines << note;
+    }
+    return lines.join(QLatin1Char('\n'));
+}
+
+bool PdfRemediationWriter::isAvailable()
+{
+#ifdef AVERUNIE_HAVE_QPDF
+    return true;
+#else
+    return false;
+#endif
+}
+
+QString PdfRemediationWriter::unavailableReason()
+{
+#ifdef AVERUNIE_HAVE_QPDF
+    return {};
+#else
+    return QStringLiteral(
+        "This build was compiled without qpdf, so PDF remediations cannot be written. "
+        "Install qpdf and rebuild.");
+#endif
+}
+
+Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationRequest &request)
+{
+    if (const Status status = request.validate(); !status) {
+        return std::unexpected(status.error());
+    }
+    if (!QFileInfo(request.inputPath).isFile()) {
+        return fail(ErrorCode::FileNotFound, QStringLiteral("PDF not found"), request.inputPath);
+    }
+
+#ifndef AVERUNIE_HAVE_QPDF
+    return fail(ErrorCode::ExternalToolUnavailable,
+                QStringLiteral("PDF remediation writing is not available"),
+                unavailableReason());
+#else
+    bool signaturePresent = false;
+    int signatureCount = 0;
+    QString signatureWarning;
+    if (const auto inspection = SignatureInspector::inspect({request.inputPath, request.password})) {
+        signaturePresent = inspection->isSigned();
+        signatureCount = inspection->signedFieldCount();
+        signatureWarning = inspection->modificationWarning();
+    }
+    if (signaturePresent && !request.allowSignatureInvalidation) {
+        return fail(ErrorCode::General,
+                    QStringLiteral("The document is signed"),
+                    (signatureWarning.isEmpty()
+                         ? signedPdfModificationWarning(signatureCount)
+                         : signatureWarning)
+                        + QStringLiteral(" Set allowSignatureInvalidation to remediate anyway."));
+    }
+
+    QPDF pdf;
+    try {
+        openPdf(pdf, request.inputPath, request.password);
+    } catch (const std::exception &) {
+        return openError(request.password);
+    }
+
+    PdfRemediationReport report;
+    report.inputPath = QFileInfo(request.inputPath).absoluteFilePath();
+    report.outputPath = QFileInfo(request.outputPath).absoluteFilePath();
+    report.signaturePresent = signaturePresent;
+    report.signatureInvalidated = signaturePresent && request.allowSignatureInvalidation;
+    report.warning = report.signatureInvalidated ? signatureWarning : QString();
+
+    QVector<QPair<int, int>> appliedFigureTargets;
+    QVector<QString> appliedFigureTexts;
+    QStringList validationProblems;
+
+    try {
+        QPDFPageDocumentHelper helper(pdf);
+        const int inputPageCount = static_cast<int>(helper.getAllPages().size());
+        report.pageCount = inputPageCount;
+
+        QPDFObjectHandle root = pdf.getRoot();
+
+        if (!request.language.trimmed().isEmpty()) {
+            const QString language = request.language.trimmed();
+            RemediationEntry entry;
+            entry.kind = QStringLiteral("language");
+            entry.detail = QStringLiteral("Set the catalog /Lang entry.");
+            entry.before = objectText(root.getKey("/Lang"));
+            entry.after = language;
+            root.replaceKey("/Lang", QPDFObjectHandle::newString(language.toStdString()));
+            report.applied.append(entry);
+        }
+
+        if (!request.title.trimmed().isEmpty()) {
+            const QString title = request.title.trimmed();
+            QPDFObjectHandle info = pdf.getTrailer().getKey("/Info");
+            if (!info.isDictionary()) {
+                info = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary());
+                pdf.getTrailer().replaceKey("/Info", info);
+            }
+            RemediationEntry entry;
+            entry.kind = QStringLiteral("title");
+            entry.detail = QStringLiteral("Wrote the information dictionary /Title.");
+            entry.before = objectText(info.getKey("/Title"));
+            entry.after = title;
+            info.replaceKey("/Title", QPDFObjectHandle::newUnicodeString(title.toStdString()));
+            report.applied.append(entry);
+
+            QPDFObjectHandle metadata = root.getKey("/Metadata");
+            if (!metadata.isStream()) {
+                report.notes << QStringLiteral(
+                    "No XMP metadata packet was found; the title was written only to the information dictionary.");
+            } else {
+                RemediationEntry xmpEntry;
+                xmpEntry.kind = QStringLiteral("xmp-title");
+                xmpEntry.after = title;
+                QString reason;
+                QString updated;
+                const auto data = metadata.getStreamData(qpdf_dl_all);
+                if (!data) {
+                    xmpEntry.detail = QStringLiteral("The XMP packet could not be decoded.");
+                    report.skipped.append(xmpEntry);
+                } else {
+                    const QString packet = QString::fromUtf8(
+                        reinterpret_cast<const char *>(data->getBuffer()),
+                        static_cast<int>(data->getSize()));
+                    if (updateXmpTitle(packet, title, updated, reason)) {
+                        QPDFObjectHandle stream = QPDFObjectHandle::newStream(&pdf, updated.toStdString());
+                        stream.replaceKey("/Type", QPDFObjectHandle::newName("/Metadata"));
+                        stream.replaceKey("/Subtype", QPDFObjectHandle::newName("/XML"));
+                        root.replaceKey("/Metadata", stream);
+                        xmpEntry.detail = QStringLiteral("Updated the XMP dc:title.");
+                        report.applied.append(xmpEntry);
+                    } else {
+                        xmpEntry.detail = reason;
+                        report.skipped.append(xmpEntry);
+                    }
+                }
+            }
+        }
+
+        if (request.setDisplayDocTitle) {
+            QPDFObjectHandle viewerPreferences = root.getKey("/ViewerPreferences");
+            if (!viewerPreferences.isDictionary()) {
+                viewerPreferences = pdf.makeIndirectObject(QPDFObjectHandle::newDictionary());
+                root.replaceKey("/ViewerPreferences", viewerPreferences);
+            }
+            RemediationEntry entry;
+            entry.kind = QStringLiteral("display-doc-title");
+            entry.detail = QStringLiteral("Set ViewerPreferences /DisplayDocTitle.");
+            entry.before = boolText(viewerPreferences.getKey("/DisplayDocTitle"));
+            entry.after = QStringLiteral("true");
+            viewerPreferences.replaceKey("/DisplayDocTitle", QPDFObjectHandle::newBool(true));
+            report.applied.append(entry);
+        }
+
+        if (!request.figureAltTexts.isEmpty()) {
+            OwnerMap owners = scanFigureOwners(pdf);
+            QSet<QString> appliedKeys;
+            for (const FigureAltTextRemediation &figure : request.figureAltTexts) {
+                RemediationEntry entry;
+                entry.kind = QStringLiteral("figure-alt-text");
+                entry.after = figure.altText;
+                const QString key = mcidKey(figure.pageIndex, figure.mcid);
+                if (appliedKeys.contains(key)) {
+                    entry.detail = QStringLiteral(
+                        "Another proposal already targeted MCID %1 on page %2.")
+                                       .arg(figure.mcid)
+                                       .arg(figure.pageIndex + 1);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                const auto found = owners.constFind(key);
+                const int count = found == owners.constEnd() ? 0 : static_cast<int>(found->size());
+                if (count == 0) {
+                    entry.detail = QStringLiteral(
+                        "No Figure element owns MCID %1 on page %2; it was not guessed.")
+                                       .arg(figure.mcid)
+                                       .arg(figure.pageIndex + 1);
+                    report.skipped.append(entry);
+                    continue;
+                }
+                if (count > 1) {
+                    entry.detail = QStringLiteral(
+                        "%1 Figure elements own MCID %2 on page %3; the target is ambiguous.")
+                                       .arg(count)
+                                       .arg(figure.mcid)
+                                       .arg(figure.pageIndex + 1);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                FigureOwner owner = found->front();
+                entry.before = owner.altText;
+                entry.detail = QStringLiteral("Set /Alt on the Figure for MCID %1 on page %2.")
+                                   .arg(figure.mcid)
+                                   .arg(figure.pageIndex + 1);
+                owner.element.replaceKey(
+                    "/Alt", QPDFObjectHandle::newUnicodeString(figure.altText.toStdString()));
+                report.applied.append(entry);
+                appliedKeys.insert(key);
+                appliedFigureTargets.append({figure.pageIndex, figure.mcid});
+                appliedFigureTexts.append(figure.altText);
+            }
+        }
+
+        if (const Status status = writeOutput(pdf, request.outputPath); !status) {
+            return std::unexpected(status.error());
+        }
+    } catch (const std::exception &exception) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The remediations could not be written"),
+                    QString::fromUtf8(exception.what()));
+    }
+
+    if (!request.validateOutput) {
+        return report;
+    }
+
+    QPDF reopened;
+    try {
+        openPdf(reopened, request.outputPath, request.password);
+    } catch (const std::exception &exception) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The written PDF could not be reopened"),
+                    QString::fromUtf8(exception.what()));
+    }
+
+    try {
+        report.outputReopened = true;
+        QPDFPageDocumentHelper outputPages(reopened);
+        const int outputPageCount = static_cast<int>(outputPages.getAllPages().size());
+        report.pageCountMatches = outputPageCount == report.pageCount;
+        if (!report.pageCountMatches) {
+            validationProblems << QStringLiteral("Expected %1 pages but found %2.")
+                                      .arg(report.pageCount)
+                                      .arg(outputPageCount);
+        }
+
+        QPDFObjectHandle outputRoot = reopened.getRoot();
+        if (!request.language.trimmed().isEmpty()) {
+            const QString readBack = objectText(outputRoot.getKey("/Lang"));
+            report.languageReadBack = readBack == request.language.trimmed();
+            if (!report.languageReadBack) {
+                validationProblems << QStringLiteral("The /Lang entry read back as \"%1\".")
+                                          .arg(readBack);
+            }
+        }
+        if (!request.title.trimmed().isEmpty()) {
+            const QString readBack =
+                objectText(reopened.getTrailer().getKey("/Info").getKey("/Title"));
+            report.titleReadBack = readBack == request.title.trimmed();
+            if (!report.titleReadBack) {
+                validationProblems << QStringLiteral("The /Title entry read back as \"%1\".")
+                                          .arg(readBack);
+            }
+        }
+        if (!appliedFigureTargets.isEmpty()) {
+            const OwnerMap outputOwners = scanFigureOwners(reopened);
+            for (int index = 0; index < appliedFigureTargets.size(); ++index) {
+                const auto &[page, mcid] = appliedFigureTargets.at(index);
+                const auto found = outputOwners.constFind(mcidKey(page, mcid));
+                const bool matches = found != outputOwners.constEnd()
+                    && found->size() == 1 && found->front().altText == appliedFigureTexts.at(index);
+                if (matches) {
+                    ++report.altTextsReadBack;
+                } else {
+                    validationProblems << QStringLiteral(
+                        "The alternate text for MCID %1 on page %2 could not be read back.")
+                                              .arg(mcid)
+                                              .arg(page + 1);
+                }
+            }
+        }
+    } catch (const std::exception &exception) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The written PDF could not be validated"),
+                    QString::fromUtf8(exception.what()));
+    }
+
+    if (!validationProblems.isEmpty()) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The written PDF could not be validated"),
+                    validationProblems.join(QStringLiteral(" ")));
+    }
+    return report;
+#endif
+}
+
+} // namespace averunie
