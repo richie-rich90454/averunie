@@ -1,6 +1,7 @@
 #include "OcrEngine.h"
 
 #include "ImagePreprocessor.h"
+#include "OnnxOcrProvider.h"
 
 #include <QByteArray>
 #include <QCoreApplication>
@@ -201,27 +202,6 @@ public:
 
 #endif // AVERUNIE_HAVE_TESSERACT
 
-#ifdef AVERUNIE_HAVE_ONNXRUNTIME
-
-class OnnxProvider final : public OcrProvider
-{
-public:
-    [[nodiscard]] QString name() const override { return QStringLiteral("ONNX Runtime"); }
-
-    // Neural OCR needs a versioned model pack. None is configured yet, so the
-    // provider reports itself unavailable instead of guessing at text.
-    [[nodiscard]] bool isAvailable() const override { return false; }
-
-    Result<OcrPageResult> recognize(const QImage &, const OcrOptions &) override
-    {
-        return fail(ErrorCode::ExternalToolUnavailable,
-                    QStringLiteral("ONNX OCR is not available."),
-                    QStringLiteral("No ONNX OCR model pack is installed."));
-    }
-};
-
-#endif // AVERUNIE_HAVE_ONNXRUNTIME
-
 } // namespace
 
 OcrEngine::OcrEngine()
@@ -230,7 +210,13 @@ OcrEngine::OcrEngine()
     m_providers.push_back(std::make_unique<TesseractProvider>());
 #endif
 #ifdef AVERUNIE_HAVE_ONNXRUNTIME
-    m_providers.push_back(std::make_unique<OnnxProvider>());
+    const QString onnxDirectory =
+        QDir(AppPaths::modelDirectory()).filePath(QStringLiteral("onnx/default"));
+    if (auto provider = OnnxOcrProvider::createFromModelPack(onnxDirectory); provider) {
+        m_providers.push_back(std::move(*provider));
+    } else {
+        qInfo() << "ONNX OCR provider is unavailable:" << provider.error().toString();
+    }
 #endif
 }
 

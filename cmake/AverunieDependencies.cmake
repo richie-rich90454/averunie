@@ -120,19 +120,43 @@ else()
 endif()
 
 # ONNX Runtime: secondary OCR engine.
-find_path(ONNXRUNTIME_INCLUDE_DIR onnxruntime_cxx_api.h)
-find_library(ONNXRUNTIME_LIBRARY NAMES onnxruntime)
-if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIBRARY)
-    set(AVERUNIE_HAVE_ONNXRUNTIME ON)
-    add_library(averunie_onnxruntime UNKNOWN IMPORTED)
-    set_target_properties(averunie_onnxruntime PROPERTIES
-        IMPORTED_LOCATION "${ONNXRUNTIME_LIBRARY}"
-        INTERFACE_INCLUDE_DIRECTORIES "${ONNXRUNTIME_INCLUDE_DIR}"
-    )
-    message(STATUS "ONNX Runtime found: ${ONNXRUNTIME_LIBRARY}")
+#
+# The static ONNX Runtime is enormous and no licensed model pack ships with
+# Averunie, so it is linked only when explicitly requested.
+if(AVERUNIE_ENABLE_ONNX)
+    # ONNX Runtime's exported config pulls in ONNX, which requires protoc.
+    if(NOT Protobuf_PROTOC_EXECUTABLE)
+        find_program(Protobuf_PROTOC_EXECUTABLE NAMES protoc
+            HINTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/vcpkg/installed/x64-windows-static-md/tools/protobuf")
+    endif()
+    if(Protobuf_PROTOC_EXECUTABLE)
+        # Config-mode protobuf uses a lowercase package prefix.
+        set(protobuf_PROTOC_EXECUTABLE "${Protobuf_PROTOC_EXECUTABLE}" CACHE FILEPATH "" FORCE)
+    endif()
+    # ONNX Runtime's config depends on config-mode protobuf; without this
+    # preference CMake picks the FindProtobuf module, whose FOUND variable has
+    # a different case and makes the dependency look missing.
+    set(_averunie_prefer_config "${CMAKE_FIND_PACKAGE_PREFER_CONFIG}")
+    set(CMAKE_FIND_PACKAGE_PREFER_CONFIG ON)
+    find_package(onnxruntime CONFIG QUIET)
+    set(CMAKE_FIND_PACKAGE_PREFER_CONFIG "${_averunie_prefer_config}")
+    unset(_averunie_prefer_config)
+    if(onnxruntime_FOUND AND TARGET onnxruntime::onnxruntime)
+        set(AVERUNIE_HAVE_ONNXRUNTIME ON)
+        add_library(averunie_onnxruntime INTERFACE)
+        target_link_libraries(averunie_onnxruntime INTERFACE onnxruntime::onnxruntime)
+        get_filename_component(_averunie_onnx_prefix "${onnxruntime_DIR}/../.." ABSOLUTE)
+        target_include_directories(averunie_onnxruntime INTERFACE
+            "${_averunie_onnx_prefix}/include/onnxruntime")
+        unset(_averunie_onnx_prefix)
+        message(STATUS "ONNX Runtime enabled: ${onnxruntime_DIR}")
+    else()
+        set(AVERUNIE_HAVE_ONNXRUNTIME OFF)
+        message(WARNING "AVERUNIE_ENABLE_ONNX was requested but ONNX Runtime was not found")
+    endif()
 else()
     set(AVERUNIE_HAVE_ONNXRUNTIME OFF)
-    message(STATUS "ONNX Runtime not found: neural OCR is disabled")
+    message(STATUS "ONNX Runtime not enabled (optional; set AVERUNIE_ENABLE_ONNX=ON)")
 endif()
 
 # Minizip-ng: ZIP-based document packages.
