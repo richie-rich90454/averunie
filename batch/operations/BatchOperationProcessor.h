@@ -3,6 +3,7 @@
 #include <QImage>
 #include <QString>
 
+#include <functional>
 #include <memory>
 #include <stop_token>
 
@@ -47,6 +48,16 @@ public:
 class BatchOperationProcessor
 {
 public:
+    /// Runs one OCR operation in the isolated processing worker.
+    ///
+    /// Returning a value means the worker wrote a complete output at
+    /// `outputPath`. Returning an error makes the processor remove any partial
+    /// output and fall back to the in-process engine.
+    using WorkerOcr = std::function<Result<QString>(
+        const QString &operationId, const QString &inputPath, const QString &outputPath,
+        int dpi, const QString &language, BatchScheduler::ProgressCallback progress,
+        std::stop_token token)>;
+
     struct Options
     {
         OcrOptions ocr;
@@ -55,6 +66,8 @@ public:
         int renderDpi = 200;
         /// Null selects the real PDF + OCR engine.
         std::shared_ptr<BatchPageEngine> pageEngine;
+        /// When set, OCR text and searchable-PDF items try the worker first.
+        WorkerOcr workerOcr;
     };
 
     [[nodiscard]] static BatchScheduler::Processor create(const QString &operationId,

@@ -9,6 +9,7 @@
 #include <optional>
 
 #include "batch/operations/BatchOperationCatalog.h"
+#include "batch/operations/BatchOperationProcessor.h"
 #include "batch/queue/BatchQueue.h"
 #include "batch/recovery/BatchRecovery.h"
 #include "batch/scheduling/BatchScheduler.h"
@@ -44,6 +45,9 @@ public:
     ~BatchPage() override;
 
     void setProcessor(Processor processor);
+    /// Installs the worker used for OCR operations. It is passed into the
+    /// processor options when a run starts; an empty callback disables it.
+    void setWorkerOcr(BatchOperationProcessor::WorkerOcr callback);
     /// Legacy override kept for callers that supply their own operation ids.
     /// Without it the page shows the real catalog.
     void setOperations(const QList<QPair<QString, QString>> &operations);
@@ -91,6 +95,7 @@ private:
 
     QVector<BatchOperation> m_operations;
     bool m_processorOverride = false;
+    BatchOperationProcessor::WorkerOcr m_workerOcr;
 
     QFrame *m_recoveryBanner = nullptr;
     QLabel *m_recoveryLabel = nullptr;

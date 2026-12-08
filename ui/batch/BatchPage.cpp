@@ -505,6 +505,11 @@ void BatchPage::setProcessor(Processor processor)
     updateActionState();
 }
 
+void BatchPage::setWorkerOcr(BatchOperationProcessor::WorkerOcr callback)
+{
+    m_workerOcr = std::move(callback);
+}
+
 void BatchPage::setOperations(const QList<QPair<QString, QString>> &operations)
 {
     const QString current = currentOperationId();
@@ -547,10 +552,13 @@ void BatchPage::ensureProcessor()
     }
     const QString output = outputDirectory();
     m_scheduler->setProcessor(trackPartialOutputs(
-        [output](BatchItem &item, BatchScheduler::ProgressCallback progress,
-                 std::stop_token token) -> Result<QString> {
+        [output, workerOcr = m_workerOcr](BatchItem &item,
+                                          BatchScheduler::ProgressCallback progress,
+                                          std::stop_token token) -> Result<QString> {
+            BatchOperationProcessor::Options options;
+            options.workerOcr = workerOcr;
             const BatchScheduler::Processor processor =
-                BatchOperationProcessor::create(item.operationId, output);
+                BatchOperationProcessor::create(item.operationId, output, options);
             return processor(item, progress, token);
         }));
 }

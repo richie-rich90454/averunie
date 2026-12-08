@@ -229,6 +229,51 @@ Result<QString> validateOutput(const QString &path, const QString &extension,
     return path;
 }
 
+/// Tries the configured worker for an OCR operation.
+///
+/// Returns the final result when the worker path decides the outcome (success,
+/// cancellation, or an output that cannot be committed). Returns std::nullopt
+/// when the caller should fall back to the in-process engine; `failure` then
+/// explains why, for the fallback's status message.
+std::optional<Result<QString>> tryWorkerOcr(
+    const BatchOperation &operation, BatchItem &item, const QString &outputPath,
+    const BatchOperationProcessor::Options &options, ProgressCallback progress,
+    std::stop_token token, QString *failure)
+{
+    failure->clear();
+    if (!options.workerOcr) {
+        return std::nullopt;
+    }
+
+    std::optional<Result<QString>> outcome;
+    {
+        PartialFile partial(item, temporaryPathFor(outputPath));
+        const Result<QString> workerResult = options.workerOcr(
+            operation.id, item.inputPath, partial.path(), boundedRenderDpi(options.renderDpi),
+            options.ocr.language, progress, token);
+
+        if (token.stop_requested()) {
+            outcome = cancelled();
+        } else if (workerResult) {
+            Result<QString> validated =
+                validateOutput(partial.path(), operation.outputExtension);
+            if (validated) {
+                outcome = commitOutput(partial, outputPath);
+            } else {
+                *failure = validated.error().toString();
+            }
+        } else {
+            *failure = workerResult.error().toString();
+        }
+        // The partial output is gone either way; do not leave it declared.
+        item.partialOutputs.removeAll(partial.path());
+        if (outcome && outcome->has_value()) {
+            progress(100);
+        }
+    }
+    return outcome;
+}
+
 Result<Document> loadDocument(const QString &path)
 {
     const std::unique_ptr<FormatRegistry> registry = createDefaultFormatRegistry();
@@ -517,6 +562,17 @@ Result<QString> runOcrToText(const BatchOperation &operation, BatchItem &item,
                     QStringLiteral("Could not create the output folder"),
                     QFileInfo(outputPath).absolutePath());
     }
+
+    QString workerFailure;
+    if (std::optional<Result<QString>> workerOutcome = tryWorkerOcr(
+            operation, item, outputPath, options, progress, token, &workerFailure)) {
+        return *workerOutcome;
+    }
+    if (!workerFailure.isEmpty()) {
+        qWarning() << "Batch OCR worker failed; using the in-process engine:"
+                   << workerFailure;
+    }
+
     if (!engine) {
         engine = std::make_shared<DefaultPageEngine>();
     }
@@ -580,6 +636,17 @@ Result<QString> runSearchablePdf(const BatchOperation &operation, BatchItem &ite
                     QStringLiteral("Could not create the output folder"),
                     QFileInfo(outputPath).absolutePath());
     }
+
+    QString workerFailure;
+    if (std::optional<Result<QString>> workerOutcome = tryWorkerOcr(
+            operation, item, outputPath, options, progress, token, &workerFailure)) {
+        return *workerOutcome;
+    }
+    if (!workerFailure.isEmpty()) {
+        qWarning() << "Batch OCR worker failed; using the in-process engine:"
+                   << workerFailure;
+    }
+
     if (!engine) {
         engine = std::make_shared<DefaultPageEngine>(options.renderDpi);
     }
@@ -668,9 +735,10 @@ Result<QString> runOperation(const BatchOperation &operation, BatchItem &item,
         return std::unexpected(input.error());
     }
 
-    // A supplied page engine replaces the OCR and rendering availability
-    // checks; qpdf-backed steps still need the real qpdf.
-    if (options.pageEngine == nullptr) {
+    // A supplied page engine (or a worker that does the OCR itself) replaces
+    // the OCR and rendering availability checks; qpdf-backed steps still need
+    // the real qpdf.
+    if (options.pageEngine == nullptr && !options.workerOcr) {
         QString reason;
         if (!BatchOperationCatalog::isAvailable(operation, &reason)) {
             return fail(ErrorCode::ExternalToolUnavailable,
