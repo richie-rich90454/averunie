@@ -1,0 +1,1 @@
+{ "inputWidth": 320, "inputHeight": 48, "channels": 3, "mean": 0.5, "stddev": 0.5, "blankIndex": 0, "outputMode": "ctc" }

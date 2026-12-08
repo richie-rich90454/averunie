@@ -1,8 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <QFile>
+#include <QImage>
 #include <QString>
 #include <QTemporaryDir>
+
+#include <iostream>
 
 #include <onnx/onnx_pb.h>
 
@@ -124,4 +127,26 @@ TEST(OnnxRuntimeSession, RejectsAMissingModel)
         QStringLiteral("does-not-exist/model.onnx"));
     EXPECT_FALSE(session.has_value());
     EXPECT_EQ(session.error().code, ErrorCode::FileNotFound);
+}
+
+TEST(OnnxRuntimeSession, RecognizesWithAnInstalledModelPack)
+{
+    const QString packDirectory = qEnvironmentVariable("AVERUNIE_ONNX_MODEL_PACK");
+    const QString imagePath = qEnvironmentVariable("AVERUNIE_ONNX_TEST_IMAGE");
+    if (packDirectory.isEmpty() || imagePath.isEmpty()) {
+        GTEST_SKIP() << "Set AVERUNIE_ONNX_MODEL_PACK and AVERUNIE_ONNX_TEST_IMAGE to run "
+                        "against a real recognition model.";
+    }
+
+    const QImage image(imagePath);
+    ASSERT_FALSE(image.isNull()) << imagePath.toStdString();
+
+    auto provider = OnnxOcrProvider::createFromModelPack(packDirectory);
+    ASSERT_TRUE(provider.has_value()) << provider.error().toString().toStdString();
+
+    const auto result = (*provider)->recognize(image, OcrOptions{});
+    ASSERT_TRUE(result.has_value()) << result.error().toString().toStdString();
+    std::cout << "ONNX recognized: '" << result->text.toStdString() << "' confidence "
+              << result->meanConfidence << " words " << result->words.size() << std::endl;
+    EXPECT_FALSE(result->text.trimmed().isEmpty());
 }

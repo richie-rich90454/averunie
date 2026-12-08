@@ -44,6 +44,22 @@ boxes are derived from the model's CTC time alignment; in argmax mode no
 alignment exists and word boxes are left empty rather than invented.
 Confidence is the mean softmax probability of the emitted characters.
 
+## Bundled pack
+
+`default/` contains the official PaddleOCR PP-OCRv5 mobile recognition model:
+
+- Source: https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx
+- Files: `inference.onnx` (renamed `model.onnx`) and the character dictionary
+  from `inference.yml` (written as `charset.txt` with `[blank]` first and the
+  space token last).
+- Configuration: 3 channels, 48x320 input, mean 0.5, deviation 0.5, CTC output.
+- License: Apache-2.0 (PaddleOCR). The license text is recorded in
+  `licenses/other/paddleocr__LICENSE`.
+
+Recognition is line-oriented: the pack recognizes the text of the supplied
+page image and derives word boxes from the CTC alignment. It does not perform
+layout detection.
+
 ## Licensing
 
 Every model pack is a separate licensing decision. Do not add a pack to the
