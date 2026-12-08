@@ -6,11 +6,15 @@
 #include <QVector>
 #include <QWidget>
 
+#include <optional>
+
 #include "batch/operations/BatchOperationCatalog.h"
 #include "batch/queue/BatchQueue.h"
+#include "batch/recovery/BatchRecovery.h"
 #include "batch/scheduling/BatchScheduler.h"
 
 class QComboBox;
+class QFrame;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
@@ -65,12 +69,38 @@ private:
     [[nodiscard]] QString currentOperationId() const;
     [[nodiscard]] QString outputDirectory() const;
 
+    // Recovery journal and banner.
+    [[nodiscard]] QString journalPath() const;
+    void refreshRecoveryBanner();
+    void resumeRecoveredBatch();
+    void reviewRecoveredBatch();
+    void discardRecoveredBatch();
+    void applyRecovery(bool startAfter);
+    void restoreQueue(const QVector<BatchItem> &items);
+    void writeJournalNow();
+    void finalizeJournal();
+    void syncPartialOutputs(const QString &id, const QStringList &partials);
+    [[nodiscard]] Processor trackPartialOutputs(Processor processor);
+    void showRecoveryReport(const RecoveryReport &report);
+    [[nodiscard]] QString recoveryReportMarkdown(const RecoveryReport &report) const;
+    [[nodiscard]] QJsonObject recoveryReportJson(const RecoveryReport &report) const;
+
     BatchQueue *m_queue = nullptr;
     BatchScheduler *m_scheduler = nullptr;
     BatchTableModel *m_model = nullptr;
 
     QVector<BatchOperation> m_operations;
     bool m_processorOverride = false;
+
+    QFrame *m_recoveryBanner = nullptr;
+    QLabel *m_recoveryLabel = nullptr;
+    QPushButton *m_resumeButton = nullptr;
+    QPushButton *m_reviewButton = nullptr;
+    QPushButton *m_discardButton = nullptr;
+
+    QString m_journalPath;
+    bool m_journalActive = false;
+    std::optional<RecoveryReport> m_lastRecovery;
 
     QTableView *m_table = nullptr;
     QComboBox *m_operationCombo = nullptr;

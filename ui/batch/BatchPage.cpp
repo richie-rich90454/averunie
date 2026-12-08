@@ -6,13 +6,18 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFrame>
 #include <QHBoxLayout>
+#include <QHash>
 #include <QHeaderView>
 #include <QItemSelectionModel>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -28,6 +33,7 @@
 
 #include "batch/operations/BatchOperationProcessor.h"
 #include "batch/reporting/BatchReport.h"
+#include "storage/filesystem/AppPaths.h"
 
 namespace averunie {
 
@@ -157,6 +163,7 @@ BatchPage::BatchPage(QWidget *parent) : QWidget(parent)
 {
     m_queue = new BatchQueue(this);
     m_scheduler = new BatchScheduler(m_queue, this);
+    m_journalPath = journalPath();
     buildUi();
     populateCatalog();
 
@@ -170,13 +177,19 @@ BatchPage::BatchPage(QWidget *parent) : QWidget(parent)
     });
 
     connect(m_scheduler, &BatchScheduler::started, this, [this](int) { updateActionState(); });
+    connect(m_scheduler, &BatchScheduler::itemStarted, this,
+            [this](const QString &) { writeJournalNow(); });
+    connect(m_scheduler, &BatchScheduler::itemFinished, this,
+            [this](const QString &, BatchStatus) { writeJournalNow(); });
     connect(m_scheduler, &BatchScheduler::finished, this, [this](bool) {
+        finalizeJournal();
         m_pauseButton->setText(tr("Pause"));
         updateOverallProgress();
         updateItemDetails();
         updateActionState();
     });
 
+    refreshRecoveryBanner();
     updateOverallProgress();
     updateActionState();
 }
@@ -188,6 +201,35 @@ void BatchPage::buildUi()
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(14, 14, 14, 14);
     layout->setSpacing(8);
+
+    m_recoveryBanner = new QFrame(this);
+    m_recoveryBanner->setObjectName(QStringLiteral("recoveryBanner"));
+    m_recoveryBanner->setFrameShape(QFrame::StyledPanel);
+    m_recoveryBanner->setAccessibleName(tr("Batch recovery"));
+    auto *bannerLayout = new QHBoxLayout(m_recoveryBanner);
+    bannerLayout->setContentsMargins(10, 6, 10, 6);
+    m_recoveryLabel = new QLabel(tr("A previous batch was interrupted"), m_recoveryBanner);
+    m_recoveryLabel->setObjectName(QStringLiteral("recoveryLabel"));
+    m_recoveryLabel->setWordWrap(true);
+    m_resumeButton = new QPushButton(tr("Resume"), m_recoveryBanner);
+    m_resumeButton->setObjectName(QStringLiteral("resumeRecoveryButton"));
+    m_resumeButton->setAccessibleName(tr("Resume interrupted batch"));
+    m_reviewButton = new QPushButton(tr("Review"), m_recoveryBanner);
+    m_reviewButton->setObjectName(QStringLiteral("reviewRecoveryButton"));
+    m_reviewButton->setAccessibleName(tr("Review interrupted batch"));
+    m_discardButton = new QPushButton(tr("Discard"), m_recoveryBanner);
+    m_discardButton->setObjectName(QStringLiteral("discardRecoveryButton"));
+    m_discardButton->setAccessibleName(tr("Discard interrupted batch"));
+    bannerLayout->addWidget(m_recoveryLabel, 1);
+    bannerLayout->addWidget(m_resumeButton);
+    bannerLayout->addWidget(m_reviewButton);
+    bannerLayout->addWidget(m_discardButton);
+    m_recoveryBanner->setVisible(false);
+    layout->addWidget(m_recoveryBanner);
+
+    connect(m_resumeButton, &QPushButton::clicked, this, &BatchPage::resumeRecoveredBatch);
+    connect(m_reviewButton, &QPushButton::clicked, this, &BatchPage::reviewRecoveredBatch);
+    connect(m_discardButton, &QPushButton::clicked, this, &BatchPage::discardRecoveredBatch);
 
     auto *sourceRow = new QHBoxLayout();
     auto *addFilesButton = new QPushButton(tr("Add files"), this);
@@ -295,6 +337,8 @@ void BatchPage::buildUi()
             [this](int) { updateOperationDetails(); });
     connect(m_startButton, &QPushButton::clicked, this, [this] {
         ensureProcessor();
+        m_journalActive = true;
+        writeJournalNow();
         m_scheduler->start();
         m_pauseButton->setText(tr("Pause"));
         updateActionState();
@@ -457,7 +501,7 @@ void BatchPage::updateOperationDetails()
 void BatchPage::setProcessor(Processor processor)
 {
     m_processorOverride = static_cast<bool>(processor);
-    m_scheduler->setProcessor(std::move(processor));
+    m_scheduler->setProcessor(trackPartialOutputs(std::move(processor)));
     updateActionState();
 }
 
@@ -502,13 +546,52 @@ void BatchPage::ensureProcessor()
         return;
     }
     const QString output = outputDirectory();
-    m_scheduler->setProcessor(
+    m_scheduler->setProcessor(trackPartialOutputs(
         [output](BatchItem &item, BatchScheduler::ProgressCallback progress,
                  std::stop_token token) -> Result<QString> {
             const BatchScheduler::Processor processor =
                 BatchOperationProcessor::create(item.operationId, output);
             return processor(item, progress, token);
-        });
+        }));
+}
+
+BatchPage::Processor BatchPage::trackPartialOutputs(Processor processor)
+{
+    if (!processor) {
+        return {};
+    }
+    return [this, processor = std::move(processor)](
+               BatchItem &item, BatchScheduler::ProgressCallback progress,
+               std::stop_token token) -> Result<QString> {
+        // The processor declares its temporary files on the mutable item copy it
+        // owns. Mirror them into the queue so a crash journal can declare them.
+        auto trackedProgress = [this, &item, progress](int value) {
+            syncPartialOutputs(item.id, item.partialOutputs);
+            if (progress) {
+                progress(value);
+            }
+        };
+        Result<QString> result = processor(item, trackedProgress, token);
+        syncPartialOutputs(item.id, item.partialOutputs);
+        return result;
+    };
+}
+
+void BatchPage::syncPartialOutputs(const QString &id, const QStringList &partials)
+{
+    QMetaObject::invokeMethod(
+        this,
+        [this, id, partials] {
+            const std::optional<BatchItem> existing = m_queue->item(id);
+            if (!existing || existing->partialOutputs == partials) {
+                return;
+            }
+            BatchItem updated = *existing;
+            updated.partialOutputs = partials;
+            m_queue->updateItem(updated);
+            writeJournalNow();
+        },
+        Qt::QueuedConnection);
 }
 
 void BatchPage::addFiles(const QStringList &paths)
@@ -536,9 +619,17 @@ bool BatchPage::saveReport(const QString &path)
     const BatchReport report = BatchReport::aggregate(m_queue->items());
     QByteArray bytes;
     if (QFileInfo(path).suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0) {
-        bytes = QJsonDocument(report.toJson()).toJson(QJsonDocument::Indented);
+        QJsonObject object = report.toJson();
+        if (m_lastRecovery) {
+            object.insert(QStringLiteral("recovery"), recoveryReportJson(*m_lastRecovery));
+        }
+        bytes = QJsonDocument(object).toJson(QJsonDocument::Indented);
     } else {
-        bytes = report.toMarkdown().toUtf8();
+        QString markdown = report.toMarkdown();
+        if (m_lastRecovery) {
+            markdown += QStringLiteral("\n") + recoveryReportMarkdown(*m_lastRecovery);
+        }
+        bytes = markdown.toUtf8();
     }
 
     QFile file(path);
@@ -619,12 +710,264 @@ void BatchPage::updateActionState()
             return operation && BatchOperationCatalog::isAvailable(*operation);
         });
 
+    // An unrecovered journal must be resumed, reviewed, or discarded first so a
+    // fresh run cannot overwrite it (and lose its declared partial outputs).
+    const bool recoveryPending =
+        !m_journalActive && m_recoveryBanner != nullptr && m_recoveryBanner->isVisible();
     m_startButton->setEnabled((m_processorOverride || operationsRunnable) && !running
-                              && hasQueued);
+                              && hasQueued && !recoveryPending);
     m_pauseButton->setEnabled(running);
     m_cancelButton->setEnabled(running);
     m_retryButton->setEnabled(hasFailed);
     m_removeButton->setEnabled(!items.isEmpty());
+}
+
+QString BatchPage::journalPath() const
+{
+    const QString dataDirectory = AppPaths::dataDirectory();
+    if (dataDirectory.isEmpty()) {
+        return {};
+    }
+    return QDir(dataDirectory).filePath(QStringLiteral("batch/journal.json"));
+}
+
+void BatchPage::refreshRecoveryBanner()
+{
+    if (m_recoveryBanner == nullptr) {
+        return;
+    }
+    if (m_journalPath.isEmpty() || !QFileInfo::exists(m_journalPath)) {
+        m_recoveryBanner->setVisible(false);
+        return;
+    }
+
+    const Result<QVector<BatchItem>> journal = BatchRecovery::readJournal(m_journalPath);
+    if (!journal) {
+        m_recoveryLabel->setText(tr("A previous batch was interrupted."));
+    } else {
+        m_recoveryLabel->setText(tr("A previous batch was interrupted. %1 saved item(s).")
+                                    .arg(journal->size()));
+    }
+    m_recoveryBanner->setVisible(true);
+}
+
+void BatchPage::resumeRecoveredBatch()
+{
+    applyRecovery(true);
+}
+
+void BatchPage::reviewRecoveredBatch()
+{
+    applyRecovery(false);
+}
+
+void BatchPage::discardRecoveredBatch()
+{
+    if (m_journalPath.isEmpty()) {
+        return;
+    }
+    const QMessageBox::StandardButton answer = QMessageBox::question(
+        this, tr("Discard interrupted batch"),
+        tr("Discard the saved batch and remove its partial outputs?\n\n"
+           "Input files and completed outputs are kept."),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+    if (answer != QMessageBox::Yes) {
+        return;
+    }
+
+    const Result<RecoveryReport> recovered = BatchRecovery::recover(m_journalPath, true);
+    if (recovered) {
+        m_lastRecovery = *recovered;
+        showRecoveryReport(*recovered);
+    }
+    QFile::remove(m_journalPath);
+    m_recoveryBanner->setVisible(false);
+    updateActionState();
+}
+
+void BatchPage::applyRecovery(bool startAfter)
+{
+    if (m_journalPath.isEmpty()) {
+        return;
+    }
+
+    const Result<QVector<BatchItem>> journal = BatchRecovery::readJournal(m_journalPath);
+    if (!journal) {
+        QMessageBox::warning(this, tr("Batch recovery"), journal.error().toString());
+        return;
+    }
+    const Result<RecoveryReport> recovered = BatchRecovery::recover(m_journalPath, true);
+    if (!recovered) {
+        QMessageBox::warning(this, tr("Batch recovery"), recovered.error().toString());
+        return;
+    }
+
+    QHash<QString, BatchItem> recoveredItems;
+    for (const BatchItem &item : recovered->items) {
+        recoveredItems.insert(item.id, item);
+    }
+    QVector<BatchItem> restored;
+    restored.reserve(journal->size());
+    for (BatchItem item : *journal) {
+        const auto recoveredItem = recoveredItems.constFind(item.id);
+        if (recoveredItem != recoveredItems.constEnd()) {
+            item = *recoveredItem;
+        }
+        restored.append(item);
+    }
+
+    m_recoveryBanner->setVisible(false);
+    restoreQueue(restored);
+    m_lastRecovery = *recovered;
+    showRecoveryReport(*recovered);
+
+    if (startAfter) {
+        m_queue->retryFailed();
+        ensureProcessor();
+        m_journalActive = true;
+        writeJournalNow();
+        m_scheduler->start();
+        m_pauseButton->setText(tr("Pause"));
+        updateActionState();
+    }
+}
+
+void BatchPage::restoreQueue(const QVector<BatchItem> &items)
+{
+    QJsonArray array;
+    for (const BatchItem &item : items) {
+        array.append(batchItemToJson(item));
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("items"), array);
+    m_queue->fromJson(root);
+
+    if (!items.isEmpty() && !items.first().operationId.isEmpty()) {
+        const int index = m_operationCombo->findData(items.first().operationId);
+        if (index >= 0) {
+            m_operationCombo->setCurrentIndex(index);
+        }
+    }
+    for (const BatchItem &item : items) {
+        if (!item.outputPath.isEmpty()) {
+            m_outputEdit->setText(QFileInfo(item.outputPath).absolutePath());
+            break;
+        }
+    }
+    updateOverallProgress();
+    updateActionState();
+}
+
+void BatchPage::writeJournalNow()
+{
+    if (!m_journalActive || m_journalPath.isEmpty()) {
+        return;
+    }
+    const Status status = BatchRecovery::writeJournal(m_journalPath, m_queue->items());
+    if (!status && m_detailsView != nullptr) {
+        m_detailsView->appendPlainText(
+            tr("Could not update the recovery journal: %1").arg(status.error().toString()));
+    }
+}
+
+void BatchPage::finalizeJournal()
+{
+    m_journalActive = false;
+    if (m_journalPath.isEmpty()) {
+        return;
+    }
+    const bool anyRunning =
+        std::any_of(m_queue->items().begin(), m_queue->items().end(),
+                    [](const BatchItem &item) { return item.status == BatchStatus::Running; });
+    if (anyRunning) {
+        const Status status = BatchRecovery::writeJournal(m_journalPath, m_queue->items());
+        if (!status && m_detailsView != nullptr) {
+            m_detailsView->appendPlainText(tr("Could not keep the recovery journal: %1")
+                                               .arg(status.error().toString()));
+        }
+    } else {
+        QFile::remove(m_journalPath);
+    }
+}
+
+void BatchPage::showRecoveryReport(const RecoveryReport &report)
+{
+    if (m_detailsView != nullptr) {
+        m_detailsView->setPlainText(recoveryReportMarkdown(report));
+    }
+}
+
+QString BatchPage::recoveryReportMarkdown(const RecoveryReport &report) const
+{
+    QString markdown;
+    markdown += QStringLiteral("# Batch recovery report\n\n");
+    markdown += QStringLiteral("- Interrupted items: %1\n").arg(report.interruptedItems);
+    markdown += QStringLiteral("- Partial outputs removed: %1\n")
+                    .arg(report.partialOutputsRemoved);
+    markdown += QStringLiteral("- Partial outputs already missing: %1\n\n")
+                    .arg(report.missingPartialOutputs);
+
+    markdown += QStringLiteral("## Removed\n\n");
+    if (report.removedFiles.isEmpty()) {
+        markdown += QStringLiteral("No files were removed.\n\n");
+    } else {
+        for (const QString &path : report.removedFiles) {
+            markdown += QStringLiteral("- `%1`\n").arg(path);
+        }
+        markdown += QLatin1Char('\n');
+    }
+
+    markdown += QStringLiteral("## Kept\n\n");
+    markdown += QStringLiteral("- Input files and completed outputs were kept.\n");
+    markdown += QStringLiteral("- Only files declared as partial outputs are ever removed.\n\n");
+
+    if (!report.messages.isEmpty()) {
+        markdown += QStringLiteral("## Notes\n\n");
+        for (const QString &message : report.messages) {
+            markdown += QStringLiteral("- %1\n").arg(message);
+        }
+        markdown += QLatin1Char('\n');
+    }
+
+    if (!report.items.isEmpty()) {
+        markdown += QStringLiteral("## Recovered items\n\n");
+        markdown += QStringLiteral("| File | Operation | Status |\n");
+        markdown += QStringLiteral("| --- | --- | --- |\n");
+        for (const BatchItem &item : report.items) {
+            markdown += QStringLiteral("| `%1` | %2 | %3 |\n")
+                            .arg(QFileInfo(item.inputPath).fileName(), item.operationId,
+                                 batchStatusToString(item.status));
+        }
+    }
+    return markdown;
+}
+
+QJsonObject BatchPage::recoveryReportJson(const RecoveryReport &report) const
+{
+    QJsonObject object;
+    object.insert(QStringLiteral("interruptedItems"), report.interruptedItems);
+    object.insert(QStringLiteral("partialOutputsRemoved"), report.partialOutputsRemoved);
+    object.insert(QStringLiteral("missingPartialOutputs"), report.missingPartialOutputs);
+
+    QJsonArray removed;
+    for (const QString &path : report.removedFiles) {
+        removed.append(path);
+    }
+    object.insert(QStringLiteral("removedFiles"), removed);
+
+    QJsonArray messages;
+    for (const QString &message : report.messages) {
+        messages.append(message);
+    }
+    object.insert(QStringLiteral("messages"), messages);
+
+    QJsonArray items;
+    for (const BatchItem &item : report.items) {
+        items.append(batchItemToJson(item));
+    }
+    object.insert(QStringLiteral("items"), items);
+    return object;
 }
 
 } // namespace averunie
