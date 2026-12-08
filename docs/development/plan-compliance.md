@@ -604,3 +604,15 @@ Release (`build/onnx-release`) and passed 3/3:
 The release ONNX test executable is 23.9 MB, so ONNX Runtime is enabled in the
 `windows-release` preset while remaining off in Debug. The provider still has
 no licensed model pack; that remains the only ONNX gap.
+
+### ONNX model pack (resolved)
+
+A licensed model pack is now bundled at `models/onnx/default`:
+PaddleOCR PP-OCRv5 mobile recognition (Apache-2.0), with the character
+dictionary converted from the official `inference.yml`. The real ONNX Runtime
+session recognizes a rendered "HELLO WORLD 123" image as `HELLOWORLD123`
+with mean confidence 0.959 in the Release ONNX build. The remaining accuracy
+note is that spaces between words are not emitted by the model for this
+synthetic bold sample; the characters are correct. ONNX Runtime is enabled in
+the Release preset only, because the vcpkg static package trips an ONNX
+debug-only registry assertion in Debug builds.
