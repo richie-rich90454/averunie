@@ -48,6 +48,11 @@ public:
     void setRate(double rate);
     double rate() const;
 
+    /// Locally installed voices, the current voice, and voice selection.
+    QList<SpeechVoice> voices() const;
+    QString voice() const;
+    void setVoice(const QString &id);
+
     /// Splits text at sentence boundaries while keeping abbreviations,
     /// decimals, CJK punctuation, and repeated terminators intact.
     static QStringList splitSentences(const QString &text);

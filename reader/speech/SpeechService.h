@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QList>
 #include <QObject>
 #include <QString>
 
@@ -10,6 +11,16 @@
 class QTimer;
 
 namespace averunie {
+
+/// One locally installed voice. `id` is the provider's stable identifier,
+/// `name` is the human-readable voice name, and `language` describes the
+/// locale the voice speaks.
+struct SpeechVoice
+{
+    QString id;
+    QString name;
+    QString language;
+};
 
 /// Platform-independent interface to a local speech synthesizer.
 ///
@@ -22,6 +33,18 @@ public:
 
     /// True when a usable local voice is present. No voice is ever downloaded.
     virtual bool available() const = 0;
+
+    /// Voices installed on this machine. Providers without a voice list keep
+    /// the empty default. Nothing here is ever fetched from the network.
+    virtual QList<SpeechVoice> voices() const { return {}; }
+
+    /// Identifier of the voice used for the next utterance, if the provider
+    /// exposes one.
+    virtual QString voice() const { return {}; }
+
+    /// Selects an installed voice by identifier. Ignored when the provider has
+    /// no selectable voices.
+    virtual void setVoice(const QString &) {}
 
     /// Queues an utterance. `rate` is a speed multiplier where 1.0 is normal.
     virtual Status speak(const QString &text, double rate) = 0;
@@ -55,6 +78,9 @@ public:
     SpeechService &operator=(const SpeechService &) = delete;
 
     bool available() const;
+    QList<SpeechVoice> voices() const;
+    QString voice() const;
+    void setVoice(const QString &id);
     Status speak(const QString &text, double rate = 1.0);
     void stop();
     bool isSpeaking() const;

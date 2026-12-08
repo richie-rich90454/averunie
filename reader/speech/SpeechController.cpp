@@ -199,6 +199,21 @@ double SpeechController::rate() const
     return m_rate;
 }
 
+QList<SpeechVoice> SpeechController::voices() const
+{
+    return m_service->voices();
+}
+
+QString SpeechController::voice() const
+{
+    return m_service->voice();
+}
+
+void SpeechController::setVoice(const QString &id)
+{
+    m_service->setVoice(id);
+}
+
 QStringList SpeechController::splitSentences(const QString &text)
 {
     QStringList chunks;
