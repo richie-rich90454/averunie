@@ -210,8 +210,13 @@ OcrEngine::OcrEngine()
     m_providers.push_back(std::make_unique<TesseractProvider>());
 #endif
 #ifdef AVERUNIE_HAVE_ONNXRUNTIME
-    const QString onnxDirectory =
-        QDir(AppPaths::modelDirectory()).filePath(QStringLiteral("onnx/default"));
+    QString modelRoot = AppPaths::modelDirectory();
+    if (modelRoot.isEmpty()) {
+        // The CLI does not always initialize application paths; in a portable
+        // layout the models live beside the executable.
+        modelRoot = QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("models"));
+    }
+    const QString onnxDirectory = QDir(modelRoot).filePath(QStringLiteral("onnx/default"));
     if (auto provider = OnnxOcrProvider::createFromModelPack(onnxDirectory); provider) {
         m_providers.push_back(std::move(*provider));
     } else {
