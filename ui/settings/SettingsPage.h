@@ -3,8 +3,10 @@
 #include <QWidget>
 
 class QComboBox;
+class QLabel;
 class QLineEdit;
 class QSpinBox;
+class QTableWidget;
 
 namespace averunie {
 
@@ -33,6 +35,7 @@ private:
     void loadValues();
     void persistValues();
     void refreshOcrLanguages();
+    void populateShortcuts();
 
     void backupSettings();
     void restoreSettings();
@@ -55,6 +58,9 @@ private:
     QSpinBox *m_cacheBudget = nullptr;
     QLineEdit *m_ghostscriptPath = nullptr;
     QLineEdit *m_libreOfficePath = nullptr;
+    QLineEdit *m_shortcutFilter = nullptr;
+    QLabel *m_shortcutConflicts = nullptr;
+    QTableWidget *m_shortcutTable = nullptr;
 };
 
 } // namespace averunie

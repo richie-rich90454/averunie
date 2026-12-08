@@ -7,6 +7,7 @@
 #include "processing/ocr/OcrEngine.h"
 #include "storage/filesystem/AppPaths.h"
 #include "ui/components/LanguagePackPanel.h"
+#include "ui/shell/ShortcutCatalog.h"
 #include "ui/theme/ThemeManager.h"
 
 #include <QApplication>
@@ -14,10 +15,12 @@
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QFileDialog>
+#include <QFont>
 #include <QUrl>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
+#include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
@@ -26,6 +29,7 @@
 #include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSpinBox>
+#include <QTableWidget>
 #include <QVBoxLayout>
 
 namespace averunie {
@@ -163,6 +167,69 @@ void SettingsPage::buildUi()
     m_cacheBudget->setRange(32, 4096);
     m_cacheBudget->setSuffix(QStringLiteral(" MB"));
     performance->addRow(QStringLiteral("Page cache budget"), m_cacheBudget);
+
+    auto *shortcutsGroup = new QGroupBox(QStringLiteral("Keyboard shortcuts"), content);
+    shortcutsGroup->setAccessibleName(QStringLiteral("Keyboard shortcuts"));
+    auto *shortcutsLayout = new QVBoxLayout(shortcutsGroup);
+    shortcutsLayout->setContentsMargins(12, 16, 12, 12);
+    shortcutsLayout->setSpacing(8);
+
+    auto *shortcutsNote = new QLabel(
+        QStringLiteral("Shortcuts follow the platform's standard keys where one exists, "
+                       "for example Ctrl+S for Save on Windows."),
+        shortcutsGroup);
+    shortcutsNote->setObjectName(QStringLiteral("subtle"));
+    shortcutsNote->setWordWrap(true);
+    shortcutsLayout->addWidget(shortcutsNote);
+
+    m_shortcutConflicts = new QLabel(shortcutsGroup);
+    m_shortcutConflicts->setObjectName(QStringLiteral("subtle"));
+    m_shortcutConflicts->setWordWrap(true);
+    m_shortcutConflicts->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    shortcutsLayout->addWidget(m_shortcutConflicts);
+
+    m_shortcutFilter = new QLineEdit(shortcutsGroup);
+    m_shortcutFilter->setPlaceholderText(QStringLiteral("Filter shortcuts"));
+    m_shortcutFilter->setAccessibleName(QStringLiteral("Filter shortcuts"));
+    m_shortcutFilter->setClearButtonEnabled(true);
+    shortcutsLayout->addWidget(m_shortcutFilter);
+
+    m_shortcutTable = new QTableWidget(0, 3, shortcutsGroup);
+    m_shortcutTable->setHorizontalHeaderLabels(
+        {QStringLiteral("Action"), QStringLiteral("Shortcut"), QStringLiteral("Description")});
+    m_shortcutTable->setAccessibleName(QStringLiteral("Keyboard shortcut reference"));
+    m_shortcutTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_shortcutTable->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_shortcutTable->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_shortcutTable->setAlternatingRowColors(true);
+    m_shortcutTable->setWordWrap(false);
+    m_shortcutTable->verticalHeader()->setVisible(false);
+    m_shortcutTable->horizontalHeader()->setStretchLastSection(true);
+    m_shortcutTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::ResizeToContents);
+    m_shortcutTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    m_shortcutTable->setMinimumHeight(260);
+    shortcutsLayout->addWidget(m_shortcutTable);
+
+    auto *shortcutsFooter = new QLabel(
+        QStringLiteral("These are the built-in defaults. Changing individual shortcuts is "
+                       "not available yet, so there are no custom values to reset."),
+        shortcutsGroup);
+    shortcutsFooter->setObjectName(QStringLiteral("subtle"));
+    shortcutsFooter->setWordWrap(true);
+    shortcutsLayout->addWidget(shortcutsFooter);
+    layout->addWidget(shortcutsGroup);
+
+    populateShortcuts();
+    connect(m_shortcutFilter, &QLineEdit::textChanged, this, [this](const QString &text) {
+        for (int row = 0; row < m_shortcutTable->rowCount(); ++row) {
+            bool matches = text.isEmpty();
+            for (int column = 0; column < m_shortcutTable->columnCount() && !matches; ++column) {
+                const QTableWidgetItem *item = m_shortcutTable->item(row, column);
+                matches = item != nullptr && item->text().contains(text, Qt::CaseInsensitive);
+            }
+            m_shortcutTable->setRowHidden(row, !matches);
+        }
+    });
 
     QFormLayout *integrations = makeSection(layout, QStringLiteral("External integrations"));
     QWidget *ghostscriptRow = makePathRow(
@@ -339,6 +406,34 @@ void SettingsPage::refreshOcrLanguages()
     }
     const int index = m_ocrLanguageCombo->findData(configured);
     m_ocrLanguageCombo->setCurrentIndex(index >= 0 ? index : 0);
+}
+
+void SettingsPage::populateShortcuts()
+{
+    const ShortcutCatalog catalog = ShortcutCatalog::defaultCatalog();
+    m_shortcutTable->setRowCount(0);
+    for (const ShortcutEntry &entry : catalog.entries()) {
+        const int row = m_shortcutTable->rowCount();
+        m_shortcutTable->insertRow(row);
+        m_shortcutTable->setItem(row, 0, new QTableWidgetItem(entry.id));
+        const QString sequence = entry.sequence.isEmpty()
+            ? QStringLiteral("Unassigned")
+            : entry.sequence.toString(QKeySequence::NativeText);
+        m_shortcutTable->setItem(row, 1, new QTableWidgetItem(sequence));
+        m_shortcutTable->setItem(row, 2, new QTableWidgetItem(entry.description));
+    }
+
+    const QStringList conflicts = catalog.conflicts();
+    if (conflicts.isEmpty()) {
+        m_shortcutConflicts->setText(QStringLiteral("No shortcut conflicts detected."));
+        return;
+    }
+
+    m_shortcutConflicts->setText(
+        QStringLiteral("Shortcut conflicts detected:\n%1").arg(conflicts.join(QLatin1Char('\n'))));
+    QFont font = m_shortcutConflicts->font();
+    font.setBold(true);
+    m_shortcutConflicts->setFont(font);
 }
 
 void SettingsPage::persistValues()
