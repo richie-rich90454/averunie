@@ -50,6 +50,7 @@ class OutlinePanel;
 class PageCache;
 class PdfDragSelectionLayer;
 class PdfSpreadView;
+class SettingsService;
 class SignaturesPanel;
 struct PdfStructureReport;
 
@@ -61,7 +62,8 @@ class DocumentWorkspace : public QWidget
 
 public:
     explicit DocumentWorkspace(BookmarkService *bookmarkService = nullptr,
-                               QWidget *parent = nullptr);
+                               QWidget *parent = nullptr,
+                               SettingsService *settings = nullptr);
     ~DocumentWorkspace() override;
 
     void display(const Document &document);
@@ -92,6 +94,9 @@ signals:
     /// Emitted whenever the structure tab has new content, so tests and
     /// callers can react without polling the widgets.
     void structureReportChanged();
+    /// Emitted after a successful Office-to-PDF conversion when the user asks
+    /// to open the result. The shell decides where the new document tab goes.
+    void openDocumentRequested(const QString &path);
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
@@ -133,6 +138,10 @@ private:
     void refreshAnnotationsTab(const QString &path);
     void showAnnotationStatus(const QString &message);
 
+    void convertOfficeDocumentToPdf();
+    void updateToolbarActions();
+    void openRotationTools();
+
     void setStructureTabVisible(bool visible);
     void requestStructureAnalysis(const QString &path);
     void cancelStructureAnalysis();
@@ -157,6 +166,8 @@ private:
     QLineEdit *m_searchField = nullptr;
     QLabel *m_searchStatus = nullptr;
     QToolButton *m_annotateButton = nullptr;
+    QToolButton *m_convertToPdfButton = nullptr;
+    QToolButton *m_rotateToToolsButton = nullptr;
     QMenu *m_annotateMenu = nullptr;
     QAction *m_selectTextAction = nullptr;
     QAction *m_highlightAction = nullptr;
@@ -180,6 +191,7 @@ private:
     AnnotationsPanel *m_annotationsPanel = nullptr;
     AttachmentsPanel *m_attachmentsPanel = nullptr;
     BookmarkService *m_bookmarkService = nullptr;
+    SettingsService *m_settings = nullptr;
     QLabel *m_imageView = nullptr;
     QWidget *m_emptyView = nullptr;
 

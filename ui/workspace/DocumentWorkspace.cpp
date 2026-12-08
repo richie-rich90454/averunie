@@ -7,7 +7,9 @@
 #ifdef AVERUNIE_HAVE_QT_PDF
 #include "PdfSpreadView.h"
 #endif
+#include "core/services/SettingsService.h"
 #include "document/detection/FormatDetector.h"
+#include "formats/office/LibreOfficeConverter.h"
 #include "pdf/navigation/DocumentOutline.h"
 #include "pdf/accessibility/PdfStructureReport.h"
 #include "pdf/printing/PrintPipeline.h"
@@ -18,9 +20,12 @@
 #include "ui/components/FormsPanel.h"
 #include "ui/components/OutlinePanel.h"
 #include "ui/components/SignaturesPanel.h"
+#include "ui/pdf/PdfToolsPage.h"
+#include "ui/shell/MainWindow.h"
 
 #include <functional>
 
+#include <atomic>
 #include <chrono>
 #include <exception>
 #include <thread>
@@ -28,6 +33,9 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QCoreApplication>
+#include <QEventLoop>
+#include <QProgressDialog>
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
@@ -253,13 +261,64 @@ QVector<QRectF> normalizedSelectionLines(const QPdfSelection &selection,
     return lines;
 }
 
-void showRotationUnavailable(QWidget *parent)
+/// Formats the Office adapter can structurally read and LibreOffice can render.
+bool isOfficeDocumentFormat(const QString &format)
 {
-    QMessageBox::information(
-        parent, QStringLiteral("Rotate pages"),
-        QStringLiteral("The Qt PDF viewer cannot rotate pages in place: rotating the view "
-                       "would break text selection and search highlighting. Rotation is "
-                       "available in PDF tools under Page operations, Rotate."));
+    static const QSet<QString> formats = {
+        QStringLiteral("docx"), QStringLiteral("xlsx"), QStringLiteral("pptx"),
+        QStringLiteral("odt"), QStringLiteral("ods"), QStringLiteral("odp"),
+    };
+    return formats.contains(format);
+}
+
+struct ConversionOutcome
+{
+    Result<QString> result{std::unexpected(Error{})};
+    bool cancelled = false;
+};
+
+/// Runs an Office-to-PDF conversion on a worker thread while a cancellable
+/// progress dialog keeps the GUI responsive. The job receives the cancel flag
+/// the dialog sets; it must not touch widgets.
+ConversionOutcome runConversionWithProgress(
+    QWidget *parent, const QString &title,
+    const std::function<Result<QString>(const std::atomic_bool &)> &job)
+{
+    QProgressDialog progress(QStringLiteral("Converting\u2026"), QStringLiteral("Cancel"),
+                             0, 0, parent);
+    progress.setWindowTitle(title);
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    progress.setAccessibleName(title);
+
+    std::atomic_bool cancel{false};
+    std::atomic_bool finished{false};
+    Result<QString> result{std::unexpected(Error{})};
+    std::thread worker([&result, &finished, &cancel, &job]() {
+        try {
+            result = job(cancel);
+        } catch (const std::exception &exception) {
+            result = fail(ErrorCode::General, QStringLiteral("The conversion failed"),
+                          QString::fromUtf8(exception.what()));
+        } catch (...) {
+            result = fail(ErrorCode::General, QStringLiteral("The conversion failed"),
+                          QStringLiteral("An unknown error occurred."));
+        }
+        finished.store(true, std::memory_order_release);
+    });
+
+    progress.show();
+    while (!finished.load(std::memory_order_acquire)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 50);
+        if (progress.wasCanceled()) {
+            cancel.store(true, std::memory_order_relaxed);
+        }
+    }
+    worker.join();
+    progress.close();
+    return {std::move(result), cancel.load()};
 }
 
 constexpr int kStructurePageRole = Qt::UserRole;/// The inspector is a summary, not a full dump: very large tagged files stay
@@ -440,8 +499,9 @@ void populateFindingsTree(QTreeWidget *tree, const QVector<AccessibilityFinding>
 
 } // namespace
 
-DocumentWorkspace::DocumentWorkspace(BookmarkService *bookmarkService, QWidget *parent)
-    : QWidget(parent), m_bookmarkService(bookmarkService)
+DocumentWorkspace::DocumentWorkspace(BookmarkService *bookmarkService, QWidget *parent,
+                                     SettingsService *settings)
+    : QWidget(parent), m_bookmarkService(bookmarkService), m_settings(settings)
 {
     buildUi();
 }
@@ -630,14 +690,16 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     m_pageCountLabel->setText(QStringLiteral("of 0"));
     auto *previousButton = makeToolButton(QStringLiteral("\u2190"), QStringLiteral("Previous page"), container);
     auto *nextButton = makeToolButton(QStringLiteral("\u2192"), QStringLiteral("Next page"), container);
-    auto *rotateLeftButton = makeToolButton(
-        QStringLiteral("Rotate left"),
-        QStringLiteral("Rotate pages left: not available in the viewer, use PDF tools"), container);
-    rotateLeftButton->setAccessibleName(QStringLiteral("Rotate page left"));
-    auto *rotateRightButton = makeToolButton(
-        QStringLiteral("Rotate right"),
-        QStringLiteral("Rotate pages right: not available in the viewer, use PDF tools"), container);
-    rotateRightButton->setAccessibleName(QStringLiteral("Rotate page right"));
+    // QPdfView exposes no page rotation in Qt 6.12, and rotating its viewport
+    // would desynchronize text selection and search highlighting, so rotation
+    // is handed to PDF tools instead of pretending to work in place.
+    m_rotateToToolsButton = makeToolButton(
+        QStringLiteral("Rotate\u2026"),
+        QStringLiteral("Open PDF tools to rotate pages (writes a new file)"), container);
+    m_rotateToToolsButton->setAccessibleName(QStringLiteral("Rotate pages in PDF tools"));
+    m_rotateToToolsButton->setAccessibleDescription(QStringLiteral(
+        "Opens PDF tools with the current document and the Rotate operation selected. "
+        "The rotated pages are written to a new PDF; the original is not modified."));
 
     auto *zoomOutButton = makeToolButton(QStringLiteral("\u2212"), QStringLiteral("Zoom out"), container);
     auto *zoomInButton = makeToolButton(QStringLiteral("+"), QStringLiteral("Zoom in"), container);
@@ -666,8 +728,7 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     layout->addWidget(m_pageCountLabel);
     layout->addWidget(previousButton);
     layout->addWidget(nextButton);
-    layout->addWidget(rotateLeftButton);
-    layout->addWidget(rotateRightButton);
+    layout->addWidget(m_rotateToToolsButton);
     layout->addSpacing(10);
     layout->addWidget(zoomOutButton);
     layout->addWidget(zoomInButton);
@@ -682,6 +743,18 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     layout->addWidget(m_searchStatus);
     layout->addSpacing(10);
     buildAnnotationMenu(layout);
+
+    m_convertToPdfButton = makeToolButton(
+        QStringLiteral("Convert to PDF"),
+        QStringLiteral("Convert this Office document to PDF with LibreOffice"), container);
+    m_convertToPdfButton->setAccessibleName(QStringLiteral("Convert Office document to PDF"));
+    m_convertToPdfButton->setAccessibleDescription(QStringLiteral(
+        "Renders the full Office layout with a LibreOffice installation you provide. "
+        "The structural document stays open while the PDF is created."));
+    layout->addWidget(m_convertToPdfButton);
+    connect(m_convertToPdfButton, &QToolButton::clicked, this,
+            &DocumentWorkspace::convertOfficeDocumentToPdf);
+
     m_thumbnailCacheStatus = makeSubtleLabel(container);
     m_thumbnailCacheStatus->setAccessibleName(
         QStringLiteral("Thumbnail cache statistics: hits, misses, evictions"));
@@ -693,8 +766,8 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
 
     connect(previousButton, &QToolButton::clicked, this, &DocumentWorkspace::previousPage);
     connect(nextButton, &QToolButton::clicked, this, &DocumentWorkspace::nextPage);
-    connect(rotateLeftButton, &QToolButton::clicked, this, [this] { showRotationUnavailable(this); });
-    connect(rotateRightButton, &QToolButton::clicked, this, [this] { showRotationUnavailable(this); });
+    connect(m_rotateToToolsButton, &QToolButton::clicked, this,
+            &DocumentWorkspace::openRotationTools);
     connect(zoomInButton, &QToolButton::clicked, this, &DocumentWorkspace::zoomIn);
     connect(zoomOutButton, &QToolButton::clicked, this, &DocumentWorkspace::zoomOut);
     connect(fitWidthButton, &QToolButton::clicked, this, &DocumentWorkspace::fitWidth);
@@ -706,6 +779,7 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     connect(m_searchField, &QLineEdit::textChanged, this, &DocumentWorkspace::setSearchText);
     connect(findNextButton, &QToolButton::clicked, this, &DocumentWorkspace::findNext);
     connect(findPreviousButton, &QToolButton::clicked, this, &DocumentWorkspace::findPrevious);
+    updateToolbarActions();
 }
 
 void DocumentWorkspace::buildAnnotationMenu(QHBoxLayout *layout)
@@ -1176,7 +1250,7 @@ void DocumentWorkspace::display(const Document &document)
     }
     clearAnnotationSelection();
     updateAnnotationActions();
-
+    updateToolbarActions();
     m_documentTitle->setText(document.displayName);
     m_documentSubtitle->setText(
         QStringLiteral("%1  \u00b7  %2 page%3")
@@ -1308,6 +1382,195 @@ void DocumentWorkspace::refreshDetails(const Document &document)
         m_structureSummary->clear();
         showStructureMessage(QStringLiteral(
             "Structure inspection is only available for PDF documents."));
+    }
+}
+
+void DocumentWorkspace::updateToolbarActions()
+{
+    if (m_rotateToToolsButton != nullptr) {
+        const bool pdf = m_hasDocument && m_document.format == QStringLiteral("pdf");
+        m_rotateToToolsButton->setEnabled(pdf);
+        m_rotateToToolsButton->setToolTip(pdf
+            ? QStringLiteral("Open PDF tools to rotate pages (writes a new file)")
+            : QStringLiteral("Open a PDF to rotate its pages"));
+    }
+    if (m_convertToPdfButton == nullptr) {
+        return;
+    }
+    const bool office = m_hasDocument && isOfficeDocumentFormat(m_document.format);
+    m_convertToPdfButton->setVisible(office);
+    if (!office) {
+        return;
+    }
+
+    LibreOfficeConverter converter;
+    if (m_settings != nullptr) {
+        converter.loadFromSettings(*m_settings);
+    }
+    const bool available = converter.isAvailable();
+    m_convertToPdfButton->setToolTip(available
+        ? QStringLiteral("Convert this Office document to PDF with LibreOffice")
+        : QStringLiteral("LibreOffice is not configured: conversion needs a LibreOffice you install"));
+    m_convertToPdfButton->setAccessibleDescription(available
+        ? QStringLiteral("Renders the document layout to a PDF you choose, then offers to open it in a new tab.")
+        : QStringLiteral("Unavailable until a LibreOffice executable is set in Settings. Nothing is downloaded automatically."));
+}
+
+void DocumentWorkspace::openRotationTools()
+{
+    if (!isPdf()) {
+        return;
+    }
+    auto *shell = qobject_cast<MainWindow *>(window());
+    if (shell == nullptr) {
+        return;
+    }
+    shell->showSection(MainWindow::Section::PdfTools);
+    auto *tools = shell->findChild<PdfToolsPage *>();
+    if (tools == nullptr) {
+        return;
+    }
+
+    // PdfToolsPage has no public API for presetting an operation, so its
+    // controls are driven the way a user would: by their visible text.
+    QWidget *operations = tools;
+    if (auto *tabs = tools->findChild<QTabWidget *>()) {
+        tabs->setCurrentIndex(0);
+        if (tabs->widget(0) != nullptr) {
+            operations = tabs->widget(0);
+        }
+    }
+
+    for (QComboBox *combo : operations->findChildren<QComboBox *>()) {
+        const int rotate = combo->findData(static_cast<int>(PageOperation::Rotate));
+        if (rotate >= 0) {
+            combo->setCurrentIndex(rotate);
+        } else {
+            const int quarterTurn = combo->findText(QStringLiteral("90 clockwise"));
+            if (quarterTurn >= 0) {
+                combo->setCurrentIndex(quarterTurn);
+            }
+        }
+    }
+
+    const QString path = QFileInfo(m_document.sourcePath).absoluteFilePath();
+    const auto inputLists = operations->findChildren<QListWidget *>();
+    if (!inputLists.isEmpty()) {
+        QListWidget *list = inputLists.first();
+        if (list->findItems(path, Qt::MatchExactly).isEmpty()) {
+            list->addItem(path);
+        }
+        list->setCurrentRow(list->count() - 1);
+    }
+
+    const QFileInfo source(path);
+    for (QLineEdit *edit : operations->findChildren<QLineEdit *>()) {
+        if (!edit->placeholderText().contains(QStringLiteral("Output PDF"))) {
+            continue;
+        }
+        if (edit->text().trimmed().isEmpty()) {
+            edit->setText(source.dir().filePath(
+                source.completeBaseName() + QStringLiteral("-rotated.pdf")));
+        }
+        break;
+    }
+
+    const auto reports = tools->findChildren<QTextBrowser *>();
+    if (!reports.isEmpty()) {
+        reports.first()->append(QStringLiteral(
+            "Rotation writes a new PDF file; the original document is not modified."));
+    }
+}
+
+void DocumentWorkspace::convertOfficeDocumentToPdf()
+{
+    if (!m_hasDocument || !isOfficeDocumentFormat(m_document.format)) {
+        return;
+    }
+
+    LibreOfficeConverter converter;
+    if (m_settings != nullptr) {
+        converter.loadFromSettings(*m_settings);
+    }
+    if (!converter.isAvailable()) {
+        QMessageBox::information(
+            this, QStringLiteral("LibreOffice is not configured"),
+            QStringLiteral(
+                "High-fidelity Office conversion uses a LibreOffice installation that you provide.\n\n"
+                "Install LibreOffice yourself, then set the path to soffice.exe (Windows) or "
+                "soffice (Linux/macOS) under Settings > Integrations > LibreOffice.\n\n"
+                "Averunie neither bundles nor downloads LibreOffice. Without it you can still "
+                "read the structural preview of this document."));
+        return;
+    }
+
+    const QFileInfo inputInfo(m_document.sourcePath);
+    const QString suggested = inputInfo.absolutePath() + QLatin1Char('/')
+        + inputInfo.completeBaseName() + QStringLiteral(".pdf");
+    QString output = QFileDialog::getSaveFileName(
+        this, QStringLiteral("Convert to PDF"), suggested,
+        QStringLiteral("PDF files (*.pdf)"));
+    if (output.isEmpty()) {
+        return;
+    }
+    if (QFileInfo(output).suffix().isEmpty()) {
+        output += QStringLiteral(".pdf");
+    }
+#ifdef Q_OS_WIN
+    const bool samePath = QFileInfo(output).absoluteFilePath().compare(
+                              inputInfo.absoluteFilePath(), Qt::CaseInsensitive) == 0;
+#else
+    const bool samePath = QFileInfo(output).absoluteFilePath()
+        == inputInfo.absoluteFilePath();
+#endif
+    if (samePath) {
+        QMessageBox::warning(
+            this, QStringLiteral("Convert to PDF"),
+            QStringLiteral("Choose a different output path: the source document is never overwritten."));
+        return;
+    }
+
+    const ConversionOutcome outcome = runConversionWithProgress(
+        this, QStringLiteral("Converting to PDF"),
+        [converter, input = m_document.sourcePath, output](const std::atomic_bool &cancel) {
+            LibreOfficeConversionOptions options;
+            options.cancelRequested = &cancel;
+            return converter.convertToPdf(input, output, options);
+        });
+
+    if (!outcome.result) {
+        if (outcome.cancelled) {
+            QMessageBox::information(this, QStringLiteral("Conversion cancelled"),
+                                     QStringLiteral("The conversion was cancelled and no PDF was written."));
+        } else {
+            QMessageBox::critical(
+                this, QStringLiteral("Conversion failed"),
+                outcome.result.error().message
+                    + (outcome.result.error().detail.isEmpty()
+                           ? QString()
+                           : QStringLiteral("\n\n") + outcome.result.error().detail));
+        }
+        return;
+    }
+
+    const QString converted = *outcome.result;
+    if (const Status validation = LibreOfficeConverter::validatePdfOutput(converted);
+        !validation) {
+        QMessageBox::critical(
+            this, QStringLiteral("Conversion failed"),
+            validation.error().message
+                + (validation.error().detail.isEmpty()
+                       ? QString()
+                       : QStringLiteral("\n\n") + validation.error().detail));
+        return;
+    }
+
+    const auto answer = QMessageBox::question(
+        this, QStringLiteral("Conversion complete"),
+        QStringLiteral("The PDF was created at:\n%1\n\nOpen it in a new tab?").arg(converted),
+        QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+    if (answer == QMessageBox::Yes) {
+        emit openDocumentRequested(converted);
     }
 }
 
@@ -1531,6 +1794,7 @@ void DocumentWorkspace::clear()
     setStructureTabVisible(false);
     clearAnnotationSelection();
     updateAnnotationActions();
+    updateToolbarActions();
     emit documentCleared();
 }
 
