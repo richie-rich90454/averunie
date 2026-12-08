@@ -333,6 +333,17 @@ function Invoke-SmokeTest {
 Invoke-SmokeTest -Exe (Join-Path $Dest 'Averunie.exe') -Arguments '--version'
 Invoke-SmokeTest -Exe (Join-Path $Dest 'averunie-cli.exe') -Arguments '--version'
 
+# The smoke test runs in portable mode and may create a database, logs, or
+# cache files. A distribution ships those directories empty.
+foreach ($runtimeDirectory in 'data', 'cache', 'logs') {
+    $runtimePath = Join-Path $Dest $runtimeDirectory
+    if (Test-Path -LiteralPath $runtimePath) {
+        Get-ChildItem -LiteralPath $runtimePath -Force | Remove-Item -Recurse -Force
+    } else {
+        New-Item -ItemType Directory -Force -Path $runtimePath | Out-Null
+    }
+}
+
 # ------------------------------------------------------------------- ZIP ----
 
 Write-Host "Creating '$ZipPath'..."
