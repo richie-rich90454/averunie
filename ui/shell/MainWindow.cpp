@@ -335,7 +335,7 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     setCentralWidget(central);
 
     m_homePage = new HomePage(m_pages);
-    m_workspace = new DocumentWorkspace(bookmarkService, m_pages);
+    m_workspace = new DocumentWorkspace(bookmarkService, m_pages, m_settings);
     m_readerPage = new ReaderPage(m_settings, m_pages, bookmarkService);
     m_accessibilityPage = new AccessibilityPage(m_pages);
     m_ocrPage = new OcrPage(m_pages);
@@ -383,6 +383,9 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     connect(m_documentService, &DocumentService::recentDocumentsChanged, this, &MainWindow::refreshHome);
     connect(m_settingsPage, &SettingsPage::readerPreferencesChanged,
             m_readerPage, &ReaderPage::reloadPreferences);
+
+    connect(m_workspace, &DocumentWorkspace::openDocumentRequested,
+            this, &MainWindow::openDocument);
 
     connect(m_accessibilityPage, &AccessibilityPage::navigateToLocation, this,
             [this](int pageIndex, quint64) {
