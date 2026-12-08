@@ -2,6 +2,7 @@
 
 #include "PagePreviewDialog.h"
 
+#include "pdf/attachments/PageLabels.h"
 #include "pdf/redaction/PdfRedactor.h"
 
 #include <QCheckBox>
@@ -28,6 +29,7 @@
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
+#include <algorithm>
 #include <exception>
 #include <utility>
 
@@ -138,6 +140,25 @@ void appendBlankPages(PagePreviewModel &model, int count)
                                 : QStringLiteral("Blank page");
         model.pages.append(entry);
     }
+}
+
+constexpr int kPageLabelPreviewCount = 10;
+
+void populateLabelStyles(QComboBox *combo)
+{
+    for (const PageLabelStyle style : {PageLabelStyle::Decimal, PageLabelStyle::RomanUppercase,
+                                       PageLabelStyle::RomanLowercase, PageLabelStyle::LettersUppercase,
+                                       PageLabelStyle::LettersLowercase, PageLabelStyle::None}) {
+        combo->addItem(pageLabelStyleName(style), static_cast<int>(style));
+    }
+}
+
+QString rangeText(const PageLabelRange &range)
+{
+    return QStringLiteral("Page %1: %2%3 starting at %4")
+        .arg(range.startPageIndex + 1)
+        .arg(range.prefix, pageLabelStyleName(range.style))
+        .arg(range.startNumber);
 }
 
 constexpr std::array<PdfInfoField, 8> metadataFields{
@@ -332,7 +353,8 @@ QWidget *PdfToolsPage::buildOperationsTab()
                                           PageOperation::Extract, PageOperation::Reorder,
                                           PageOperation::Rotate, PageOperation::Delete,
                                           PageOperation::Duplicate, PageOperation::InsertBlank,
-                                          PageOperation::Reverse, PageOperation::Crop}) {
+                                          PageOperation::Reverse, PageOperation::Crop,
+                                          PageOperation::PageLabels}) {
         m_operationCombo->addItem(pageOperationName(operation), static_cast<int>(operation));
     }
     operationRow->addWidget(m_operationCombo, 1);
@@ -393,6 +415,82 @@ QWidget *PdfToolsPage::buildOperationsTab()
 
     layout->addWidget(parameters);
 
+    m_pageLabelBox = new QGroupBox(QStringLiteral("Page labels"), tab);
+    auto *labelForm = new QFormLayout(m_pageLabelBox);
+    m_pageLabelStyle = new QComboBox(m_pageLabelBox);
+    m_pageLabelStyle->setAccessibleName(QStringLiteral("Page label numbering style"));
+    populateLabelStyles(m_pageLabelStyle);
+    labelForm->addRow(QStringLiteral("Numbering style"), m_pageLabelStyle);
+
+    m_pageLabelPrefix = new QLineEdit(m_pageLabelBox);
+    m_pageLabelPrefix->setAccessibleName(QStringLiteral("Page label prefix"));
+    m_pageLabelPrefix->setPlaceholderText(QStringLiteral("For example \"Intro-\" or a section letter"));
+    labelForm->addRow(QStringLiteral("Prefix"), m_pageLabelPrefix);
+
+    m_pageLabelStartNumber = new QSpinBox(m_pageLabelBox);
+    m_pageLabelStartNumber->setRange(1, 999999);
+    m_pageLabelStartNumber->setAccessibleName(QStringLiteral("Page label start number"));
+    labelForm->addRow(QStringLiteral("Start number"), m_pageLabelStartNumber);
+
+    auto *rangeRow = new QWidget(m_pageLabelBox);
+    auto *rangeLayout = new QHBoxLayout(rangeRow);
+    rangeLayout->setContentsMargins(0, 0, 0, 0);
+    m_pageLabelRangeStart = new QSpinBox(rangeRow);
+    m_pageLabelRangeStart->setRange(1, 999999);
+    m_pageLabelRangeStart->setPrefix(QStringLiteral("Page "));
+    m_pageLabelRangeStart->setAccessibleName(QStringLiteral("Label range start page"));
+    m_pageLabelRangeStyle = new QComboBox(rangeRow);
+    m_pageLabelRangeStyle->setAccessibleName(QStringLiteral("Label range numbering style"));
+    populateLabelStyles(m_pageLabelRangeStyle);
+    rangeLayout->addWidget(m_pageLabelRangeStart);
+    rangeLayout->addWidget(m_pageLabelRangeStyle, 1);
+    labelForm->addRow(QStringLiteral("Range from"), rangeRow);
+
+    m_pageLabelRangePrefix = new QLineEdit(m_pageLabelBox);
+    m_pageLabelRangePrefix->setAccessibleName(QStringLiteral("Label range prefix"));
+    labelForm->addRow(QStringLiteral("Range prefix"), m_pageLabelRangePrefix);
+
+    m_pageLabelRangeStartNumber = new QSpinBox(m_pageLabelBox);
+    m_pageLabelRangeStartNumber->setRange(1, 999999);
+    m_pageLabelRangeStartNumber->setAccessibleName(QStringLiteral("Label range start number"));
+    labelForm->addRow(QStringLiteral("Range start number"), m_pageLabelRangeStartNumber);
+
+    auto *rangeButtons = new QWidget(m_pageLabelBox);
+    auto *rangeButtonLayout = new QHBoxLayout(rangeButtons);
+    rangeButtonLayout->setContentsMargins(0, 0, 0, 0);
+    m_pageLabelAddRange = new QPushButton(QStringLiteral("Add range"), rangeButtons);
+    m_pageLabelAddRange->setAccessibleName(QStringLiteral("Add page label range"));
+    m_pageLabelRemoveRange = new QPushButton(QStringLiteral("Remove selected range"), rangeButtons);
+    m_pageLabelRemoveRange->setAccessibleName(QStringLiteral("Remove selected page label range"));
+    rangeButtonLayout->addWidget(m_pageLabelAddRange);
+    rangeButtonLayout->addWidget(m_pageLabelRemoveRange);
+    rangeButtonLayout->addStretch(1);
+    labelForm->addRow(rangeButtons);
+
+    m_pageLabelRanges = new QListWidget(m_pageLabelBox);
+    m_pageLabelRanges->setAccessibleName(QStringLiteral("Page label ranges"));
+    m_pageLabelRanges->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_pageLabelRanges->setMinimumHeight(70);
+    labelForm->addRow(QStringLiteral("Ranges"), m_pageLabelRanges);
+
+    m_pageLabelPreview = new QLabel(m_pageLabelBox);
+    m_pageLabelPreview->setWordWrap(true);
+    m_pageLabelPreview->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_pageLabelPreview->setObjectName(QStringLiteral("subtle"));
+    m_pageLabelPreview->setAccessibleName(QStringLiteral("Page label preview"));
+    labelForm->addRow(QStringLiteral("Preview"), m_pageLabelPreview);
+
+    m_pageLabelReport = new QLabel(m_pageLabelBox);
+    m_pageLabelReport->setWordWrap(true);
+    m_pageLabelReport->setTextInteractionFlags(Qt::TextSelectableByMouse
+                                               | Qt::TextSelectableByKeyboard);
+    m_pageLabelReport->setObjectName(QStringLiteral("subtle"));
+    m_pageLabelReport->setAccessibleName(QStringLiteral("Page label read-back report"));
+    labelForm->addRow(QStringLiteral("Read back"), m_pageLabelReport);
+
+    m_pageLabelBox->setVisible(false);
+    layout->addWidget(m_pageLabelBox);
+
     m_operationAvailability = new QLabel(tab);
     m_operationAvailability->setWordWrap(true);
     m_operationAvailability->setObjectName(QStringLiteral("subtle"));
@@ -407,6 +505,13 @@ QWidget *PdfToolsPage::buildOperationsTab()
     connect(m_browseOutput, &QPushButton::clicked, this, &PdfToolsPage::browseOperationOutput);
     connect(m_operationCombo, &QComboBox::currentIndexChanged, this, &PdfToolsPage::updateOperationControls);
     connect(m_runOperation, &QPushButton::clicked, this, &PdfToolsPage::runPageOperation);
+    connect(m_pageLabelPrefix, &QLineEdit::textChanged, this, &PdfToolsPage::refreshPageLabelPreview);
+    connect(m_pageLabelStyle, &QComboBox::currentIndexChanged, this, &PdfToolsPage::refreshPageLabelPreview);
+    connect(m_pageLabelStartNumber, &QSpinBox::valueChanged, this, &PdfToolsPage::refreshPageLabelPreview);
+    connect(m_pageLabelAddRange, &QPushButton::clicked, this, &PdfToolsPage::addPageLabelRange);
+    connect(m_pageLabelRemoveRange, &QPushButton::clicked, this, &PdfToolsPage::removePageLabelRange);
+    connect(m_pageLabelRanges, &QListWidget::currentRowChanged, this,
+            [this](int) { updatePageLabelControls(); });
     return tab;
 }
 
@@ -926,11 +1031,14 @@ void PdfToolsPage::addInputFiles()
     if (operation != PageOperation::Merge) {
         m_inputList->clear();
         m_inputList->addItem(files.first());
-        return;
+    } else {
+        for (const QString &file : files) {
+            m_inputList->addItem(file);
+        }
     }
-    for (const QString &file : files) {
-        m_inputList->addItem(file);
-    }
+    m_pageLabelCountPath.clear();
+    m_pageLabelCount = -1;
+    refreshPageLabelPreview();
 }
 
 void PdfToolsPage::removeSelectedInput()
@@ -942,6 +1050,9 @@ void PdfToolsPage::removeSelectedInput()
     for (QListWidgetItem *item : selected) {
         delete m_inputList->takeItem(m_inputList->row(item));
     }
+    m_pageLabelCountPath.clear();
+    m_pageLabelCount = -1;
+    refreshPageLabelPreview();
 }
 
 void PdfToolsPage::browseOperationOutput()
@@ -1128,6 +1239,13 @@ void PdfToolsPage::updateOperationControls()
                                    ? QStringLiteral("Choose the output folder")
                                    : QStringLiteral("Choose the output PDF"));
 
+    const bool labels = operation == PageOperation::PageLabels;
+    m_pageLabelBox->setVisible(labels);
+    if (labels) {
+        updatePageLabelControls();
+        refreshPageLabelPreview();
+    }
+
     const bool available = PdfOperations::isAvailable();
     m_operationAvailability->setText(available
         ? QStringLiteral("qpdf is available. Each operation writes a new file and never overwrites the input.")
@@ -1285,6 +1403,7 @@ void PdfToolsPage::runPageOperation()
     if (m_busy) {
         return;
     }
+    m_pendingPageLabelReport.reset();
     const PageOperation operation = static_cast<PageOperation>(m_operationCombo->currentData().toInt());
     const QStringList inputs = selectedInputs();
     if (inputs.isEmpty()) {
@@ -1450,6 +1569,67 @@ void PdfToolsPage::runPageOperation()
             }
             previewReady = true;
             action = [this, request] { return filesAfter(m_operations.insertBlank(request), request.outputPath); };
+        } else if (operation == PageOperation::PageLabels) {
+            SetPageLabelsRequest request;
+            request.inputPath = input;
+            request.outputPath = output;
+            request.scheme.style = static_cast<PageLabelStyle>(m_pageLabelStyle->currentData().toInt());
+            request.scheme.prefix = m_pageLabelPrefix->text();
+            request.scheme.startNumber = m_pageLabelStartNumber->value();
+            request.overrides = m_pageLabelOverrides;
+            if (const Status status = request.validate(); !status) {
+                showError(status.error());
+                return;
+            }
+            const Result<int> count = pageCountFor(input);
+            if (!count) {
+                showError(count.error());
+                return;
+            }
+            if (const Status status = request.validateForPageCount(*count); !status) {
+                showError(status.error());
+                return;
+            }
+
+            PageLabelMapping mapping;
+            mapping.pageCount = *count;
+            mapping.inspected = true;
+            mapping.ranges = request.normalizedRanges();
+
+            preview.title = QStringLiteral("Page labels preview");
+            preview.summary =
+                QStringLiteral("%1 pages get new labels; the pages themselves are unchanged.")
+                    .arg(*count);
+            preview.sources.append(previewSource(input));
+            for (int page = 0; page < *count; ++page) {
+                PreviewPage entry;
+                entry.source = 0;
+                entry.page = page;
+                entry.label = QStringLiteral("p. %1 · %2")
+                                  .arg(page + 1)
+                                  .arg(mapping.labelForPage(page));
+                preview.pages.append(entry);
+            }
+            for (const PageLabelRange &range : mapping.ranges) {
+                preview.details << rangeText(range);
+            }
+            previewReady = true;
+
+            auto labelReport = std::make_shared<QString>();
+            m_pendingPageLabelReport = labelReport;
+            action = [this, request, labelReport] {
+                const Status status = m_operations.setPageLabels(request);
+                if (status) {
+                    if (const Result<PageLabelMapping> read =
+                            PageLabelReader::read({request.outputPath, {}});
+                        read) {
+                        *labelReport = read->summary();
+                    } else {
+                        *labelReport = read.error().toString();
+                    }
+                }
+                return filesAfter(status, request.outputPath);
+            };
         } else {
             const Result<int> pageCount = pageCountFor(input);
             if (!pageCount) {
@@ -1617,6 +1797,7 @@ void PdfToolsPage::runPageOperation()
             case PageOperation::Split:
             case PageOperation::Reorder:
             case PageOperation::InsertBlank:
+            case PageOperation::PageLabels:
                 break;
             }
         }
@@ -1844,6 +2025,134 @@ void PdfToolsPage::refreshRedactionRegions()
     updateSecurityControls();
 }
 
+void PdfToolsPage::updatePageLabelControls()
+{
+    const bool available = PdfOperations::isAvailable() && PageLabelReader::isAvailable();
+    const bool enabled = available && !m_busy;
+    for (QWidget *widget : {static_cast<QWidget *>(m_pageLabelStyle),
+                            static_cast<QWidget *>(m_pageLabelPrefix),
+                            static_cast<QWidget *>(m_pageLabelStartNumber),
+                            static_cast<QWidget *>(m_pageLabelRangeStart),
+                            static_cast<QWidget *>(m_pageLabelRangeStyle),
+                            static_cast<QWidget *>(m_pageLabelRangePrefix),
+                            static_cast<QWidget *>(m_pageLabelRangeStartNumber),
+                            static_cast<QWidget *>(m_pageLabelRanges)}) {
+        widget->setEnabled(enabled);
+    }
+    m_pageLabelAddRange->setEnabled(enabled);
+    m_pageLabelRemoveRange->setEnabled(enabled && m_pageLabelRanges->currentRow() >= 0);
+    if (!available) {
+        m_pageLabelPreview->setText(PageLabelReader::unavailableReason());
+    }
+}
+
+void PdfToolsPage::addPageLabelRange()
+{
+    PageLabelRange range;
+    range.startPageIndex = m_pageLabelRangeStart->value() - 1;
+    range.style = static_cast<PageLabelStyle>(m_pageLabelRangeStyle->currentData().toInt());
+    range.prefix = m_pageLabelRangePrefix->text();
+    range.startNumber = m_pageLabelRangeStartNumber->value();
+    if (range.style == PageLabelStyle::None && range.prefix.isEmpty()) {
+        showText(QStringLiteral("A range needs a numbering style or a prefix."));
+        return;
+    }
+    for (const PageLabelRange &existing : m_pageLabelOverrides) {
+        if (existing.startPageIndex == range.startPageIndex) {
+            showText(QStringLiteral("A range already starts at page %1.")
+                         .arg(range.startPageIndex + 1));
+            return;
+        }
+    }
+    m_pageLabelOverrides.append(range);
+    refreshPageLabelRanges();
+}
+
+void PdfToolsPage::removePageLabelRange()
+{
+    const int row = m_pageLabelRanges->currentRow();
+    if (row < 0 || row >= m_pageLabelOverrides.size()) {
+        return;
+    }
+    m_pageLabelOverrides.remove(row);
+    refreshPageLabelRanges();
+}
+
+void PdfToolsPage::refreshPageLabelRanges()
+{
+    std::sort(m_pageLabelOverrides.begin(), m_pageLabelOverrides.end(),
+              [](const PageLabelRange &left, const PageLabelRange &right) {
+                  return left.startPageIndex < right.startPageIndex;
+              });
+    m_pageLabelRanges->clear();
+    for (const PageLabelRange &range : m_pageLabelOverrides) {
+        m_pageLabelRanges->addItem(rangeText(range));
+    }
+    refreshPageLabelPreview();
+    updatePageLabelControls();
+}
+
+int PdfToolsPage::pageLabelPageCount()
+{
+    const QString input = selectedInputs().value(0);
+    if (input.isEmpty()) {
+        m_pageLabelCountPath.clear();
+        m_pageLabelCount = -1;
+        return -1;
+    }
+    if (input != m_pageLabelCountPath) {
+        const Result<int> count = pageCountFor(input);
+        m_pageLabelCountPath = input;
+        m_pageLabelCount = count ? *count : -1;
+    }
+    return m_pageLabelCount;
+}
+
+void PdfToolsPage::refreshPageLabelPreview()
+{
+    if (m_pageLabelPreview == nullptr || m_pageLabelBox == nullptr
+        || !m_pageLabelBox->isVisible()) {
+        return;
+    }
+    if (!PdfOperations::isAvailable() || !PageLabelReader::isAvailable()) {
+        m_pageLabelPreview->setText(PageLabelReader::unavailableReason());
+        return;
+    }
+    const QString input = selectedInputs().value(0);
+    if (input.isEmpty()) {
+        m_pageLabelPreview->setText(
+            QStringLiteral("Choose an input PDF to preview the resulting labels."));
+        return;
+    }
+    const int count = pageLabelPageCount();
+    if (count < 1) {
+        m_pageLabelPreview->setText(
+            QStringLiteral("The page count could not be read, so the labels cannot be previewed."));
+        return;
+    }
+
+    SetPageLabelsRequest request;
+    request.scheme.style = static_cast<PageLabelStyle>(m_pageLabelStyle->currentData().toInt());
+    request.scheme.prefix = m_pageLabelPrefix->text();
+    request.scheme.startNumber = m_pageLabelStartNumber->value();
+    request.overrides = m_pageLabelOverrides;
+
+    PageLabelMapping mapping;
+    mapping.pageCount = count;
+    mapping.inspected = true;
+    mapping.ranges = request.normalizedRanges();
+
+    QStringList lines;
+    const int shown = std::min(count, kPageLabelPreviewCount);
+    for (int page = 0; page < shown; ++page) {
+        lines << QStringLiteral("Page %1: %2").arg(page + 1).arg(mapping.labelForPage(page));
+    }
+    if (count > shown) {
+        lines << QStringLiteral("... and %1 more pages.").arg(count - shown);
+    }
+    m_pageLabelPreview->setText(lines.join(QLatin1Char('\n')));
+}
+
 void PdfToolsPage::runEncrypt()
 {
     if (m_busy) {
@@ -2000,6 +2309,10 @@ void PdfToolsPage::finishOperation(const Result<QStringList> &result)
 {
     joinWorker();
     setBusy(false);
+    if (m_pendingPageLabelReport) {
+        m_pageLabelReport->setText(result ? *m_pendingPageLabelReport : QString());
+        m_pendingPageLabelReport.reset();
+    }
     if (!result) {
         showError(result.error());
         return;

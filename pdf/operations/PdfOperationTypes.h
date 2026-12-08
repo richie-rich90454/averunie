@@ -10,6 +10,7 @@
 #include <algorithm>
 
 #include "core/errors/Result.h"
+#include "pdf/attachments/PageLabels.h"
 
 namespace averunie {
 
@@ -25,7 +26,8 @@ enum class PageOperation
     Duplicate,
     InsertBlank,
     Reverse,
-    Crop
+    Crop,
+    PageLabels
 };
 
 [[nodiscard]] inline QString pageOperationName(PageOperation operation)
@@ -51,6 +53,8 @@ enum class PageOperation
         return QStringLiteral("Reverse pages");
     case PageOperation::Crop:
         return QStringLiteral("Crop pages");
+    case PageOperation::PageLabels:
+        return QStringLiteral("Change page labels");
     }
     return QStringLiteral("Unknown operation");
 }
@@ -78,6 +82,8 @@ enum class PageOperation
         return QStringLiteral("Reverse the order of the selected pages.");
     case PageOperation::Crop:
         return QStringLiteral("Trim margins from the selected pages.");
+    case PageOperation::PageLabels:
+        return QStringLiteral("Set the page labels (the numbers and prefixes readers show) without changing the pages.");
     }
     return QString();
 }
@@ -97,6 +103,7 @@ enum class PageOperation
     case PageOperation::Split:
     case PageOperation::Reorder:
     case PageOperation::InsertBlank:
+    case PageOperation::PageLabels:
         return false;
     }
     return false;
@@ -613,6 +620,138 @@ struct CropRequest
                         QStringLiteral("Set at least one margin greater than zero."));
         }
         return {};
+    }
+};
+
+/// The numbering applied from the first page: style, prefix and start number.
+struct PageLabelScheme
+{
+    PageLabelStyle style = PageLabelStyle::Decimal;
+    QString prefix;
+    /// The number shown on the first page.
+    int startNumber = 1;
+
+    [[nodiscard]] Status validate() const
+    {
+        if (style == PageLabelStyle::None && prefix.isEmpty()) {
+            return fail(QStringLiteral("The label scheme is empty"),
+                        QStringLiteral("Choose a numbering style or enter a prefix."));
+        }
+        if (startNumber < 1) {
+            return fail(QStringLiteral("Invalid start number"),
+                        QStringLiteral("The start number must be at least 1."));
+        }
+        if (prefix.size() > 512) {
+            return fail(QStringLiteral("The prefix is too long"),
+                        QStringLiteral("Keep the prefix under 512 characters."));
+        }
+        if (prefix != prefix.trimmed()) {
+            return fail(QStringLiteral("The prefix starts or ends with whitespace"),
+                        QStringLiteral("PDF readers trim it, so it would not read back as typed. Use a visible separator such as \"-\" instead."));
+        }
+        return {};
+    }
+
+    [[nodiscard]] PageLabelRange toRange(int startPageIndex) const
+    {
+        PageLabelRange range;
+        range.startPageIndex = startPageIndex;
+        range.style = style;
+        range.prefix = prefix;
+        range.startNumber = startNumber;
+        return range;
+    }
+};
+
+/// Writes a /PageLabels number tree to a new copy of the document.
+struct SetPageLabelsRequest
+{
+    QString inputPath;
+    QString outputPath;
+    /// Password for an encrypted document. It is never logged or stored.
+    QString password;
+    PageLabelScheme scheme;
+    /// Per-range overrides. The indices are zero-based and must be unique.
+    QVector<PageLabelRange> overrides;
+
+    [[nodiscard]] Status validate() const
+    {
+        if (const Status status = pdf_detail::validateSingleFile(inputPath, outputPath); !status) {
+            return status;
+        }
+        if (const Status status = scheme.validate(); !status) {
+            return status;
+        }
+        QSet<int> seen;
+        for (const PageLabelRange &range : overrides) {
+            if (range.startPageIndex < 0) {
+                return fail(QStringLiteral("Invalid label range"),
+                            QStringLiteral("A label range starts before the first page."));
+            }
+            if (seen.contains(range.startPageIndex)) {
+                return fail(QStringLiteral("Duplicate label range"),
+                            QStringLiteral("Two ranges start at page %1.")
+                                .arg(range.startPageIndex + 1));
+            }
+            seen.insert(range.startPageIndex);
+            if (range.startNumber < 1) {
+                return fail(QStringLiteral("Invalid start number"),
+                            QStringLiteral("Every range needs a start number of at least 1."));
+            }
+            if (range.style == PageLabelStyle::None && range.prefix.isEmpty()) {
+                return fail(QStringLiteral("A label range is empty"),
+                            QStringLiteral("Range at page %1 needs a style or a prefix.")
+                                .arg(range.startPageIndex + 1));
+            }
+            if (range.prefix != range.prefix.trimmed()) {
+                return fail(QStringLiteral("A prefix starts or ends with whitespace"),
+                            QStringLiteral("Range at page %1: PDF readers trim it. Use a visible separator instead.")
+                                .arg(range.startPageIndex + 1));
+            }
+        }
+        return {};
+    }
+
+    [[nodiscard]] Status validateForPageCount(int pageCount) const
+    {
+        if (const Status status = validate(); !status) {
+            return status;
+        }
+        if (pageCount < 1) {
+            return fail(QStringLiteral("The PDF has no pages"),
+                        QStringLiteral("A page label scheme needs at least one page."));
+        }
+        for (const PageLabelRange &range : overrides) {
+            if (range.startPageIndex >= pageCount) {
+                return fail(QStringLiteral("A label range is out of bounds"),
+                            QStringLiteral("Range at page %1 does not exist; the document has %2 pages.")
+                                .arg(range.startPageIndex + 1)
+                                .arg(pageCount));
+            }
+        }
+        return {};
+    }
+
+    /// The scheme at page 1 plus the overrides, sorted and unique. An override
+    /// at page 1 replaces the base scheme.
+    [[nodiscard]] QVector<PageLabelRange> normalizedRanges() const
+    {
+        QVector<PageLabelRange> ranges = overrides;
+        bool baseReplaced = false;
+        for (const PageLabelRange &range : ranges) {
+            if (range.startPageIndex == 0) {
+                baseReplaced = true;
+                break;
+            }
+        }
+        if (!baseReplaced) {
+            ranges.append(scheme.toRange(0));
+        }
+        std::sort(ranges.begin(), ranges.end(),
+                  [](const PageLabelRange &left, const PageLabelRange &right) {
+                      return left.startPageIndex < right.startPageIndex;
+                  });
+        return ranges;
     }
 };
 

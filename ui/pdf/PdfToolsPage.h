@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <functional>
+#include <memory>
 #include <thread>
 
 #include "pdf/compression/CompressionSettings.h"
@@ -71,6 +72,7 @@ private:
     void updateCompressionControls();
     void updateMetadataControls();
     void updateSecurityControls();
+    void updatePageLabelControls();
     void updateSizeLabel();
 
     void runPageOperation();
@@ -84,6 +86,11 @@ private:
     void addRedactionRegion();
     void removeRedactionRegion();
     void refreshRedactionRegions();
+    void addPageLabelRange();
+    void removePageLabelRange();
+    void refreshPageLabelRanges();
+    void refreshPageLabelPreview();
+    [[nodiscard]] int pageLabelPageCount();
     void cancelCurrentWork();
 
     void startWorker(std::function<void()> work, bool cancelable = true);
@@ -126,6 +133,25 @@ private:
     QDoubleSpinBox *m_cropRight = nullptr;
     QDoubleSpinBox *m_cropBottom = nullptr;
     QPushButton *m_runOperation = nullptr;
+
+    // Page labels
+    QGroupBox *m_pageLabelBox = nullptr;
+    QLineEdit *m_pageLabelPrefix = nullptr;
+    QComboBox *m_pageLabelStyle = nullptr;
+    QSpinBox *m_pageLabelStartNumber = nullptr;
+    QSpinBox *m_pageLabelRangeStart = nullptr;
+    QComboBox *m_pageLabelRangeStyle = nullptr;
+    QLineEdit *m_pageLabelRangePrefix = nullptr;
+    QSpinBox *m_pageLabelRangeStartNumber = nullptr;
+    QPushButton *m_pageLabelAddRange = nullptr;
+    QPushButton *m_pageLabelRemoveRange = nullptr;
+    QListWidget *m_pageLabelRanges = nullptr;
+    QLabel *m_pageLabelPreview = nullptr;
+    QLabel *m_pageLabelReport = nullptr;
+    QVector<PageLabelRange> m_pageLabelOverrides;
+    QString m_pageLabelCountPath;
+    int m_pageLabelCount = -1;
+    std::shared_ptr<QString> m_pendingPageLabelReport;
 
     // Compression
     QLineEdit *m_compressInput = nullptr;

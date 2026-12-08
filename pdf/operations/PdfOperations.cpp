@@ -11,6 +11,8 @@
 #include <string>
 #include <vector>
 
+#include "pdf/attachments/PageLabels.h"
+
 #ifdef AVERUNIE_HAVE_QPDF
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
@@ -161,6 +163,51 @@ QString uniqueOutputPath(const QDir &directory, const QString &baseName, const Q
         ++counter;
     }
     return candidate;
+}
+
+int pageCountOf(QPDF &pdf)
+{
+    QPDFPageDocumentHelper helper(pdf);
+    return static_cast<int>(helper.getAllPages().size());
+}
+
+QPDFObjectHandle pageLabelDictionary(const PageLabelRange &range)
+{
+    QPDFObjectHandle dictionary = QPDFObjectHandle::newDictionary();
+    switch (range.style) {
+    case PageLabelStyle::Decimal:
+        dictionary.replaceKey("/S", QPDFObjectHandle::newName("/D"));
+        break;
+    case PageLabelStyle::RomanUppercase:
+        dictionary.replaceKey("/S", QPDFObjectHandle::newName("/R"));
+        break;
+    case PageLabelStyle::RomanLowercase:
+        dictionary.replaceKey("/S", QPDFObjectHandle::newName("/r"));
+        break;
+    case PageLabelStyle::LettersUppercase:
+        dictionary.replaceKey("/S", QPDFObjectHandle::newName("/A"));
+        break;
+    case PageLabelStyle::LettersLowercase:
+        dictionary.replaceKey("/S", QPDFObjectHandle::newName("/a"));
+        break;
+    case PageLabelStyle::None:
+        break;
+    }
+    if (!range.prefix.isEmpty()) {
+        dictionary.replaceKey("/P", QPDFObjectHandle::newUnicodeString(range.prefix.toStdString()));
+    }
+    if (range.startNumber != 1) {
+        dictionary.replaceKey("/St", QPDFObjectHandle::newInteger(range.startNumber));
+    }
+    return dictionary;
+}
+
+QString describeRange(const PageLabelRange &range)
+{
+    return QStringLiteral("page %1: %2%3 starting at %4")
+        .arg(range.startPageIndex + 1)
+        .arg(range.prefix, pageLabelStyleName(range.style))
+        .arg(range.startNumber);
 }
 
 #endif // AVERUNIE_HAVE_QPDF
@@ -723,6 +770,110 @@ Status PdfOperations::crop(const CropRequest &request)
             cropPage(page, request.margins);
         }
         writeOutput(output, request.outputPath);
+        return {};
+    });
+#endif
+}
+
+Status PdfOperations::setPageLabels(const SetPageLabelsRequest &request)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(request);
+    return qpdfUnavailable();
+#else
+    if (const Status status = request.validate(); !status) {
+        return status;
+    }
+    return guard<void>([this, &request]() -> Status {
+        if (!QFileInfo(request.inputPath).isFile()) {
+            return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
+        }
+        if (const Status status = ensureOutputFolder(request.outputPath); !status) {
+            return status;
+        }
+
+        QPDF source;
+        const std::string filename = request.inputPath.toStdString();
+        const std::string secret = request.password.toStdString();
+        source.processFile(filename.c_str(), secret.c_str());
+
+        const int total = pageCountOf(source);
+        if (const Status status = request.validateForPageCount(total); !status) {
+            return status;
+        }
+
+        const QVector<PageLabelRange> ranges = request.normalizedRanges();
+        QPDFObjectHandle numbers = QPDFObjectHandle::newArray();
+        for (const PageLabelRange &range : ranges) {
+            numbers.appendItem(QPDFObjectHandle::newInteger(range.startPageIndex));
+            numbers.appendItem(pageLabelDictionary(range));
+        }
+        QPDFObjectHandle labels = QPDFObjectHandle::newDictionary();
+        labels.replaceKey("/Nums", numbers);
+        source.getRoot().replaceKey("/PageLabels", source.makeIndirectObject(labels));
+
+        if (m_cancelRequested.load()) {
+            return canceled();
+        }
+        writeOutput(source, request.outputPath);
+
+        // Reopen the written file instead of trusting the writer.
+        QPDF check;
+        const std::string outputName = request.outputPath.toStdString();
+        check.processFile(outputName.c_str(), secret.c_str());
+        const int checkTotal = pageCountOf(check);
+        if (checkTotal != total) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("It has %1 pages instead of %2.").arg(checkTotal).arg(total));
+        }
+
+        // Read the labels back through the same reader the UI uses.
+        PageLabelRequest readRequest;
+        readRequest.path = request.outputPath;
+        readRequest.password = request.password;
+        const Result<PageLabelMapping> readBack = PageLabelReader::read(readRequest);
+        if (!readBack) {
+            return fail(QStringLiteral("The output did not validate"), readBack.error().toString());
+        }
+        if (!readBack->inspected) {
+            return fail(QStringLiteral("The output did not validate"),
+                        readBack->reason.isEmpty()
+                            ? QStringLiteral("The page labels could not be read back.")
+                            : readBack->reason);
+        }
+        if (readBack->ranges.size() != ranges.size()) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("Expected %1 label range(s) but read back %2.")
+                            .arg(ranges.size())
+                            .arg(readBack->ranges.size()));
+        }
+        for (int index = 0; index < ranges.size(); ++index) {
+            const PageLabelRange &expected = ranges.at(index);
+            const PageLabelRange &actual = readBack->ranges.at(index);
+            if (expected.startPageIndex != actual.startPageIndex
+                || expected.style != actual.style
+                || expected.prefix != actual.prefix
+                || expected.startNumber != actual.startNumber) {
+                return fail(QStringLiteral("The output did not validate"),
+                            QStringLiteral("Range %1 read back as %2.")
+                                .arg(describeRange(expected), describeRange(actual)));
+            }
+        }
+
+        PageLabelMapping expectedMapping;
+        expectedMapping.pageCount = total;
+        expectedMapping.inspected = true;
+        expectedMapping.ranges = ranges;
+        for (int page = 0; page < total; ++page) {
+            const QString expected = expectedMapping.labelForPage(page);
+            const QString actual = readBack->labelForPage(page);
+            if (expected != actual) {
+                return fail(QStringLiteral("The output did not validate"),
+                            QStringLiteral("Page %1 reads \"%2\" but \"%3\" was expected.")
+                                .arg(page + 1)
+                                .arg(actual, expected));
+            }
+        }
         return {};
     });
 #endif

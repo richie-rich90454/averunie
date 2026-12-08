@@ -35,6 +35,7 @@ public:
     [[nodiscard]] Status insertBlank(const InsertBlankRequest &request);
     [[nodiscard]] Status reverse(const ReverseRequest &request);
     [[nodiscard]] Status crop(const CropRequest &request);
+    [[nodiscard]] Status setPageLabels(const SetPageLabelsRequest &request);
 
     /// Cooperative cancellation. It is honored between pages and before the
     /// output is written; qpdf's final write cannot be interrupted.
