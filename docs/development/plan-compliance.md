@@ -587,3 +587,20 @@ not a defect in Averunie's adapter. Classification:
   ONNX Runtime package (or official prebuilt) is available.
 - Licensed ONNX model pack: **environment-limited**; no pack is available and
   none may be shipped without a license review.
+
+### ONNX Release validation
+
+The Debug failure above is an ONNX debug-only registry consistency assertion
+under static dead-stripping. The same synthetic-model test built and ran in
+Release (`build/onnx-release`) and passed 3/3:
+
+```
+[       OK ] OnnxRuntimeSession.LoadsAndRunsASyntheticModel (86 ms)
+[       OK ] OnnxRuntimeSession.DecodesRealModelOutputThroughTheProviderContract (8 ms)
+[       OK ] OnnxRuntimeSession.RejectsAMissingModel (0 ms)
+[  PASSED  ] 3 tests.
+```
+
+The release ONNX test executable is 23.9 MB, so ONNX Runtime is enabled in the
+`windows-release` preset while remaining off in Debug. The provider still has
+no licensed model pack; that remains the only ONNX gap.

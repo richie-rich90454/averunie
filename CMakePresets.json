@@ -19,7 +19,8 @@
         "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "cl",
         "CMAKE_CXX_COMPILER": "cl",
-        "AVERUNIE_BUILD_TESTS": "OFF"
+        "AVERUNIE_BUILD_TESTS": "OFF",
+        "AVERUNIE_ENABLE_ONNX": "ON"
       }
     },
     {
