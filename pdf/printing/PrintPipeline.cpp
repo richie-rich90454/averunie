@@ -3,6 +3,7 @@
 #include <QFileInfo>
 #include <QPageLayout>
 #include <QPainter>
+#include <QPdfWriter>
 #include <QPrinter>
 #include <QTextDocument>
 
@@ -130,8 +131,13 @@ Result<QList<int>> PrintPipeline::parsePageRanges(const QString &ranges, int pag
     return pages;
 }
 
-PrintResult PrintPipeline::printPdf(const QString &pdfPath, QPrinter &printer,
-                                    std::stop_token stopToken)
+namespace {
+
+/// Renders selected PDF pages onto any paged paint device. The caller owns the
+/// device configuration; this only writes pages and reports the counts.
+PrintResult renderPdfDocument(const QString &pdfPath, QPagedPaintDevice &device,
+                              const QRectF &printable, const PrintOptions &options,
+                              std::stop_token stopToken)
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
     QPdfDocument document;
@@ -146,7 +152,7 @@ PrintResult PrintPipeline::printPdf(const QString &pdfPath, QPrinter &printer,
         return fail(ErrorCode::InvalidDocument, QStringLiteral("The PDF has no pages"), pdfPath);
     }
 
-    const Result<QList<int>> parsed = parsePageRanges(m_options.pageRanges, pageCount);
+    const Result<QList<int>> parsed = PrintPipeline::parsePageRanges(options.pageRanges, pageCount);
     if (!parsed) {
         return std::unexpected(parsed.error());
     }
@@ -157,17 +163,17 @@ PrintResult PrintPipeline::printPdf(const QString &pdfPath, QPrinter &printer,
     if (stopToken.stop_requested()) {
         return cancelled();
     }
-
-    applyLayout(printer, m_options);
-
-    QPainter painter;
-    if (!painter.begin(&printer)) {
-        return fail(ErrorCode::General, QStringLiteral("Could not start the print job"),
-                    printer.printerName());
+    if (printable.isEmpty()) {
+        return fail(ErrorCode::General, QStringLiteral("The device has no printable area"));
     }
 
-    const int rotation = normalizedRotation(m_options.rotationDegrees);
-    PageCache cache(m_options.cacheBudgetBytes);
+    QPainter painter;
+    if (!painter.begin(&device)) {
+        return fail(ErrorCode::General, QStringLiteral("Could not start the print job"));
+    }
+
+    const int rotation = normalizedRotation(options.rotationDegrees);
+    PageCache cache(options.cacheBudgetBytes);
     int pagesPrinted = 0;
 
     for (const int page : pages) {
@@ -175,17 +181,10 @@ PrintResult PrintPipeline::printPdf(const QString &pdfPath, QPrinter &printer,
             painter.end();
             return cancelled();
         }
-        if (pagesPrinted > 0 && !printer.newPage()) {
+        if (pagesPrinted > 0 && !device.newPage()) {
             painter.end();
             return fail(ErrorCode::General, QStringLiteral("Could not start a new printed page"),
                         QString::number(pagesPrinted + 1));
-        }
-
-        const QRectF printable = printer.pageRect(QPrinter::DevicePixel);
-        if (printable.isEmpty()) {
-            painter.end();
-            return fail(ErrorCode::General, QStringLiteral("The printer has no printable area"),
-                        printer.printerName());
         }
 
         QSizeF pageSize = document.pagePointSize(page);
@@ -202,10 +201,10 @@ PrintResult PrintPipeline::printPdf(const QString &pdfPath, QPrinter &printer,
                                       printable.height() / pageSize.height());
         QSize target(std::max(1, qRound(pageSize.width() * scale)),
                      std::max(1, qRound(pageSize.height() * scale)));
-        if (m_options.maxRenderDimension > 0
-            && (target.width() > m_options.maxRenderDimension
-                || target.height() > m_options.maxRenderDimension)) {
-            target.scale(QSize(m_options.maxRenderDimension, m_options.maxRenderDimension),
+        if (options.maxRenderDimension > 0
+            && (target.width() > options.maxRenderDimension
+                || target.height() > options.maxRenderDimension)) {
+            target.scale(QSize(options.maxRenderDimension, options.maxRenderDimension),
                          Qt::KeepAspectRatio);
         }
 
@@ -241,14 +240,34 @@ PrintResult PrintPipeline::printPdf(const QString &pdfPath, QPrinter &printer,
     }
 
     painter.end();
-    return finishJob(printer, pageCount, pagesPrinted);
+    return PrintOutcome{QString(), pageCount, pagesPrinted};
 #else
     Q_UNUSED(pdfPath);
-    Q_UNUSED(printer);
+    Q_UNUSED(device);
+    Q_UNUSED(printable);
+    Q_UNUSED(options);
     Q_UNUSED(stopToken);
     return fail(ErrorCode::UnsupportedFormat, QStringLiteral("PDF printing is unavailable"),
                 QStringLiteral("This build was configured without Qt PDF."));
 #endif
+}
+
+} // namespace
+
+PrintResult PrintPipeline::printPdf(const QString &pdfPath, QPrinter &printer,
+                                    std::stop_token stopToken)
+{
+    applyLayout(printer, m_options);
+    const QRectF printable = printer.pageRect(QPrinter::DevicePixel);
+    if (printable.isEmpty()) {
+        return fail(ErrorCode::General, QStringLiteral("The printer has no printable area"),
+                    printer.printerName());
+    }
+    PrintResult result = renderPdfDocument(pdfPath, printer, printable, m_options, stopToken);
+    if (!result) {
+        return result;
+    }
+    return finishJob(printer, result->pageCount, result->pagesPrinted);
 }
 
 PrintResult PrintPipeline::printPdfToFile(const QString &pdfPath, const QString &outputPath,
@@ -258,10 +277,25 @@ PrintResult PrintPipeline::printPdfToFile(const QString &pdfPath, const QString 
         return fail(ErrorCode::General, QStringLiteral("No output path was given"));
     }
 
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setOutputFileName(outputPath);
-    return printPdf(pdfPath, printer, stopToken);
+    // QPdfWriter never contacts the printing subsystem, so exporting a PDF
+    // cannot wait on a printer or pop up a connection dialog.
+    QPdfWriter writer(outputPath);
+    writer.setPageSize(m_options.pageSize);
+    writer.setPageMargins(m_options.margins, QPageLayout::Point);
+    writer.setResolution(300);
+    const QRectF printable = writer.pageLayout().paintRectPixels(writer.resolution());
+
+    PrintResult result = renderPdfDocument(pdfPath, writer, printable, m_options, stopToken);
+    if (!result) {
+        return result;
+    }
+    const QFileInfo info(outputPath);
+    if (!info.exists() || info.size() <= 0) {
+        return fail(ErrorCode::General, QStringLiteral("The PDF output was not written"),
+                    outputPath);
+    }
+    result->outputPath = outputPath;
+    return result;
 }
 
 PrintResult PrintPipeline::printText(const QTextDocument &document, QPrinter &printer,
@@ -301,11 +335,30 @@ PrintResult PrintPipeline::printTextToFile(const QTextDocument &document,
     if (outputPath.isEmpty()) {
         return fail(ErrorCode::General, QStringLiteral("No output path was given"));
     }
+    if (stopToken.stop_requested()) {
+        return cancelled();
+    }
 
-    QPrinter printer(QPrinter::HighResolution);
-    printer.setOutputFormat(QPrinter::PdfFormat);
-    printer.setOutputFileName(outputPath);
-    return printText(document, printer, stopToken);
+    // QPdfWriter keeps text export entirely inside the PDF engine, with no
+    // printer discovery or spooler interaction.
+    QPdfWriter writer(outputPath);
+    writer.setPageSize(m_options.pageSize);
+    writer.setPageMargins(m_options.margins, QPageLayout::Point);
+
+    std::unique_ptr<QTextDocument> layout(document.clone());
+    if (!layout) {
+        return fail(ErrorCode::General, QStringLiteral("Could not lay out the text"));
+    }
+    layout->setPageSize(writer.pageLayout().paintRectPixels(writer.resolution()).size());
+    const int pageCount = qMax(1, layout->pageCount());
+    layout->print(&writer);
+
+    const QFileInfo info(outputPath);
+    if (!info.exists() || info.size() <= 0) {
+        return fail(ErrorCode::General, QStringLiteral("The text output was not written"),
+                    outputPath);
+    }
+    return PrintOutcome{outputPath, pageCount, pageCount};
 }
 
 } // namespace averunie
