@@ -1,12 +1,25 @@
 #include <QApplication>
 #include <QCommandLineParser>
 #include <QIcon>
+#include <QString>
+
+#include <cstdio>
 
 #include "app/bootstrap/Application.h"
 #include "app/bootstrap/ApplicationOptions.h"
 
 int main(int argc, char *argv[])
 {
+    // Handle --version before creating the GUI application: Qt's parser would
+    // otherwise show a message box that waits for a click instead of exiting.
+    for (int index = 1; index < argc; ++index) {
+        const QString argument = QString::fromLocal8Bit(argv[index]);
+        if (argument == QStringLiteral("--version") || argument == QStringLiteral("-v")) {
+            std::fputs("Averunie " AVERUNIE_VERSION "\n", stdout);
+            return 0;
+        }
+    }
+
     QApplication qtApplication(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("Averunie"));
     QCoreApplication::setOrganizationDomain(QStringLiteral("averunie.org"));
