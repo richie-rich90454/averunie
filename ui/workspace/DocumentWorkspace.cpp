@@ -607,6 +607,10 @@ void DocumentWorkspace::buildUi()
     m_searchModel = new QPdfSearchModel(this);
     m_searchModel->setDocument(m_pdfDocument);
     m_pdfView->setSearchModel(m_searchModel);
+    // The search model counts matches asynchronously, so the status text must
+    // follow countChanged instead of being computed once when text changes.
+    connect(m_searchModel, &QPdfSearchModel::countChanged, this,
+            &DocumentWorkspace::refreshSearchStatus);
     connect(m_pdfView->pageNavigator(), &QPdfPageNavigator::currentPageChanged, this,
             &DocumentWorkspace::handlePageChange);
     m_viewerStack->addWidget(m_pdfView);
@@ -629,6 +633,8 @@ void DocumentWorkspace::buildUi()
 #endif
 
     m_inspector = new QTabWidget(splitter);
+    m_inspector->setObjectName(QStringLiteral("documentInspector"));
+    m_inspector->setAccessibleName(QStringLiteral("Document inspector"));
     m_inspector->setMinimumWidth(250);
 
     m_detailsView = new QTextBrowser(m_inspector);
@@ -679,6 +685,7 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
         return m_pageLabels.inspected ? m_pageLabels.pageForLabel(label) : -1;
     };
     m_pageSpin = pageSpin;
+    m_pageSpin->setObjectName(QStringLiteral("documentPageSpin"));
     m_pageSpin->setMinimum(1);
     m_pageSpin->setMaximum(1);
     m_pageSpin->setFixedWidth(64);
@@ -714,11 +721,13 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     m_layoutSelector->addItem(QStringLiteral("Two pages"), QStringLiteral("spread"));
 
     m_searchField = new QLineEdit(container);
+    m_searchField->setObjectName(QStringLiteral("documentSearchField"));
     m_searchField->setPlaceholderText(QStringLiteral("Search in document"));
     m_searchField->setAccessibleName(QStringLiteral("Search in document"));
     m_searchField->setClearButtonEnabled(true);
     m_searchField->setMaximumWidth(260);
     m_searchStatus = makeSubtleLabel(container);
+    m_searchStatus->setObjectName(QStringLiteral("documentSearchStatus"));
     auto *findPreviousButton = makeToolButton(QStringLiteral("\u2191"), QStringLiteral("Previous match"), container);
     auto *findNextButton = makeToolButton(QStringLiteral("\u2193"), QStringLiteral("Next match"), container);
 
@@ -2015,15 +2024,28 @@ void DocumentWorkspace::setSearchText(const QString &text)
 #ifdef AVERUNIE_HAVE_QT_PDF
     if (isPdf() && m_searchModel != nullptr) {
         m_searchModel->setSearchString(text);
-        const int matches = m_searchModel->count();
-        m_searchStatus->setText(text.isEmpty()
-            ? QString()
-            : QStringLiteral("%1 match%2").arg(matches).arg(matches == 1 ? QString() : QStringLiteral("es")));
+        refreshSearchStatus();
     } else
 #endif
     {
         m_searchStatus->clear();
     }
+}
+
+void DocumentWorkspace::refreshSearchStatus()
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    const int matches = m_searchModel != nullptr ? m_searchModel->count() : 0;
+#else
+    const int matches = 0;
+#endif
+    if (m_searchStatus == nullptr || m_searchField == nullptr) {
+        return;
+    }
+    const QString text = m_searchField->text();
+    m_searchStatus->setText(text.isEmpty()
+        ? QString()
+        : QStringLiteral("%1 match%2").arg(matches).arg(matches == 1 ? QString() : QStringLiteral("es")));
 }
 
 void DocumentWorkspace::findNext()

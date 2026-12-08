@@ -109,6 +109,7 @@ private:
     void handlePageChange(int page);
     void applyLayoutMode();
     void releasePdfViews();
+    void refreshSearchStatus();
     int pdfSearchIndex() const;
     void setPdfSearchIndex(int index);
     void displayPdf(const Document &document);
