@@ -7,6 +7,7 @@ add_library(averunie_processing STATIC
     ocr/SearchablePdfWriter.cpp
     ocr/LanguagePacks.cpp
     ocr/OcrCorrection.cpp
+    ocr/OnnxOcrProvider.cpp
     export/DocumentExporter.cpp
 )
 
