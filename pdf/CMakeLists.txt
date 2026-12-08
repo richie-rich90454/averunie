@@ -11,6 +11,7 @@ add_library(averunie_pdf STATIC
     accessibility/PdfRemediationWriter.cpp
     forms/PdfFormInspector.cpp
     security/SignatureInspector.cpp
+    security/SignatureVerifier.cpp
     security/PdfEncryption.cpp
     annotations/PdfAnnotationInspector.cpp
     annotations/PdfAnnotationWriter.cpp
@@ -40,4 +41,13 @@ if(Qt6PrintSupport_FOUND)
     target_sources(averunie_pdf PRIVATE printing/PrintPipeline.cpp)
     target_link_libraries(averunie_pdf PUBLIC Qt6::PrintSupport)
     target_compile_definitions(averunie_pdf PUBLIC AVERUNIE_HAVE_PRINTSUPPORT)
+endif()
+
+find_package(OpenSSL QUIET)
+if(OpenSSL_FOUND)
+    target_link_libraries(averunie_pdf PUBLIC OpenSSL::Crypto)
+    target_compile_definitions(averunie_pdf PUBLIC AVERUNIE_HAVE_OPENSSL)
+    if(WIN32)
+        target_link_libraries(averunie_pdf PUBLIC crypt32 ws2_32)
+    endif()
 endif()
