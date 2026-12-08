@@ -38,3 +38,10 @@ target_link_libraries(averunie_large_document_benchmark
 if(WIN32)
     target_link_libraries(averunie_large_document_benchmark PRIVATE psapi)
 endif()
+
+find_package(benchmark CONFIG QUIET)
+if(benchmark_FOUND)
+    add_executable(averunie_google_benchmarks GoogleBenchmarkMain.cpp)
+    target_link_libraries(averunie_google_benchmarks
+        PRIVATE averunie_pdf averunie_document Qt6::Core Qt6::Gui benchmark::benchmark)
+endif()
