@@ -144,21 +144,11 @@ if(AVERUNIE_ENABLE_ONNX)
     if(onnxruntime_FOUND AND TARGET onnxruntime::onnxruntime)
         set(AVERUNIE_HAVE_ONNXRUNTIME ON)
         add_library(averunie_onnxruntime INTERFACE)
-        # ONNX Runtime already contains its own ONNX schema implementation.
-        # Linking vcpkg's separate ONNX schema library registers every operator
-        # twice and aborts at model load, so keep only the proto messages.
-        find_package(nlohmann_json CONFIG QUIET)
-        get_target_property(_averunie_onnx_links onnxruntime::onnxruntime
-                            INTERFACE_LINK_LIBRARIES)
-        string(REPLACE "ONNX::onnx;" "" _averunie_onnx_links "${_averunie_onnx_links}")
-        string(REPLACE ";ONNX::onnx" "" _averunie_onnx_links "${_averunie_onnx_links}")
-        if(TARGET nlohmann_json::nlohmann_json)
-            string(REPLACE "nlohmann_json::nlohmann_json_proto"
-                           "nlohmann_json::nlohmann_json" _averunie_onnx_links
-                   "${_averunie_onnx_links}")
-        endif()
-        target_link_libraries(averunie_onnxruntime INTERFACE ${_averunie_onnx_links})
-        unset(_averunie_onnx_links)
+        # The ONNX Runtime static package requires the vcpkg ONNX schema
+        # library for symbols its own archive does not provide. In Debug that
+        # combination trips an ONNX debug-only registry assertion when a model
+        # is loaded, so ONNX is enabled for the Release configuration only.
+        target_link_libraries(averunie_onnxruntime INTERFACE onnxruntime::onnxruntime)
         get_filename_component(_averunie_onnx_prefix "${onnxruntime_DIR}/../.." ABSOLUTE)
         target_include_directories(averunie_onnxruntime INTERFACE
             "${_averunie_onnx_prefix}/include/onnxruntime")
