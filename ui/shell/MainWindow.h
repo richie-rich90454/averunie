@@ -97,6 +97,7 @@ private:
     void openSearch();
     void activateSearchResult(const QString &path, int pageIndex);
     void indexDocumentInBackground(const Document &document);
+    void cancelRunningOperation();
     [[nodiscard]] bool openFolderPath(const QString &path);
 
     void updateDocumentTabVisibility();

@@ -39,6 +39,11 @@ public:
     void setDocument(const Document &document);
     void clear();
 
+    /// True while a recognition worker is running.
+    [[nodiscard]] bool isRecognitionRunning() const { return m_running; }
+    /// Asks the running recognition to stop after the current page.
+    void cancelRecognition();
+
 private:
     void buildUi();
     void refreshEngineState();
@@ -47,7 +52,6 @@ private:
     void updateRunButton();
     void setRunning(bool running);
     void startRecognition();
-    void cancelRecognition();
     void finishRecognition();
     void exportText();
     void exportSearchablePdf();

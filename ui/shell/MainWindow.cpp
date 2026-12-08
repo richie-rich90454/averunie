@@ -295,7 +295,6 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
     QDir().mkpath(AppPaths::dataDirectory());
     m_searchService = std::make_unique<SearchService>(m_searchDatabasePath);
     (void)m_searchService->open();
-    m_workerService = new ProcessingWorkerService(QString(), this);
     m_sessionService = std::make_unique<SessionService>(m_settings);
 
     auto *central = new QWidget(this);
@@ -532,6 +531,7 @@ void MainWindow::createMenus()
     goMenu->addSeparator();
     QAction *ocrAction = goMenu->addAction(QStringLiteral("Text recognition workspace"));
     QAction *batchAction = goMenu->addAction(QStringLiteral("Batch workspace"));
+    QAction *cancelAction = goMenu->addAction(QStringLiteral("Cancel operation"));
     QAction *settingsAction = goMenu->addAction(QStringLiteral("Settings"));
 
     catalog.registerAction(QStringLiteral("nextPage"), nextPageAction);
@@ -542,6 +542,7 @@ void MainWindow::createMenus()
     catalog.registerAction(QStringLiteral("fitPage"), fitPageAction);
     catalog.registerAction(QStringLiteral("startOcr"), ocrAction);
     catalog.registerAction(QStringLiteral("startBatch"), batchAction);
+    catalog.registerAction(QStringLiteral("cancelOperation"), cancelAction);
     catalog.registerAction(QStringLiteral("settings"), settingsAction);
 
     connect(nextPageAction, &QAction::triggered, m_workspace, &DocumentWorkspace::nextPage);
@@ -552,6 +553,7 @@ void MainWindow::createMenus()
     connect(fitPageAction, &QAction::triggered, m_workspace, &DocumentWorkspace::fitPage);
     connect(ocrAction, &QAction::triggered, this, [this]() { showSection(Section::Ocr); });
     connect(batchAction, &QAction::triggered, this, [this]() { showSection(Section::Batch); });
+    connect(cancelAction, &QAction::triggered, this, &MainWindow::cancelRunningOperation);
     connect(settingsAction, &QAction::triggered, this, [this]() { showSection(Section::Settings); });
 
     QMenu *helpMenu = menuBar()->addMenu(QStringLiteral("Help"));
@@ -657,6 +659,19 @@ void MainWindow::openSearch()
     m_searchDock->show();
     m_searchDock->raise();
     m_searchPanel->focusSearch();
+}
+
+void MainWindow::cancelRunningOperation()
+{
+    if (m_batchPage->scheduler()->isRunning()) {
+        m_batchPage->scheduler()->cancel();
+        m_statusLabel->setText(QStringLiteral("Cancelling the running batch operation\u2026"));
+        return;
+    }
+    if (m_ocrPage->isRecognitionRunning()) {
+        m_ocrPage->cancelRecognition();
+        m_statusLabel->setText(QStringLiteral("Cancelling text recognition\u2026"));
+    }
 }
 
 void MainWindow::activateSearchResult(const QString &path, int pageIndex)
