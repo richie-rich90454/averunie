@@ -2,6 +2,7 @@
 
 #include <QDate>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -37,8 +38,8 @@ Document makeDocument()
     document.metadata.subject = QStringLiteral("Export tests");
     document.metadata.keywords = QStringLiteral("export, test");
     document.metadata.language = QStringLiteral("en");
-    document.metadata.created = QDateTime(QDate(2024, 5, 1), QTime(10, 30), Qt::UTC);
-    document.metadata.modified = QDateTime(QDate(2024, 5, 2), QTime(11, 45), Qt::UTC);
+    document.metadata.created = QDateTime(QDate(2024, 5, 1), QTime(10, 30), QTimeZone::UTC);
+    document.metadata.modified = QDateTime(QDate(2024, 5, 2), QTime(11, 45), QTimeZone::UTC);
     document.metadata.pageCount = 1;
 
     Page page;
@@ -232,3 +233,4 @@ TEST(ExportTest, JsonMetadataRoundTrips)
 }
 
 } // namespace averunie
+

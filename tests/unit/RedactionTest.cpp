@@ -53,10 +53,10 @@ bool writeTestPdf(const QString &path)
     // The offscreen platform has no font database on Windows, and without a
     // font QPdfWriter produces a page without text. Register one system font.
     if (QFontDatabase::families().isEmpty()) {
-        for (const QString &path : {QStringLiteral("C:/Windows/Fonts/arial.ttf"),
+        for (const QString &fontPath : {QStringLiteral("C:/Windows/Fonts/arial.ttf"),
                                     QStringLiteral("C:/Windows/Fonts/segoeui.ttf"),
                                     QStringLiteral("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")}) {
-            if (QFileInfo::exists(path) && QFontDatabase::addApplicationFont(path) >= 0) {
+            if (QFileInfo::exists(fontPath) && QFontDatabase::addApplicationFont(fontPath) >= 0) {
                 break;
             }
         }
@@ -252,3 +252,4 @@ int main(int argc, char **argv)
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+

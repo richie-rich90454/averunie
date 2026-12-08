@@ -3,6 +3,7 @@
 #include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
+#include <QTimeZone>
 #include <QFileInfo>
 #include <QStringList>
 #include <QTime>
@@ -119,7 +120,7 @@ TEST_F(TestDatabase, JobRecordsAndUpdates)
     extract.outputPath = filePath(QStringLiteral("output.txt"));
     extract.status = QStringLiteral("running");
     extract.details = QStringLiteral("started");
-    extract.createdAt = QDateTime(QDate(2026, 1, 2), QTime(3, 4, 5), Qt::UTC);
+    extract.createdAt = QDateTime(QDate(2026, 1, 2), QTime(3, 4, 5), QTimeZone::UTC);
 
     JobRecord ocr;
     ocr.kind = QStringLiteral("ocr");
@@ -324,3 +325,4 @@ int main(int argc, char **argv)
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();
 }
+
