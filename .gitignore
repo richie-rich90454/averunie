@@ -153,3 +153,7 @@ third_party/downloads/
 
 dist/
 
+
+# Dependency helper scripts are source, not build output.
+!tools/deps/
+!tools/deps/**
