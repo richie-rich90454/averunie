@@ -91,6 +91,11 @@ public:
     [[nodiscard]] static Result<std::unique_ptr<OnnxOcrProvider>> createFromModelPack(
         const QString &directory);
 
+    /// Opens a bare ONNX Runtime session for a model file. Exposed so the
+    /// runtime adapter can be validated independently of the OCR contract.
+    [[nodiscard]] static Result<std::unique_ptr<OnnxInferenceSession>> createSession(
+        const QString &modelPath);
+
     /// Letterboxes the image to the model input, converts it to grayscale, and
     /// normalizes it into a [1, C, H, W] (or [1, H, W] for one channel) tensor.
     [[nodiscard]] static Result<OnnxTensor> preprocessImage(const QImage &image,

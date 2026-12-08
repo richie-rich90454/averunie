@@ -292,6 +292,27 @@ Result<std::unique_ptr<OnnxOcrProvider>> OnnxOcrProvider::createFromModelPack(
 #endif
 }
 
+Result<std::unique_ptr<OnnxInferenceSession>> OnnxOcrProvider::createSession(
+    const QString &modelPath)
+{
+#ifdef AVERUNIE_HAVE_ONNXRUNTIME
+    if (!QFileInfo::exists(modelPath)) {
+        return fail(ErrorCode::FileNotFound, QStringLiteral("The ONNX model was not found"),
+                    modelPath);
+    }
+    auto session = std::make_unique<OrtInferenceSession>(modelPath);
+    if (!session->isValid()) {
+        return fail(ErrorCode::ExternalToolUnavailable,
+                    QStringLiteral("The ONNX model could not be loaded"), session->errorString());
+    }
+    return std::unique_ptr<OnnxInferenceSession>(std::move(session));
+#else
+    Q_UNUSED(modelPath);
+    return fail(ErrorCode::ExternalToolUnavailable,
+                QStringLiteral("ONNX Runtime is not available in this build."));
+#endif
+}
+
 Result<OnnxTensor> OnnxOcrProvider::preprocessImage(const QImage &image,
                                                     const OnnxModelPack &pack)
 {
