@@ -166,6 +166,10 @@ if ($windeployqt) {
         $exe = Join-Path $Dest $artifact.Name
         Invoke-Native $windeployqt @(
             '--release', '--no-translations', '--no-compiler-runtime',
+            # Qt6Pdf.dll imports Qt6Network.dll, but Averunie never opens a
+            # connection: skip the TLS backends and the network-information
+            # plugin that are only loaded on demand.
+            '--skip-plugin-types', 'tls,networkinformation',
             '--dir', $Dest, $exe
         )
     }

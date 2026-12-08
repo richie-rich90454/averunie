@@ -50,6 +50,10 @@ find_package(Qt6 6.12 REQUIRED COMPONENTS Core Gui Widgets)
 qt_standard_project_setup(REQUIRES 6.12)
 
 find_package(Qt6 QUIET COMPONENTS Pdf PdfWidgets PrintSupport Svg Test)
+# On Windows Qt6Pdf.dll imports Qt6Network.dll, so windeployqt ships the Qt
+# Network runtime with the portable package even though no first-party code
+# uses it. The packaging script drops the TLS and network-information plugins
+# that Qt Network can load on demand; Averunie never requests them.
 if(Qt6Pdf_FOUND)
     set(AVERUNIE_HAVE_QT_PDF ON)
 else()
