@@ -649,6 +649,130 @@ TEST(BatchOperationProcessorTest, SearchablePdfReportsAnUnavailableOcrEngine)
     EXPECT_TRUE(!output.exists() || output.entryList(QDir::Files).isEmpty());
 }
 
+TEST(BatchOperationProcessorTest, WorkerOcrSuccessSkipsTheInProcessEngine)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString input = directory.filePath(QStringLiteral("scan.pdf"));
+    ASSERT_TRUE(writeFile(input, "%PDF-1.4\n"));
+    const QString outputDirectory = directory.filePath(QStringLiteral("out"));
+
+    auto engine = std::make_shared<SlowPageEngine>(3, 0);
+    BatchOperationProcessor::Options options;
+    options.pageEngine = engine;
+
+    QString workerOperation;
+    QString workerLanguage;
+    int workerDpi = 0;
+    int workerCalls = 0;
+    options.workerOcr = [&](const QString &operationId, const QString &,
+                           const QString &outputPath, int dpi, const QString &language,
+                           BatchScheduler::ProgressCallback progress,
+                           std::stop_token) -> Result<QString> {
+        ++workerCalls;
+        workerOperation = operationId;
+        workerLanguage = language;
+        workerDpi = dpi;
+        if (progress) {
+            progress(50);
+        }
+        if (!writeFile(outputPath, "worker text\n")) {
+            return fail(QStringLiteral("could not write the worker output"));
+        }
+        return outputPath;
+    };
+
+    BatchScheduler::Processor processor = BatchOperationProcessor::create(
+        QStringLiteral("ocr-to-text"), outputDirectory, options);
+    QVector<int> progressValues;
+    BatchItem item = itemFor(input, QStringLiteral("ocr-to-text"));
+    const Result<QString> result = processor(
+        item, [&progressValues](int value) { progressValues.append(value); }, std::stop_token{});
+
+    ASSERT_TRUE(result.has_value()) << result.error().toString().toStdString();
+    EXPECT_EQ(workerCalls, 1);
+    EXPECT_EQ(workerOperation, QStringLiteral("ocr-to-text"));
+    EXPECT_EQ(workerDpi, options.renderDpi);
+    EXPECT_EQ(workerLanguage, options.ocr.language);
+    EXPECT_EQ(engine->processed(), 0);
+    EXPECT_EQ(QString::fromUtf8(readFile(result.value())), QStringLiteral("worker text\n"));
+    ASSERT_FALSE(progressValues.isEmpty());
+    EXPECT_EQ(progressValues.last(), 100);
+}
+
+TEST(BatchOperationProcessorTest, WorkerOcrFailureFallsBackToTheInProcessEngine)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString input = directory.filePath(QStringLiteral("scan.pdf"));
+    ASSERT_TRUE(writeFile(input, "%PDF-1.4\n"));
+    const QString outputDirectory = directory.filePath(QStringLiteral("out"));
+
+    auto engine = std::make_shared<SlowPageEngine>(2, 0);
+    BatchOperationProcessor::Options options;
+    options.pageEngine = engine;
+
+    int workerCalls = 0;
+    options.workerOcr = [&](const QString &, const QString &, const QString &outputPath, int,
+                           const QString &, BatchScheduler::ProgressCallback,
+                           std::stop_token) -> Result<QString> {
+        ++workerCalls;
+        // Leave a partial output behind: the processor must remove it.
+        writeFile(outputPath, "partial worker output");
+        return fail(QStringLiteral("worker failed"));
+    };
+
+    BatchScheduler::Processor processor = BatchOperationProcessor::create(
+        QStringLiteral("ocr-to-text"), outputDirectory, options);
+    BatchItem item = itemFor(input, QStringLiteral("ocr-to-text"));
+    const Result<QString> result = processor(item, [](int) {}, std::stop_token{});
+
+    ASSERT_TRUE(result.has_value()) << result.error().toString().toStdString();
+    EXPECT_EQ(workerCalls, 1);
+    EXPECT_EQ(engine->processed(), 2);
+    const QString text = QString::fromUtf8(readFile(result.value()));
+    EXPECT_TRUE(text.contains(QStringLiteral("page 1"))) << text.toStdString();
+
+    const QDir output(outputDirectory);
+    for (const QString &name : output.entryList(QDir::Files)) {
+        EXPECT_FALSE(name.contains(QStringLiteral(".part"))) << name.toStdString();
+    }
+}
+
+TEST(BatchOperationProcessorTest, WorkerOcrCancellationDoesNotFallBack)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString input = directory.filePath(QStringLiteral("scan.pdf"));
+    ASSERT_TRUE(writeFile(input, "%PDF-1.4\n"));
+    const QString outputDirectory = directory.filePath(QStringLiteral("out"));
+
+    auto engine = std::make_shared<SlowPageEngine>(2, 0);
+    BatchOperationProcessor::Options options;
+    options.pageEngine = engine;
+    options.workerOcr = [](const QString &, const QString &, const QString &, int,
+                           const QString &, BatchScheduler::ProgressCallback,
+                           std::stop_token) -> Result<QString> {
+        return fail(QStringLiteral("worker cancelled"));
+    };
+
+    BatchScheduler::Processor processor = BatchOperationProcessor::create(
+        QStringLiteral("ocr-to-text"), outputDirectory, options);
+    std::stop_source source;
+    source.request_stop();
+    BatchItem item = itemFor(input, QStringLiteral("ocr-to-text"));
+    const Result<QString> result = processor(item, [](int) {}, source.get_token());
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().message, QStringLiteral("Cancelled"));
+    EXPECT_EQ(engine->processed(), 0);
+
+    const QDir output(outputDirectory);
+    for (const QString &name : output.entryList(QDir::Files)) {
+        EXPECT_FALSE(name.contains(QStringLiteral(".part"))) << name.toStdString();
+    }
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication application(argc, argv);

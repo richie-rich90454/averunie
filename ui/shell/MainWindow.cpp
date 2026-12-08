@@ -273,6 +273,168 @@ Result<QString> compressPdfWithWorkerFallback(ProcessingWorkerService *worker,
     return outputPath;
 }
 
+/// Worker operation name for a batch OCR operation, or an empty string when
+/// the operation is not OCR.
+QString workerOcrOperation(const QString &operationId)
+{
+    if (operationId == QStringLiteral("ocr-to-text")) {
+        return QStringLiteral("ocr-text");
+    }
+    if (operationId == QStringLiteral("searchable-pdf")) {
+        return QStringLiteral("ocr-searchable-pdf");
+    }
+    return {};
+}
+
+/// Runs an OCR batch operation in the processing worker when AverunieWorker.exe
+/// is available. The worker OCR handlers read "dpi" and "language" (plus the
+/// optional "mode" and "engine"), so only the values we actually have are sent.
+/// Progress is forwarded verbatim and never invented.
+///
+/// Called from a batch thread: it waits on a condition variable while the GUI
+/// thread owns the worker process.
+Result<QString> ocrWithWorkerFallback(ProcessingWorkerService *worker, QLabel *statusLabel,
+                                      const QString &operationId, const QString &inputPath,
+                                      const QString &outputPath, int dpi,
+                                      const QString &language,
+                                      const std::function<void(int)> &progress,
+                                      std::stop_token token)
+{
+    const QString fileName = QFileInfo(inputPath).fileName();
+    const QString workerOperation = workerOcrOperation(operationId);
+    if (worker == nullptr || !worker->isWorkerAvailable() || workerOperation.isEmpty()) {
+        if (statusLabel != nullptr) {
+            QMetaObject::invokeMethod(
+                statusLabel,
+                [statusLabel, fileName] {
+                    statusLabel->setText(
+                        QStringLiteral("AverunieWorker was not found; running OCR on %1 "
+                                       "with the in-process engine.")
+                            .arg(fileName));
+                },
+                Qt::QueuedConnection);
+        }
+        return fail(ErrorCode::ExternalToolUnavailable,
+                    QStringLiteral("The processing worker is unavailable"));
+    }
+
+    static std::atomic<int> jobCounter{0};
+    Request workerRequest;
+    workerRequest.jobId = QStringLiteral("%1-%2").arg(workerOperation).arg(++jobCounter);
+    workerRequest.operation = workerOperation;
+    workerRequest.inputPath = inputPath;
+    workerRequest.outputPath = outputPath;
+    workerRequest.parameters = QJsonObject{
+        {QStringLiteral("dpi"), dpi},
+        {QStringLiteral("language"), language},
+    };
+
+    struct WaitState
+    {
+        std::mutex mutex;
+        std::condition_variable condition;
+        bool done = false;
+        bool succeeded = false;
+        QString resultPath;
+        QString failureMessage;
+    };
+    auto state = std::make_shared<WaitState>();
+    const QString jobId = workerRequest.jobId;
+
+    // Connect before submitting: the worker may answer immediately.
+    const QMetaObject::Connection finishedConnection = QObject::connect(
+        worker, &ProcessingWorkerService::finished, worker,
+        [state, jobId, outputPath](const QString &id, const QJsonObject &result) {
+            if (id != jobId) {
+                return;
+            }
+            const std::lock_guard lock(state->mutex);
+            state->succeeded = true;
+            state->resultPath =
+                result.value(QStringLiteral("outputPath")).toString(outputPath);
+            state->done = true;
+            state->condition.notify_all();
+        },
+        Qt::DirectConnection);
+    const QMetaObject::Connection failedConnection = QObject::connect(
+        worker, &ProcessingWorkerService::failed, worker,
+        [state, jobId](const QString &id, const QString &code, const QString &message) {
+            if (id != jobId) {
+                return;
+            }
+            const std::lock_guard lock(state->mutex);
+            state->failureMessage =
+                message.isEmpty() ? code : QStringLiteral("%1 (%2)").arg(message, code);
+            state->done = true;
+            state->condition.notify_all();
+        },
+        Qt::DirectConnection);
+    const QMetaObject::Connection progressConnection = QObject::connect(
+        worker, &ProcessingWorkerService::progress, worker,
+        [jobId, progress](const QString &id, int percent) {
+            if (id == jobId) {
+                progress(percent);
+            }
+        },
+        Qt::DirectConnection);
+
+    Status submitted;
+    // WorkerProcess lives in the GUI thread, so submission is marshalled
+    // there while this batch thread waits.
+    QMetaObject::invokeMethod(
+        worker, [&submitted, worker, &workerRequest] { submitted = worker->submit(workerRequest); },
+        Qt::BlockingQueuedConnection);
+
+    bool succeeded = false;
+    QString resultPath = outputPath;
+    QString failureMessage;
+    {
+        std::unique_lock lock(state->mutex);
+        if (submitted) {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::minutes(10);
+            while (!state->done && !token.stop_requested()
+                   && std::chrono::steady_clock::now() < deadline) {
+                state->condition.wait_for(lock, std::chrono::milliseconds(200));
+            }
+        }
+        succeeded = state->succeeded;
+        if (!state->resultPath.isEmpty()) {
+            resultPath = state->resultPath;
+        }
+        failureMessage = state->failureMessage;
+    }
+    QObject::disconnect(finishedConnection);
+    QObject::disconnect(failedConnection);
+    QObject::disconnect(progressConnection);
+
+    if (succeeded) {
+        return resultPath;
+    }
+
+    if (token.stop_requested()) {
+        QMetaObject::invokeMethod(
+            worker, [worker, jobId] { worker->cancel(jobId); }, Qt::QueuedConnection);
+        return fail(QStringLiteral("The job was cancelled"));
+    }
+
+    const QString reason = !submitted
+        ? submitted.error().toString()
+        : (failureMessage.isEmpty() ? QStringLiteral("no answer from the worker")
+                                    : failureMessage);
+    if (statusLabel != nullptr) {
+        QMetaObject::invokeMethod(
+            statusLabel,
+            [statusLabel, fileName, reason] {
+                statusLabel->setText(
+                    QStringLiteral("The processing worker could not run OCR on %1 (%2); "
+                                   "using the in-process engine.")
+                        .arg(fileName, reason));
+            },
+            Qt::QueuedConnection);
+    }
+    return fail(ErrorCode::General, QStringLiteral("The worker OCR job failed"), reason);
+}
+
 } // namespace
 
 MainWindow::~MainWindow() = default;
@@ -407,11 +569,22 @@ void MainWindow::configureBatch()
     }
     m_batchPage->setOutputDirectory(defaultOutput);
 
+    // OCR runs in the isolated AverunieWorker process when it is deployed; the
+    // processor falls back to the in-process engine on any worker failure.
+    BatchOperationProcessor::WorkerOcr workerOcr =
+        [this](const QString &operationId, const QString &inputPath, const QString &outputPath,
+               int dpi, const QString &language, BatchScheduler::ProgressCallback progress,
+               std::stop_token token) {
+            return ocrWithWorkerFallback(m_workerService, m_statusLabel, operationId, inputPath,
+                                         outputPath, dpi, language, progress, token);
+        };
+    m_batchPage->setWorkerOcr(workerOcr);
+
     // Compression runs in the isolated AverunieWorker process when it is
     // deployed, and every other operation goes through the shared catalog.
     m_batchPage->setProcessor(
-        [this](BatchItem &item, BatchScheduler::ProgressCallback progress,
-               std::stop_token token) -> Result<QString> {
+        [this, workerOcr](BatchItem &item, BatchScheduler::ProgressCallback progress,
+                          std::stop_token token) -> Result<QString> {
             const QFileInfo input(item.inputPath);
             QString output = item.outputPath;
             if (output.isEmpty()) {
@@ -444,8 +617,10 @@ void MainWindow::configureBatch()
                     token);
             }
 
+            BatchOperationProcessor::Options options;
+            options.workerOcr = workerOcr;
             const BatchScheduler::Processor inner =
-                BatchOperationProcessor::create(item.operationId, outputDirectory);
+                BatchOperationProcessor::create(item.operationId, outputDirectory, options);
             if (!inner) {
                 return fail(QStringLiteral("The selected batch operation is unavailable"));
             }
