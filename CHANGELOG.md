@@ -27,9 +27,9 @@ version in `CMakeLists.txt` is `0.1.0`.
   links, lists, metadata, outline, form fields, annotations, provenance, and
   confidence.
 - Format detection by extension and magic bytes.
-- Registered adapters for PDF (Qt PDF), text-based formats, images (including
-  SVG when Qt Svg is available), DOCX, XLSX, PPTX, OpenDocument, and EPUB, with
-  shared ZIP and hardened XML readers.
+- Registered adapters for PDF (Qt PDF), text-based formats (including RTF),
+  images (including SVG when Qt Svg is available), DOCX, XLSX, PPTX,
+  OpenDocument, and EPUB, with shared ZIP and hardened XML readers.
 - Document workspace with a PDF viewer (continuous, single-page, and two-page
   spread layouts, thumbnails, search, zoom, page navigation, printing) and
   inspector tabs for details, text, outline, structure, forms, signatures,
@@ -41,8 +41,13 @@ version in `CMakeLists.txt` is `0.1.0`.
   annotations to a new output with a signed-document guard.
 - Verified true-redaction engine: content, images, covered vector paint,
   annotations, form widgets, outline entries, and optional metadata are removed
-  from a region and the output is re-analyzed before success is reported
-  (library, covered by tests, not yet in the UI or CLI).
+  from a region and the output is re-analyzed before success is reported.
+  Exposed in PDF tools > Security and covered by tests; the CLI has no
+  redaction command.
+- AES-256 (R6) PDF encryption and decryption in PDF tools > Security, with user
+  and owner passwords and user-password permissions, verified by reopening the
+  output. PDF metadata inspection, editing, XMP update, and removal in PDF
+  tools > Metadata.
 - Print pipeline for PDF pages and text with page ranges, bounded page cache,
   and cancellation, used by both the document workspace and the reader.
 - Page labels read from the PDF are shown beside the page number, and the
@@ -62,7 +67,9 @@ version in `CMakeLists.txt` is `0.1.0`.
   the Document workspace's Structure inspector tab.
 - OCR workspace with page preview, preprocessing, Tesseract recognition on a
   worker thread, per-word correction with review flags and a change log,
-  language pack discovery, text export, and single-page searchable PDF export.
+  language pack discovery, text export, and searchable PDF export. Multi-page
+  searchable PDFs are also produced by the CLI (`ocr --searchable-pdf`), the
+  Batch searchable-PDF operation, and the worker `ocr-searchable-pdf` handler.
 - Export of the canonical model to plain text, Markdown, accessible HTML, CSV,
   JSON, accessibility report, PDF, EPUB, and DOCX, with preservation and
   validation reporting.
@@ -74,7 +81,16 @@ version in `CMakeLists.txt` is `0.1.0`.
   workspace and saveable as JSON.
 - Worker executable with a versioned framed JSON protocol, process management,
   and handlers for `echo`, `capabilities`, `text-export`,
-  `accessibility-check`, and `pdf-compress`.
+  `accessibility-check`, `pdf-compress`, `ocr-text`, and `ocr-searchable-pdf`.
+- Windows Job Object isolation for the worker process, bounding memory (2 GiB
+  by default), process count, and lifetime, with `ResourceLimit` reported when
+  the job's peak memory reaches the configured cap.
+- `ShortcutCatalog` as the single source of the documented keyboard shortcuts,
+  used by the main window for navigation, zoom, fit, OCR, batch, and settings
+  actions.
+- LibreOffice conversion action in the Document workspace for Office input,
+  using a LibreOffice executable the user installs and configures in Settings.
+  Structural extraction still works without it.
 - Command-line interface with `inspect`, `text`, `export`,
   `accessibility check`, `pdf compress|split|extract|merge|rotate`, `ocr`, and
   `batch`, JSON output, and defined exit codes.
@@ -83,9 +99,12 @@ version in `CMakeLists.txt` is `0.1.0`.
   retained up to ten sets, never sent off the machine.
 - Windows manifest, version resource, and application icon, plus packaging
   scripts for Windows, Linux, and macOS.
-- Test tree with GoogleTest unit suites, malformed-document regression tests,
-  engine integration tests, Qt Test GUI smoke tests, optional fuzzing, and
-  optional benchmarks.
+- Test tree with GoogleTest unit suites (GoogleTest is vendored under
+  `third_party/googletest`), corpus and malformed-document regression tests,
+  engine integration tests, OCR accuracy evaluation (CER, WER, box IoU), Qt Test
+  GUI smoke tests, optional fuzzing, and optional benchmarks.
+- Verified Windows portable package produced by the packaging script only after
+  its smoke check passes (`dist/Averunie-x64-portable.zip`).
 
 ### Changed
 
@@ -94,9 +113,11 @@ version in `CMakeLists.txt` is `0.1.0`.
 - The Batch workspace is driven by the operation catalog and installs the
   scheduler processor when a run starts.
 - Text recognition can export a searchable PDF in addition to plain text, and
-  multi-page searchable PDFs are produced by the batch operation.
+  multi-page searchable PDFs are produced by the CLI, the batch operation, and
+  the worker.
 - Printing goes through the print pipeline, honors page ranges for PDF input,
-  and is cancellable; the reader can print too.
+  and is cancellable; the reader can print too. Printing to a file uses
+  `QPdfWriter` and never touches the printer subsystem.
 - The reader adds focus mode, a table of contents, a reading ruler, and
   full-screen mode.
 - Accessibility inspection now includes contrast analysis and in-memory
@@ -104,18 +125,17 @@ version in `CMakeLists.txt` is `0.1.0`.
 
 ### Known limitations
 
-- Signature trust verification, ONNX model packs, Office layout rendering
-  without LibreOffice, XFA form processing, PDF encryption editing, and PDF
-  metadata editing in the UI are not implemented.
-- The verified redaction engine is not exposed in the GUI or CLI yet.
+- ONNX Runtime and ONNX model packs, PDF signature trust verification, Office
+  layout rendering without LibreOffice, in-place rotation in the PDF viewer,
+  Linux/macOS runtime verification on this machine, and fully static linking
+  (Qt is only available as shared binaries here) are not implemented.
+- XFA form processing is not implemented.
 - Automated accessibility checks are advisory. They do not certify PDF/UA,
   WCAG, or Section 508 conformance.
 - The tagged-PDF structure report is shown in the Document workspace, not the
   Accessibility workspace.
-- The CLI `ocr` command writes text output only; searchable PDF output is not
-  available from the CLI.
 - The ONNX OCR provider reports itself unavailable until a model pack is
   installed.
 - Ghostscript and LibreOffice are never bundled; they are optional external
-  programs.
+  programs that the user installs.
 - Windows is the only platform developed and tested directly.

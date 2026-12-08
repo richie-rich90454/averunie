@@ -16,14 +16,14 @@ services/     Application-level coordination (DocumentService, worker service)
 formats/      Format adapters that produce the canonical document model
 document/     Format detection
 processing/   Accessibility, contrast, remediation, OCR, export engines
-pdf/          PDF operations, compression, inspection, redaction, annotation writing, printing, validation, viewer helpers
+pdf/          PDF operations, compression, inspection, metadata, encryption, redaction, annotation writing, printing, validation, viewer helpers
 batch/        Batch queue, scheduler, recovery, reporting, operation catalog
 reader/       Reader search and speech
 workers/      Out-of-process worker: protocol, process, execution
 storage/      SQLite database and filesystem locations
 core/         Domain model, settings, bookmarks, collections, search, sessions, crash handling
 cli/          Headless command-line interface
-tests/        Unit, regression, GUI, fuzz, and performance tests
+tests/        Unit, regression, integration, GUI, evaluation, fuzz, and performance tests
 ```
 
 Dependencies point downward. `ui` depends on `services`, `reader`,
@@ -58,6 +58,12 @@ enabled.
 | `averunie_worker_execution` | static library | `workers/execution` | protocol, `averunie_processing`, `averunie_formats`, `averunie_pdf` |
 | `averunie_worker_process` | static library | `workers/process` | protocol, Qt Core |
 | `AverunieWorker` | executable | `workers/main.cpp` | execution, process, protocol |
+
+Dependency-facing interface targets are created only when the dependency is
+found: `averunie_qpdf`, `averunie_tesseract`, `averunie_leptonica`,
+`averunie_onnxruntime`, and `averunie_minizip`. The vendored trees also define
+`zlibstatic`/`ZLIB::ZLIB`, `MINIZIP::minizip`, and the GoogleTest targets used by
+the test tree.
 
 ## Application bootstrap
 
@@ -95,11 +101,11 @@ The workspaces are:
 | Class | File | Responsibility |
 |---|---|---|
 | `HomePage` | `ui/home/HomePage.cpp` | Open actions, recent documents, collection management, batch and PDF tools shortcuts |
-| `DocumentWorkspace` | `ui/workspace/DocumentWorkspace.cpp` | PDF viewer with thumbnails, search, zoom, page navigation, layouts, page labels, print pipeline, annotation authoring; text and image preview; inspector tabs for details, text, outline, structure, forms, signatures, annotations, attachments, and bookmarks |
+| `DocumentWorkspace` | `ui/workspace/DocumentWorkspace.cpp` | PDF viewer with thumbnails, search, zoom, page navigation, layouts, page labels, print pipeline, annotation authoring, and LibreOffice conversion for Office input; text and image preview; inspector tabs for details, text, outline, structure, forms, signatures, annotations, attachments, and bookmarks |
 | `ReaderPage` | `ui/reader/ReaderPage.cpp` | Reflowable reading view with typography, themes, focus mode, search, table of contents, bookmarks/notes, speech, and printing |
 | `AccessibilityPage` | `ui/accessibility/AccessibilityPage.cpp` | Runs the accessibility and contrast engines, shows filterable findings, launches remediation |
 | `OcrPage` | `ui/ocr/OcrPage.cpp` | Page image preview, editable recognized text, engine/language/mode/preprocessing controls, worker-thread execution, text and searchable-PDF export |
-| `PdfToolsPage` | `ui/pdf/PdfToolsPage.cpp` | Page operations and compression tabs with previews, worker thread, and report view |
+| `PdfToolsPage` | `ui/pdf/PdfToolsPage.cpp` | Page operations, compression, metadata editing, and security (AES-256 encryption/decryption and true redaction) tabs with previews, worker thread, and report view |
 | `BatchPage` | `ui/batch/BatchPage.cpp` | Queue table, catalog operation selector, concurrency control, start/pause/cancel/retry/remove, report and queue save/load |
 | `SettingsPage` | `ui/settings/SettingsPage.cpp` | Preferences for theme, reader, OCR, compression, batch concurrency, cache budget, external tools, and diagnostics |
 
@@ -184,14 +190,16 @@ notes. Adapters never modify their input.
 `createDefaultFormatRegistry()` registers `PdfAdapter`, `TextAdapter`,
 `ImageAdapter`, `DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`, and
 `EpubAdapter`. `ImageAdapter` also accepts SVG when Qt Svg is part of the build.
-`OfficeRenderAdapter` and `LibreOfficeConverter` are compiled but not
-registered; LibreOffice rendering is an explicit library operation.
 
 Office and EPUB parsing share `OfficePackage`, a ZIP-backed part reader with
 relationship resolution, and `SecureXmlReader`, which enforces size, depth, and
 entity limits. `ZipArchive` uses Minizip-ng when available and otherwise falls
 back to Qt's private `QZipReader` only when its header is installed; it enforces
 entry-count and expansion limits and rejects unsafe entry paths.
+`OfficeRenderAdapter` and `LibreOfficeConverter` are not registered adapters;
+the Document workspace exposes a LibreOffice conversion action for Office input
+when the user has configured an executable. RTF is handled by `TextAdapter`,
+which extracts plain paragraphs and does not reproduce RTF formatting.
 
 `document/detection/FormatDetector` maps extension and magic bytes to a
 `DocumentFormat` enum and provides the file dialog filter.
@@ -237,8 +245,9 @@ details.
 - `pdf/validation/PdfValidator` checks that output exists, opens (when Qt PDF is
   available), and has the expected page count and page sizes.
 - `pdf/viewer/PageCache` is a thread-safe, byte-bounded LRU cache, and
-  `PageRenderRequest` derives stable cache keys. Both are covered by tests and
-  are not yet wired into the viewer.
+  `PageRenderRequest` derives stable cache keys. The document workspace uses it
+  for its thumbnail cache (32 MiB), and the print pipeline uses it for rendered
+  pages. Main page rendering is left to `QPdfView`'s own lazy rendering.
 - `pdf/metadata/` reads and writes the PDF information dictionary and XMP through
   qpdf. `pdf/navigation/DocumentOutline` reads the outline through Qt PDF.
 - `pdf/forms/PdfFormInspector` inspects AcroForms and writes simple text and
@@ -255,12 +264,21 @@ details.
 - `pdf/redaction/PdfRedactor` removes text, images, fully covered vector paint,
   annotations, form widgets, outline entries, and optionally metadata from a
   region, then reopens and re-analyzes the output and fails (deleting the
-  output) if anything removed is still present. It is a library covered by
-  tests and is not yet exposed in the UI or CLI.
-- `pdf/printing/PrintPipeline` renders PDF pages one at a time through a
-  bounded cache, or lays out text with `QTextDocument`, onto a `QPrinter`,
-  honoring page ranges and supporting cancellation. Both the document
-  workspace and the reader print through it.
+  output) if anything removed is still present. The PDF tools workspace exposes
+  it in the Security tab; it is covered by tests. The CLI has no redaction
+  command.
+- `pdf/security/PdfEncryption` writes AES-256 (R6) encryption with user and owner
+  passwords and user-password permissions, and can write an unencrypted copy
+  when the supplied password permits it. It reopens the output to verify the
+  password, permissions, page count, and text. The Security tab exposes it.
+- `pdf/metadata/PdfMetadataEditor` reads and writes the information dictionary
+  and XMP through qpdf, and removes them with an explicit caveat that removal is
+  not sanitization. The Metadata tab exposes inspection, editing, and removal.
+- `pdf/printing/PrintPipeline` renders PDF pages one at a time through a bounded
+  cache, or lays out text with `QTextDocument`, honoring page ranges and
+  supporting cancellation. Printing to a device uses the caller's `QPrinter`;
+  printing to a file uses `QPdfWriter` and never touches the printer subsystem.
+  Both the document workspace and the reader print through it.
 - `pdf/accessibility/PdfStructureTree` reads a bounded tagged-PDF structure tree
   through qpdf, and `PdfStructureReport` evaluates it against ten structure
   checks. The Document workspace's Structure tab shows the report.
@@ -312,6 +330,8 @@ AverunieWorker
    +-- text-export
    +-- accessibility-check
    +-- pdf-compress
+   +-- ocr-text
+   +-- ocr-searchable-pdf
 ```
 
 - `workers/protocol/MessageProtocol.{h,cpp}` defines protocol version 1: an
@@ -326,8 +346,15 @@ AverunieWorker
   startup and job timeouts, and shuts the child down gracefully or forcefully.
 - `workers/execution/WorkerServer` dispatches requests to registered handlers
   and writes responses; diagnostics go to a separate stream. It registers
-  `text-export`, `accessibility-check`, and `pdf-compress` in addition to the
-  handlers `AverunieWorker` registers itself (`echo`, `capabilities`).
+  `text-export`, `accessibility-check`, `pdf-compress`, `ocr-text`, and
+  `ocr-searchable-pdf` in addition to the handlers `AverunieWorker` registers
+  itself (`echo`, `capabilities`).
+- `workers/process/WorkerProcess` on Windows places the child in a Job Object
+  with a memory cap (2 GiB by default), an active-process limit of one (so the
+  worker cannot create children), and kill-on-job-close (so the worker dies
+  with the GUI). It does not drop privileges, restrict network access, or
+  sandbox the filesystem; that would need a restricted token, AppContainer, or
+  a low-privilege account.
 
 ## Storage (`storage/`)
 
@@ -350,8 +377,9 @@ the executable; an explicit data directory always wins.
 - The GUI runs on the Qt main thread.
 - OCR runs on a worker thread owned by `OcrPage`, and searchable-PDF export on
   another.
-- PDF tools run on a `std::thread` owned by `PdfToolsPage`; previews render
-  thumbnails on a worker thread.
+- PDF tools run on a `std::thread` owned by `PdfToolsPage` (page operations,
+  compression, metadata, encryption, and redaction); previews render thumbnails
+  on a worker thread.
 - Batch items run on a `QThreadPool` managed by `BatchScheduler`.
 - Printing runs on a worker thread with a `std::stop_token`, checked between
   pages.
@@ -375,6 +403,7 @@ documents:
   of raw bytes, so the model does not duplicate page images.
 - OCR normalizes oversized images to a maximum dimension before recognition,
   and `SearchablePdfWriter` enforces page, pixel, and byte budgets.
-- `PageCache` provides a byte-bounded LRU cache with a configurable budget; the
-  `performance/cacheBudgetMb` preference is stored, but the viewer does not use
-  the cache yet.
+- `PageCache` provides a byte-bounded LRU cache. The viewer uses it for
+  thumbnails (32 MiB) and the print pipeline for rendered pages (64 MiB by
+  default). The `performance/cacheBudgetMb` preference is stored but is not yet
+  applied to either cache.

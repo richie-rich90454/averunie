@@ -6,8 +6,7 @@ into the canonical model) from *rendering* (reproducing the original page
 appearance). Being able to open a format does not mean Averunie can render or
 edit it, and no adapter currently advertises write-back.
 
-Legend: **Yes** = implemented; **No** = not implemented; **Detected only** = the
-format is recognized but no adapter exists.
+Legend: **Yes** = implemented; **No** = not implemented.
 
 ## Registered adapters
 
@@ -34,6 +33,7 @@ requires Qt Svg.
 | XML | `.xml` | `TextAdapter` | Text blocks | Yes | No | Text preview |
 | JSON | `.json` | `TextAdapter` | Text blocks | Yes | No | Text preview |
 | YAML | `.yaml`, `.yml` | `TextAdapter` | Text blocks | Yes | No | Text preview |
+| RTF | `.rtf` | `TextAdapter` | Paragraphs | Yes | No | Text preview |
 | DOCX | `.docx` | `DocxAdapter` | Yes | Yes | Yes | No |
 | XLSX | `.xlsx` | `XlsxAdapter` | Yes | Yes | No | No |
 | PPTX | `.pptx` | `PptxAdapter` | Yes | Yes | Yes | No |
@@ -55,7 +55,8 @@ The Office, OpenDocument, and EPUB adapters advertise
   through `LoadOptions`).
 - Structural inspection beyond Qt PDF (forms, signatures, annotations,
   attachments, page labels, structure tree, metadata XMP, compression, page
-  operations) requires qpdf.
+  operations, metadata editing, AES-256 encryption/decryption, and true
+  redaction) requires qpdf.
 - Qt PDF supplies page rendering; layout fidelity is whatever Qt PDF provides.
 
 ### Images (PNG, JPEG, TIFF, BMP, SVG)
@@ -76,7 +77,9 @@ The Office, OpenDocument, and EPUB adapters advertise
 - XML, JSON, and YAML are read as text blocks. There is no schema-aware
   structure, JSON tree model, or YAML document model. External entities are not
   resolved.
-- RTF is detected by its `{\rtf` header but has no adapter.
+- RTF is read by a minimal parser that keeps readable text and paragraph breaks
+  and skips font, color, style, picture, and document-information groups. It does
+  not reproduce RTF formatting.
 
 ### Office Open XML and OpenDocument
 
@@ -92,9 +95,10 @@ The Office, OpenDocument, and EPUB adapters advertise
   layout is not rendered.
 - Images are reported as package references, never as raw bytes.
 - No LibreOffice is required for structural extraction. High-fidelity layout
-  rendering would need a user-installed LibreOffice through
-  `OfficeRenderAdapter`/`LibreOfficeConverter`, which are compiled but not
-  registered or exposed in the UI.
+  rendering needs a user-installed LibreOffice: the Document workspace exposes a
+  convert-to-PDF action for Office input, using the executable configured in
+  Settings. `OfficeRenderAdapter`/`LibreOfficeConverter` are not registered
+  adapters.
 
 ### EPUB
 
@@ -130,12 +134,9 @@ entities are never resolved.
 ## What is not supported
 
 - No format supports write-back or in-place editing through an adapter. PDF
-  page operations, compression, annotation writing, and redaction write new PDF
-  files; they never edit the source.
+  page operations, compression, annotation writing, encryption, metadata editing,
+  and redaction write new PDF files; they never edit the source.
 - No Office or EPUB format is rendered to page images without LibreOffice.
-- RTF cannot be opened.
-- PDF encryption editing, form authoring beyond simple text/checkbox values, and
-  PDF metadata editing in the UI are not implemented.
-- The verified true-redaction engine is a library and is not exposed in the GUI
-  or CLI.
+- PDF form authoring beyond simple text/checkbox values and XFA processing are
+  not implemented.
 - No adapter certifies accessibility or PDF/UA conformance.

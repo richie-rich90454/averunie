@@ -235,3 +235,9 @@ table headers, improving link descriptions, and setting document metadata.
 The Accessibility workspace shows findings with their evidence, explanation, and
 suggested remediation, can navigate to the affected page, and opens the
 remediation dialog for the current document.
+
+A separate PDF-level writer (`pdf/accessibility/PdfRemediationWriter`) can set the
+catalog language, write the document title and `DisplayDocTitle`, and apply
+unambiguous figure alternative text to a new PDF, then reopen it and read the
+values back. It refuses signed documents unless invalidation is explicitly
+allowed. It is covered by tests but is not yet exposed in the workspace.
