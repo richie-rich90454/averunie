@@ -6,6 +6,7 @@
 #include <QClipboard>
 #include <QColor>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFont>
 #include <QFontDatabase>
@@ -572,6 +573,25 @@ void ReaderPage::buildUi()
     toolbarLayout->addStretch(1);
 
     m_speech = new SpeechController(createPlatformSpeechProvider(), this);
+
+    m_voiceCombo = new QComboBox(toolbar);
+    m_voiceCombo->setAccessibleName(QStringLiteral("Speech voice"));
+    m_voiceCombo->setAccessibleDescription(QStringLiteral(
+        "Locally installed voices. Voices are never downloaded."));
+    m_voiceCombo->setMinimumContentsLength(16);
+    m_voiceCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    addControl(QStringLiteral("Voice"), m_voiceCombo);
+
+    m_speechRate = new QDoubleSpinBox(toolbar);
+    m_speechRate->setRange(0.5, 2.0);
+    m_speechRate->setSingleStep(0.1);
+    m_speechRate->setDecimals(1);
+    m_speechRate->setValue(1.0);
+    m_speechRate->setSuffix(QStringLiteral("x"));
+    m_speechRate->setAccessibleName(QStringLiteral("Speech rate"));
+    m_speechRate->setToolTip(QStringLiteral("Speaking speed, from 0.5x to 2.0x"));
+    addControl(QStringLiteral("Rate"), m_speechRate);
+
     m_speakButton = new QToolButton(toolbar);
     m_speakButton->setText(QStringLiteral("Speak"));
     m_speakButton->setToolTip(QStringLiteral("Read the document aloud using a local voice"));
@@ -580,9 +600,29 @@ void ReaderPage::buildUi()
     m_speechStopButton->setText(QStringLiteral("Stop"));
     m_speechStopButton->setAccessibleName(QStringLiteral("Stop reading aloud"));
     m_speechStopButton->setEnabled(false);
+    m_speechPreviousButton = new QToolButton(toolbar);
+    m_speechPreviousButton->setText(QStringLiteral("Previous sentence"));
+    m_speechPreviousButton->setToolTip(QStringLiteral("Go back one sentence"));
+    m_speechPreviousButton->setAccessibleName(QStringLiteral("Previous sentence"));
+    m_speechNextButton = new QToolButton(toolbar);
+    m_speechNextButton->setText(QStringLiteral("Next sentence"));
+    m_speechNextButton->setToolTip(QStringLiteral("Skip to the next sentence"));
+    m_speechNextButton->setAccessibleName(QStringLiteral("Next sentence"));
     toolbarLayout->addWidget(m_speakButton);
     toolbarLayout->addWidget(m_speechStopButton);
+    toolbarLayout->addWidget(m_speechPreviousButton);
+    toolbarLayout->addWidget(m_speechNextButton);
 
+    populateSpeechVoices();
+
+    connect(m_voiceCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        m_speech->setVoice(m_voiceCombo->currentData().toString());
+        saveSettings();
+    });
+    connect(m_speechRate, qOverload<double>(&QDoubleSpinBox::valueChanged), this, [this](double value) {
+        m_speech->setRate(value);
+        saveSettings();
+    });
     connect(m_speakButton, &QToolButton::clicked, this, [this]() {
         switch (m_speech->state()) {
         case SpeechController::State::Idle:
@@ -597,6 +637,10 @@ void ReaderPage::buildUi()
         }
     });
     connect(m_speechStopButton, &QToolButton::clicked, m_speech, &SpeechController::stop);
+    connect(m_speechPreviousButton, &QToolButton::clicked, this,
+            [this]() { stepSpeechChunk(false); });
+    connect(m_speechNextButton, &QToolButton::clicked, this,
+            [this]() { stepSpeechChunk(true); });
     connect(m_speech, &SpeechController::stateChanged, this,
             [this](SpeechController::State state) {
                 updateSpeechButtons();
@@ -611,8 +655,16 @@ void ReaderPage::buildUi()
         m_speakButton->setToolTip(message);
     });
     if (!m_speech->available()) {
-        m_speakButton->setEnabled(false);
-        m_speakButton->setToolTip(QStringLiteral("No local text-to-speech voice is available."));
+        const QString reason =
+            QStringLiteral("No local text-to-speech voice is available on this platform.");
+        for (QWidget *control : {static_cast<QWidget *>(m_voiceCombo),
+                 static_cast<QWidget *>(m_speechRate),
+                 static_cast<QWidget *>(m_speakButton),
+                 static_cast<QWidget *>(m_speechPreviousButton),
+                 static_cast<QWidget *>(m_speechNextButton)}) {
+            control->setEnabled(false);
+            control->setToolTip(reason);
+        }
     }
 
     m_positionLabel = new QLabel(toolbar);
@@ -826,9 +878,13 @@ void ReaderPage::buildUi()
     QWidget::setTabOrder(m_renameBookmarkButton, m_removeBookmarkButton);
     QWidget::setTabOrder(m_removeBookmarkButton, m_noteButton);
     QWidget::setTabOrder(m_noteButton, m_copyButton);
-    QWidget::setTabOrder(m_copyButton, m_speakButton);
+    QWidget::setTabOrder(m_copyButton, m_voiceCombo);
+    QWidget::setTabOrder(m_voiceCombo, m_speechRate);
+    QWidget::setTabOrder(m_speechRate, m_speakButton);
     QWidget::setTabOrder(m_speakButton, m_speechStopButton);
-    QWidget::setTabOrder(m_speechStopButton, m_focusButton);
+    QWidget::setTabOrder(m_speechStopButton, m_speechPreviousButton);
+    QWidget::setTabOrder(m_speechPreviousButton, m_speechNextButton);
+    QWidget::setTabOrder(m_speechNextButton, m_focusButton);
     QWidget::setTabOrder(m_focusButton, m_rulerButton);
     QWidget::setTabOrder(m_rulerButton, m_fullScreenButton);
     QWidget::setTabOrder(m_fullScreenButton, m_printButton);
@@ -1177,10 +1233,13 @@ void ReaderPage::applyReaderHighlights()
         selections.append(selection);
     }
     if (m_speechHighlight.hasSelection()) {
+        const ThemeColors colors = themeColors(currentThemeId(m_themeCombo));
+        QColor band = colors.link;
+        band.setAlpha(70);
         QTextEdit::ExtraSelection selection;
         selection.cursor = m_speechHighlight;
-        selection.format.setBackground(QColor(0x9A, 0xC8, 0xFF));
-        selection.format.setForeground(QColor(0x11, 0x11, 0x11));
+        selection.format.setBackground(band);
+        selection.format.setForeground(colors.foreground);
         selections.append(selection);
     }
     m_textView->setExtraSelections(selections);
@@ -1234,10 +1293,58 @@ void ReaderPage::clearSpeechHighlight()
     applyReaderHighlights();
 }
 
+void ReaderPage::populateSpeechVoices()
+{
+    if (m_voiceCombo == nullptr || m_speech == nullptr) {
+        return;
+    }
+    const QSignalBlocker blocker(m_voiceCombo);
+    m_voiceCombo->clear();
+    for (const SpeechVoice &voice : m_speech->voices()) {
+        const QString label = voice.language.isEmpty()
+            ? voice.name
+            : QStringLiteral("%1 (%2)").arg(voice.name, voice.language);
+        m_voiceCombo->addItem(label, voice.id);
+    }
+    const int current = m_voiceCombo->findData(m_speech->voice());
+    if (current >= 0) {
+        m_voiceCombo->setCurrentIndex(current);
+    }
+    m_voiceCombo->setEnabled(m_speech->available() && m_voiceCombo->count() > 0);
+    if (m_speech->available() && m_voiceCombo->count() == 0) {
+        m_voiceCombo->setToolTip(QStringLiteral("No local voices are installed."));
+    }
+}
+
+void ReaderPage::stepSpeechChunk(bool forward)
+{
+    if (m_speech == nullptr) {
+        return;
+    }
+    if (forward) {
+        m_speech->next();
+    } else {
+        m_speech->previous();
+    }
+    if (m_speech->state() == SpeechController::State::Idle) {
+        const int index = m_speech->currentChunk();
+        if (index >= 0 && index < m_speech->chunks().size()) {
+            highlightSpeechChunk(index, m_speech->chunks().at(index));
+        }
+    }
+}
+
 void ReaderPage::updateSpeechButtons()
 {
     if (m_speech == nullptr || m_speakButton == nullptr || m_speechStopButton == nullptr) {
         return;
+    }
+    const bool hasChunks = m_speech->available() && !m_speech->chunks().isEmpty();
+    if (m_speechPreviousButton != nullptr) {
+        m_speechPreviousButton->setEnabled(hasChunks);
+    }
+    if (m_speechNextButton != nullptr) {
+        m_speechNextButton->setEnabled(hasChunks);
     }
     switch (m_speech->state()) {
     case SpeechController::State::Idle:
@@ -1644,6 +1751,27 @@ bool ReaderPage::eventFilter(QObject *watched, QEvent *event)
 
 void ReaderPage::loadSettings()
 {
+    if (m_speech != nullptr && m_voiceCombo != nullptr && m_speechRate != nullptr) {
+        const QSignalBlocker blockVoice(m_voiceCombo);
+        const QSignalBlocker blockRate(m_speechRate);
+        const QString voiceId = m_settings != nullptr
+            ? m_settings->stringValue(QStringLiteral("reader/speechVoice"))
+            : QString();
+        int voiceIndex = voiceId.isEmpty() ? -1 : m_voiceCombo->findData(voiceId);
+        if (voiceIndex < 0 && m_voiceCombo->count() > 0) {
+            voiceIndex = qMax(0, m_voiceCombo->currentIndex());
+        }
+        if (voiceIndex >= 0) {
+            m_voiceCombo->setCurrentIndex(voiceIndex);
+        }
+        m_speech->setVoice(m_voiceCombo->currentData().toString());
+        const double rate = m_settings != nullptr
+            ? m_settings->doubleValue(QStringLiteral("reader/speechRate"), 1.0)
+            : 1.0;
+        m_speechRate->setValue(qBound(0.5, rate, 2.0));
+        m_speech->setRate(m_speechRate->value());
+    }
+
     if (m_settings == nullptr) {
         updateTextColumn();
         setFocusMode(false);
@@ -1720,6 +1848,13 @@ void ReaderPage::saveSettings()
                          m_paragraphSpacing->value());
     m_settings->setValue(QStringLiteral("reader/focusMode"), m_focusMode);
     m_settings->setValue(QStringLiteral("reader/readingRuler"), m_rulerEnabled);
+    if (m_voiceCombo != nullptr) {
+        m_settings->setValue(QStringLiteral("reader/speechVoice"),
+                             m_voiceCombo->currentData().toString());
+    }
+    if (m_speechRate != nullptr) {
+        m_settings->setValue(QStringLiteral("reader/speechRate"), m_speechRate->value());
+    }
 }
 
 int ReaderPage::currentPageIndex() const

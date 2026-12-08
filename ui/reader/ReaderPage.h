@@ -10,6 +10,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
 class QEvent;
 class QLabel;
 class QLineEdit;
@@ -66,6 +67,8 @@ private:
     void loadSettings();
     void saveSettings();
     void updateSpeechButtons();
+    void populateSpeechVoices();
+    void stepSpeechChunk(bool forward);
 
     void toggleFocusMode();
     void setFocusMode(bool enabled);
@@ -132,8 +135,12 @@ private:
     QLabel *m_positionLabel = nullptr;
     QProgressBar *m_progress = nullptr;
     SpeechController *m_speech = nullptr;
+    QComboBox *m_voiceCombo = nullptr;
+    QDoubleSpinBox *m_speechRate = nullptr;
     QToolButton *m_speakButton = nullptr;
     QToolButton *m_speechStopButton = nullptr;
+    QToolButton *m_speechPreviousButton = nullptr;
+    QToolButton *m_speechNextButton = nullptr;
 
     QWidget *m_searchBar = nullptr;
     QLineEdit *m_searchEdit = nullptr;
