@@ -44,3 +44,12 @@ add_test(NAME averunie_gui_spread_view_test COMMAND averunie_gui_spread_view_tes
 set_target_properties(averunie_gui_spread_view_test PROPERTIES WIN32_EXECUTABLE FALSE)
 set_tests_properties(averunie_gui_spread_view_test PROPERTIES
     ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
+
+qt_add_executable(averunie_gui_security_tools_test SecurityToolsTest.cpp)
+target_link_libraries(averunie_gui_security_tools_test PRIVATE
+    averunie_ui averunie_services averunie_formats averunie_storage averunie_core
+    Qt6::Widgets Qt6::Test)
+add_test(NAME averunie_gui_security_tools_test COMMAND averunie_gui_security_tools_test)
+set_target_properties(averunie_gui_security_tools_test PROPERTIES WIN32_EXECUTABLE FALSE)
+set_tests_properties(averunie_gui_security_tools_test PROPERTIES
+    ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<TARGET_FILE_DIR:Qt6::Core>")
