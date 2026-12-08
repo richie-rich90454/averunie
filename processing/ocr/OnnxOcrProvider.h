@@ -80,6 +80,8 @@ class OnnxOcrProvider final : public OcrProvider
 {
 public:
     OnnxOcrProvider(OnnxModelPack pack, std::unique_ptr<OnnxInferenceSession> session);
+    /// Lazy form: the runtime session is created on the first recognition.
+    explicit OnnxOcrProvider(OnnxModelPack pack);
 
     [[nodiscard]] QString name() const override;
     [[nodiscard]] bool isAvailable() const override;

@@ -241,6 +241,8 @@ OnnxOcrProvider::OnnxOcrProvider(OnnxModelPack pack, std::unique_ptr<OnnxInferen
 {
 }
 
+OnnxOcrProvider::OnnxOcrProvider(OnnxModelPack pack) : m_pack(std::move(pack)) {}
+
 QString OnnxOcrProvider::name() const
 {
     return QStringLiteral("ONNX Runtime");
@@ -248,12 +250,24 @@ QString OnnxOcrProvider::name() const
 
 bool OnnxOcrProvider::isAvailable() const
 {
-    return m_session != nullptr && m_session->isValid();
+    if (m_session != nullptr) {
+        return m_session->isValid();
+    }
+    // The model is only loaded on first use, so availability is a bounded
+    // file check until then.
+    return QFileInfo::exists(m_pack.modelPath);
 }
 
 Result<OcrPageResult> OnnxOcrProvider::recognize(const QImage &image, const OcrOptions &options)
 {
     Q_UNUSED(options);
+    if (m_session == nullptr) {
+        auto session = createSession(m_pack.modelPath);
+        if (!session) {
+            return std::unexpected(session.error());
+        }
+        m_session = std::move(*session);
+    }
     if (!isAvailable()) {
         return fail(ErrorCode::ExternalToolUnavailable,
                     QStringLiteral("ONNX OCR is not available."),
@@ -278,13 +292,9 @@ Result<std::unique_ptr<OnnxOcrProvider>> OnnxOcrProvider::createFromModelPack(
         return std::unexpected(pack.error());
     }
 #ifdef AVERUNIE_HAVE_ONNXRUNTIME
-    auto session = std::make_unique<OrtInferenceSession>(pack->modelPath);
-    if (!session->isValid()) {
-        return fail(ErrorCode::ExternalToolUnavailable,
-                    QStringLiteral("The ONNX OCR model could not be loaded"),
-                    session->errorString());
-    }
-    return std::make_unique<OnnxOcrProvider>(*pack, std::move(session));
+    // The session is created lazily on first recognition to keep idle memory
+    // low; the pack itself is validated here.
+    return std::make_unique<OnnxOcrProvider>(*pack);
 #else
     return fail(ErrorCode::ExternalToolUnavailable,
                 QStringLiteral("ONNX OCR is not available in this build."),
