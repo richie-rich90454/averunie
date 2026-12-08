@@ -6,6 +6,36 @@
 # adapter is compiled out and the application reports the capability as
 # unavailable instead of pretending to support it.
 
+# zlib is shared by Minizip-ng and by the LibArchive dependency of Tesseract.
+# Build the vendored copy first and pin FindZLIB, so a zlib that happens to sit
+# next to the CMake executable (for example in an MSYS2 prefix) can never be
+# mixed into an MSVC build.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/CMakeLists.txt")
+    if(NOT TARGET zlibstatic)
+        set(_averunie_build_shared_backup "${BUILD_SHARED_LIBS}")
+        set(BUILD_SHARED_LIBS OFF)
+        set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+        add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib"
+                         "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib" EXCLUDE_FROM_ALL)
+        set(BUILD_SHARED_LIBS "${_averunie_build_shared_backup}")
+    endif()
+    # zlib.h lives in the source tree while zconf.h is generated into the build
+    # tree, so expose one combined include directory to FindZLIB.
+    set(_averunie_zlib_include "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib-include")
+    file(MAKE_DIRECTORY "${_averunie_zlib_include}")
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/zlib.h"
+              "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zconf.h"
+         DESTINATION "${_averunie_zlib_include}")
+    set(ZLIB_INCLUDE_DIR "${_averunie_zlib_include}" CACHE PATH "" FORCE)
+    set(ZLIB_LIBRARY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstatic.lib"
+        CACHE FILEPATH "" FORCE)
+    set(ZLIB_LIBRARY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstaticd.lib"
+        CACHE FILEPATH "" FORCE)
+    if(NOT TARGET ZLIB::ZLIB)
+        add_library(ZLIB::ZLIB ALIAS zlibstatic)
+    endif()
+endif()
+
 # qpdf: structural PDF processing.
 find_package(qpdf CONFIG QUIET)
 if(qpdf_FOUND AND TARGET qpdf::libqpdf)
@@ -110,30 +140,9 @@ endif()
 # The sources are vendored together with zlib so that archive support does not
 # depend on a system package and is built with the same compiler as Averunie.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/minizip-ng/CMakeLists.txt"
-   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/CMakeLists.txt")
+   AND TARGET zlibstatic)
     set(_averunie_build_shared_backup "${BUILD_SHARED_LIBS}")
     set(BUILD_SHARED_LIBS OFF)
-    set(ZLIB_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib"
-                     "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib" EXCLUDE_FROM_ALL)
-    # Pin FindZLIB to the vendored copy. Without this, a zlib that happens to
-    # live next to the CMake executable (for example in an MSYS2 prefix) is
-    # picked up and mixes foreign headers into an MSVC build.
-    # zlib.h lives in the source tree while zconf.h is generated into the build
-    # tree, so expose one combined include directory to FindZLIB.
-    set(_averunie_zlib_include "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib-include")
-    file(MAKE_DIRECTORY "${_averunie_zlib_include}")
-    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/zlib.h"
-              "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zconf.h"
-         DESTINATION "${_averunie_zlib_include}")
-    set(ZLIB_INCLUDE_DIR "${_averunie_zlib_include}" CACHE PATH "" FORCE)
-    set(ZLIB_LIBRARY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstatic.lib"
-        CACHE FILEPATH "" FORCE)
-    set(ZLIB_LIBRARY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstaticd.lib"
-        CACHE FILEPATH "" FORCE)
-    if(NOT TARGET ZLIB::ZLIB)
-        add_library(ZLIB::ZLIB ALIAS zlibstatic)
-    endif()
 
     set(MZ_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(MZ_BUILD_UNIT_TESTS OFF CACHE BOOL "" FORCE)
