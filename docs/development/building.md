@@ -1,7 +1,7 @@
 # Building Averunie
 
 Averunie builds with CMake and Ninja. Each platform uses one native toolchain:
-MSVC 2022 on Windows, GCC on Linux, and Apple Clang on macOS. Windows is the
+MSVC on Windows, GCC on Linux, and Apple Clang on macOS. Windows is the
 primary platform and the only one the project is currently developed and tested
 on directly.
 
@@ -11,8 +11,8 @@ on directly.
 |---|---|---|
 | CMake | 3.28 or newer | Required by `CMakePresets.json` |
 | Ninja | Any recent version | The preset generator |
-| C++ compiler | MSVC 2022 (v143), GCC, or Apple Clang | C++23 support is required |
-| Qt 6 | 6.5 minimum | 6.12.1 LTS is the targeted baseline |
+| C++ compiler | MSVC (Visual Studio 2022 or newer), GCC, or Apple Clang | C++23 support is required |
+| Qt 6 | 6.12 minimum | 6.12.1 LTS is the targeted baseline |
 | Git | Any | Optional; only for obtaining the source |
 
 Qt modules used: Core, Gui, Widgets (required), and Pdf, PdfWidgets, PrintSupport,
@@ -37,6 +37,10 @@ assumes developer-specific absolute paths. It searches, in order:
   - `.deps/prefix`
   - `.deps/vcpkg/installed/x64-windows-static-md`
   - `.deps/vcpkg/installed/x64-windows`
+
+`tools/deps/ensure-vcpkg-dependencies.ps1` installs optional native packages
+into `.deps/vcpkg` (retrying around flaky mirror downloads); nothing is
+installed globally.
 
 So the recommended layout is:
 
@@ -66,6 +70,11 @@ system with `find_package`, `find_path`, and `find_library`:
 | ONNX Runtime | `onnxruntime_cxx_api.h`, `onnxruntime` | Neural OCR provider is absent (the provider is unavailable without a model pack anyway) |
 | Ghostscript | Runtime executable path only | Maximum compression is unavailable |
 
+The verified Windows build finds qpdf and Tesseract (with Leptonica) under
+`.deps/vcpkg/installed/x64-windows-static-md`, so PDF structural tools and OCR
+are enabled. ONNX Runtime is not present, so the neural OCR provider is absent;
+it would report itself unavailable without a model pack anyway.
+
 Vendored dependencies are built from source in this tree, so no system copies
 are needed:
 
@@ -74,6 +83,8 @@ are needed:
 - zlib: `third_party/zlib`, built statically and pinned for Minizip-ng.
 - Minizip-ng: `third_party/minizip-ng`, built against the vendored zlib. It
   provides the ZIP backend for Office, OpenDocument, and EPUB packages.
+- GoogleTest: `third_party/googletest`, built only for the test tree. The tests
+  fall back to `FetchContent` only if the vendored tree is absent.
   Downloaded archives, when a dependency has to be fetched, are kept under
   `third_party/downloads`.
 
@@ -148,6 +159,11 @@ enabled. Every module has its own `CMakeLists.txt` in this checkout.
 | `averunie_worker_process` | static library | `workers/process` |
 | `AverunieWorker` | executable | `workers/main.cpp` |
 
+Optional dependency interface targets (`averunie_qpdf`, `averunie_tesseract`,
+`averunie_leptonica`, `averunie_onnxruntime`, `averunie_minizip`) exist only
+when the corresponding dependency is found. The vendored trees also provide
+`zlibstatic`/`ZLIB::ZLIB`, `MINIZIP::minizip`, and the GoogleTest targets.
+
 ## Running tests
 
 The project uses GoogleTest. `tests/CMakeLists.txt` registers the unit suites,
@@ -164,16 +180,23 @@ Test presets also exist for `linux-debug` and `macos-debug`.
 
 - `tests/unit`: GoogleTest suites for accessibility, contrast, remediation,
   export, OCR preprocessing and correction, Office adapters, PDF tools,
-  metadata, forms and signatures, annotations and annotation writing,
-  attachments, page cache, structure checks, redaction, printing, batch queue
-  and operations, collections, bookmarks, sessions, database, settings and
-  settings backup, search, reader search, speech, language packs, LibreOffice
-  conversion, searchable PDF writing, crash handling, and the worker protocol.
-- `tests/regression`: malformed-document regression cases.
+  metadata, forms and signatures, encryption, annotations and annotation
+  writing, attachments, page cache, structure checks, redaction, PDF
+  remediation writing, printing, batch queue and operations, collections,
+  bookmarks, sessions, database, settings and settings backup, search, reader
+  search, speech, language packs, LibreOffice conversion, searchable PDF
+  writing, crash handling, worker protocol, and worker process limits.
+- `tests/regression`: corpus documents opened through the registry (committed
+  fixtures in `tests/corpus` plus Office/EPUB/PNG fixtures generated at runtime),
+  and malformed-document cases.
 - `tests/integration`: PDF engine and form-filling integration tests.
 - `tests/gui`: Qt Test smoke tests for the main window, themes, high contrast,
-  the spread view, and the accessibility page (built only when Qt Test is
-  found).
+  the spread view, the accessibility page, and the security tools (encryption,
+  permissions, and confirmed redaction) (built only when Qt Test is found).
+- `tests/evaluation`: OCR accuracy evaluation. It measures character error rate
+  (CER), word error rate (WER), and bounding-box IoU on rendered reference text
+  at several sizes and DPI values, and skips itself when no OCR engine or
+  language data is available. See `tests/evaluation/README.md`.
 - `tests/fuzz`: optional corpus-driven fuzzing. With Clang it builds libFuzzer
   targets; with MSVC it builds a deterministic corpus driver.
 - `tests/performance`: optional benchmarks, enabled with
@@ -183,7 +206,7 @@ Test presets also exist for `linux-debug` and `macos-debug`.
 
 ### Windows (primary)
 
-- Use MSVC 2022, x64, and the v143 toolset.
+- Use MSVC x64. The verified build uses MSVC 14.50 from Visual Studio 18.
 - Do not mix MinGW-built libraries with MSVC-built ones.
 - Qt must be the official MSVC 2022 build.
 - The compiler options include `/W4`, `/permissive-`, `/utf-8`, `/EHsc`, and
@@ -197,7 +220,7 @@ Test presets also exist for `linux-debug` and `macos-debug`.
   `.deps/Qt/<version>/gcc_64`.
 - Configure with `cmake --preset linux-debug` (tests on) or `linux-release`.
 - The warning set is `-Wall -Wextra -Wpedantic -Wshadow -Wconversion`.
-- No Linux-specific packaging scripts are present yet.
+- Packaging is `tools/package/package-linux.sh` (see `releasing.md`).
 
 ### macOS
 

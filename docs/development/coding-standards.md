@@ -7,7 +7,7 @@ They are rules for consistency, not a style guide imported from elsewhere.
 
 - C++23 only for original application code. Do not introduce Rust, Go, Java, C#,
   Python, or JavaScript into the application build or runtime.
-- One native compiler toolchain per platform: MSVC 2022 on Windows, GCC on Linux,
+- One native compiler toolchain per platform: MSVC on Windows, GCC on Linux,
   Apple Clang on macOS. Never mix toolchains within a platform build.
 - Use the standard library before adding a dependency. Never add a dependency for
   a few lines of code.
@@ -42,6 +42,8 @@ They are rules for consistency, not a style guide imported from elsewhere.
 - Prefer model/view classes over creating one widget per row.
 - Set `objectName` on widgets that are styled by a stylesheet, and
   `accessibleName`/`accessibleDescription` on interactive controls.
+- Keyboard shortcuts come from `ShortcutCatalog`; register them on the action
+  by id instead of hard-coding a `QKeySequence` in the widget.
 - Keep processing logic out of widgets. Widgets call engines and services; they
   do not contain document parsing or recognition logic.
 - Store large binary content on the filesystem, never in SQLite blobs or JSON
@@ -124,9 +126,10 @@ English spelling: *color* (not colour), *behavior*, *recognize*, *normalize*,
 
 - New non-trivial logic (a branch, a loop, a parser, money, security, or a new
   module) gets a unit test.
-- Unit tests live in `tests/unit` and use GoogleTest. Malformed-input cases go
-  in `tests/regression`, engine integration tests in `tests/integration`, widget
-  smoke tests in `tests/gui` (Qt Test), and optional fuzzing or benchmarks in
-  `tests/fuzz` and `tests/performance`.
+- Unit tests live in `tests/unit` and use GoogleTest (vendored under
+  `third_party/googletest`). Malformed-input cases go in `tests/regression`,
+  engine integration tests in `tests/integration`, widget smoke tests in
+  `tests/gui` (Qt Test), OCR accuracy evaluation in `tests/evaluation`, and
+  optional fuzzing or benchmarks in `tests/fuzz` and `tests/performance`.
 - Every accessibility rule needs positive, negative, and edge-case coverage.
 - Prefer deterministic tests that do not depend on the developer's machine.

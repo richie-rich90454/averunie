@@ -50,6 +50,39 @@ A status bar shows the current state, an **Offline** indicator, and a
 **Portable** indicator when portable mode is active. The **Search** dock
 (`Ctrl+Shift+F`) searches every indexed document and opens a result at its page.
 
+## Keyboard shortcuts
+
+`ShortcutCatalog` (`ui/shell/ShortcutCatalog.h`) is the single source of the
+documented defaults. The main window registers the next/previous page, zoom,
+fit page/width, text recognition, batch, and settings entries from it. It also
+defines save, save as, search, and cancel entries that are not yet attached to
+actions (the reader has its own `Ctrl+F`).
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl+O` | Open document |
+| `Ctrl+Shift+O` | Open folder |
+| `Ctrl+P` | Print |
+| `Ctrl+W` | Close document tab |
+| `Ctrl+Q` | Quit (where the platform defines the standard key) |
+| `Ctrl+Shift+F` | Search all documents |
+| `Ctrl+Tab`, `Ctrl+Shift+Tab` | Next or previous document tab |
+| `Ctrl+Alt+O` | Text recognition workspace |
+| `Ctrl+Alt+B` | Batch workspace |
+| `Ctrl+,` | Settings (where the platform defines the standard key) |
+| `Page Down`, `Page Up` | Next or previous page |
+| `Ctrl++`, `Ctrl+-` | Zoom in or out |
+| `Ctrl+0`, `Ctrl+1` | Fit page or fit width |
+
+Annotation tools, when a PDF is open: `Ctrl+Shift+A` select text, `Ctrl+Shift+H`
+highlight, `Ctrl+Shift+U` underline, `Ctrl+Shift+K` strikeout, `Ctrl+Shift+N`
+text note, `Ctrl+Alt+F` free text, and `Escape` to clear the selection. These
+apply while the document workspace has focus.
+
+Reader: `Ctrl+F` find, `Ctrl+Shift+F` focus mode, `Ctrl+Shift+R` reading ruler,
+`Ctrl+Shift+T` table of contents, `F11` full screen, and `Ctrl+Shift+P` print.
+These apply while the reader page has focus.
+
 ## Privacy
 
 Everything runs on your computer. Averunie does not upload documents, require an

@@ -59,6 +59,10 @@ the active tab keeps its pages loaded.
   free text. Annotations are written as real PDF annotations to a new output
   file, never to the source. A signed document is refused unless you explicitly
   allow the signature to be invalidated.
+- **Convert to PDF** (Office input): when a LibreOffice executable is configured
+  in Settings, converts the document layout to a PDF you choose and offers to
+  open it in a new tab. Without LibreOffice the action explains what to install;
+  the structural preview still works.
 
 **Images** (PNG, JPEG, TIFF, BMP, and SVG when Qt Svg is present): the image is
 shown, with text in the inspector.
@@ -135,8 +139,7 @@ Requirements and limits:
 
 - OCR needs Tesseract with language data for the selected language. Without it,
   the controls are disabled and an explanation is shown.
-- The ONNX Runtime provider exists but is unavailable because no OCR model pack
-  is installed.
+- The ONNX OCR provider is compiled only when ONNX Runtime is found, and even then reports itself unavailable until a model pack is installed. The verified Windows build has neither the runtime nor a model pack.
 - Languages offered are English, Simplified Chinese, Traditional Chinese,
   Spanish, French, German, Japanese, and Korean. Whether one works depends on the
   Tesseract language data installed on the machine. Language packs are never
@@ -144,11 +147,12 @@ Requirements and limits:
 - **Export searchable PDF** writes the current page image with an invisible
   recognized text layer and reports any unmapped words or missing Unicode font.
   Multi-page searchable PDFs are produced by the Batch workspace's **Searchable
-  PDF** operation.
+  PDF** operation, by the CLI's `ocr --searchable-pdf`, and by the worker's
+  `ocr-searchable-pdf` operation.
 
 ## PDF tools (`PdfToolsPage`)
 
-Two tabs, both running work off the GUI thread.
+Four tabs, all running work off the GUI thread.
 
 **Page operations** (require qpdf):
 
@@ -183,6 +187,39 @@ Two tabs, both running work off the GUI thread.
 
 Validation checks that the output exists, opens (when Qt PDF is available), and
 has the expected page count and page sizes.
+
+**Metadata** (requires qpdf):
+
+- Choose an input PDF and inspect its information dictionary and XMP packet.
+- Edit title, author, subject, keywords, creator, producer, creation date, and
+  modification date, then save to a new PDF. An existing XMP packet is updated
+  from the edited fields.
+- **Remove metadata** strips the information dictionary and XMP into a new PDF.
+  This is not sanitization: embedded files, annotations, signatures, leftover
+  objects, and incremental updates may still carry identifiers, and the dialog
+  says so.
+- An encrypted input can be opened with its password. The password is never
+  logged or stored.
+
+**Security** (requires qpdf):
+
+- **Encryption:** choose an input and a different output, set a user password
+  (needed to open the result) and an owner password (full access), and choose
+  the permissions the user password grants: print, high-quality print, modify,
+  extract, annotate, and assemble. AES-256 (R6) is used. The output is reopened
+  to verify the password, permissions, page count, and text. Passwords are used
+  only for the operation and are never logged or saved.
+- **Decryption:** choose a protected input, its password, and an output. A user
+  password is accepted only when the document's permissions allow modification;
+  otherwise the request is refused rather than bypassing the restriction. The
+  owner password always works.
+- **Redaction:** choose an input, a page, and a normalized rectangle (x, y,
+  width, height in 0-1 page coordinates with a top-left origin), add as many
+  regions as needed, optionally remove metadata, and choose an output. Text,
+  images, fully covered vector paint, annotations, form widgets, and outline
+  entries in the regions are removed, then the output is reopened and
+  re-analyzed. If anything removed is still present, the operation fails and
+  the output is deleted. Redaction cannot be undone.
 
 ## Batch (`BatchPage`)
 
@@ -223,5 +260,5 @@ Preferences are stored in the local database and applied as they are changed:
 
 Some values are stored preferences that individual workspaces read when they
 are created or reloaded; the workspace controls remain authoritative for the
-current session. The LibreOffice path is stored, but LibreOffice rendering is
-not wired into the UI.
+current session. The LibreOffice path is used by the Document workspace's
+convert-to-PDF action.
