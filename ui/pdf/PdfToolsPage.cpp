@@ -2,6 +2,8 @@
 
 #include "PagePreviewDialog.h"
 
+#include "pdf/redaction/PdfRedactor.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDir>
@@ -20,6 +22,7 @@
 #include <QMetaObject>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTextBrowser>
@@ -42,6 +45,33 @@ QString suggestedOutput(const QString &input, const QString &suffix)
         return {};
     }
     return info.absoluteDir().filePath(info.completeBaseName() + suffix);
+}
+
+QString chosenPdfOutput(QWidget *parent, const QString &title, const QString &suggested)
+{
+    QString path = QFileDialog::getSaveFileName(parent, title, suggested,
+                                               QStringLiteral("PDF files (*.pdf)"));
+    if (!path.isEmpty() && !path.endsWith(QStringLiteral(".pdf"), Qt::CaseInsensitive)) {
+        path += QStringLiteral(".pdf");
+    }
+    return path;
+}
+
+/// A line edit plus a Browse button, wired into a form row.
+QWidget *pathRow(QWidget *parent, QLineEdit *&edit, QPushButton *&button,
+                 const QString &placeholder, const QString &accessibleName)
+{
+    auto *row = new QWidget(parent);
+    auto *layout = new QHBoxLayout(row);
+    layout->setContentsMargins(0, 0, 0, 0);
+    edit = new QLineEdit(row);
+    edit->setPlaceholderText(placeholder);
+    edit->setAccessibleName(accessibleName);
+    button = new QPushButton(QStringLiteral("Browse..."), row);
+    button->setAccessibleName(QStringLiteral("Browse for %1").arg(accessibleName.toLower()));
+    layout->addWidget(edit, 1);
+    layout->addWidget(button);
+    return row;
 }
 
 Result<QStringList> filesAfter(Status status, const QString &path)
@@ -224,6 +254,7 @@ PdfToolsPage::PdfToolsPage(QWidget *parent) : QWidget(parent)
     updateOperationControls();
     updateCompressionControls();
     updateMetadataControls();
+    updateSecurityControls();
     showText(QStringLiteral("Choose a PDF tool, set its options, and run it. Every operation writes a new file; the input is never overwritten."));
 }
 
@@ -244,6 +275,7 @@ void PdfToolsPage::buildUi()
     m_tabs->addTab(buildOperationsTab(), QStringLiteral("Page operations"));
     m_tabs->addTab(buildCompressionTab(), QStringLiteral("Compression"));
     m_tabs->addTab(buildMetadataTab(), QStringLiteral("Metadata"));
+    m_tabs->addTab(buildSecurityTab(), QStringLiteral("Security"));
     layout->addWidget(m_tabs, 1);
 
     auto *footer = new QWidget(this);
@@ -661,6 +693,227 @@ QWidget *PdfToolsPage::buildMetadataTab()
     return tab;
 }
 
+QWidget *PdfToolsPage::buildSecurityTab()
+{
+    auto *tab = new QWidget;
+    auto *outer = new QVBoxLayout(tab);
+    outer->setContentsMargins(0, 0, 0, 0);
+
+    auto *scroll = new QScrollArea(tab);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    auto *content = new QWidget(scroll);
+    auto *layout = new QVBoxLayout(content);
+    layout->setContentsMargins(14, 14, 14, 14);
+    layout->setSpacing(10);
+
+    // Encryption
+    auto *encryptBox = new QGroupBox(QStringLiteral("Encryption"), content);
+    auto *encryptForm = new QFormLayout(encryptBox);
+    QPushButton *encryptInputBrowse = nullptr;
+    QPushButton *encryptOutputBrowse = nullptr;
+    encryptForm->addRow(QStringLiteral("Input"),
+                        pathRow(encryptBox, m_encryptInput, encryptInputBrowse,
+                                QStringLiteral("PDF to protect"),
+                                QStringLiteral("Input PDF for encryption")));
+    encryptForm->addRow(QStringLiteral("Output"),
+                        pathRow(encryptBox, m_encryptOutput, encryptOutputBrowse,
+                                QStringLiteral("Encrypted output PDF"),
+                                QStringLiteral("Encrypted output PDF")));
+
+    m_encryptUserPassword = new QLineEdit(encryptBox);
+    m_encryptUserPassword->setEchoMode(QLineEdit::Password);
+    m_encryptUserPassword->setAccessibleName(QStringLiteral("User password"));
+    m_encryptUserPassword->setPlaceholderText(
+        QStringLiteral("Password readers must supply to open the PDF"));
+    encryptForm->addRow(QStringLiteral("User password"), m_encryptUserPassword);
+
+    m_encryptOwnerPassword = new QLineEdit(encryptBox);
+    m_encryptOwnerPassword->setEchoMode(QLineEdit::Password);
+    m_encryptOwnerPassword->setAccessibleName(QStringLiteral("Owner password"));
+    m_encryptOwnerPassword->setPlaceholderText(
+        QStringLiteral("Password that grants full access"));
+    encryptForm->addRow(QStringLiteral("Owner password"), m_encryptOwnerPassword);
+
+    auto *passwordNote = new QLabel(
+        QStringLiteral("Passwords are used only for this operation. They are never logged or saved."),
+        encryptBox);
+    passwordNote->setWordWrap(true);
+    passwordNote->setObjectName(QStringLiteral("subtle"));
+    encryptForm->addRow(QString(), passwordNote);
+
+    auto *permissionBox = new QGroupBox(QStringLiteral("Permissions for the user password"), encryptBox);
+    auto *permissionLayout = new QVBoxLayout(permissionBox);
+    const QStringList permissionNames{
+        QStringLiteral("Print"),
+        QStringLiteral("High-quality print"),
+        QStringLiteral("Modify content"),
+        QStringLiteral("Extract text and images"),
+        QStringLiteral("Annotate and fill forms"),
+        QStringLiteral("Assemble pages")};
+    for (int index = 0; index < permissionNames.size(); ++index) {
+        auto *check = new QCheckBox(permissionNames.at(index), permissionBox);
+        check->setChecked(true);
+        check->setAccessibleName(permissionNames.at(index));
+        m_permissionChecks[static_cast<std::size_t>(index)] = check;
+        permissionLayout->addWidget(check);
+    }
+    encryptForm->addRow(permissionBox);
+
+    m_runEncrypt = new QPushButton(QStringLiteral("Encrypt"), encryptBox);
+    m_runEncrypt->setAccessibleName(QStringLiteral("Encrypt the PDF"));
+    encryptForm->addRow(m_runEncrypt);
+
+    m_encryptReport = new QLabel(encryptBox);
+    m_encryptReport->setWordWrap(true);
+    m_encryptReport->setTextInteractionFlags(Qt::TextSelectableByMouse
+                                             | Qt::TextSelectableByKeyboard);
+    m_encryptReport->setObjectName(QStringLiteral("subtle"));
+    m_encryptReport->setAccessibleName(QStringLiteral("Encryption result"));
+    encryptForm->addRow(m_encryptReport);
+    layout->addWidget(encryptBox);
+
+    // Decryption
+    auto *decryptBox = new QGroupBox(QStringLiteral("Decryption"), content);
+    auto *decryptForm = new QFormLayout(decryptBox);
+    QPushButton *decryptInputBrowse = nullptr;
+    QPushButton *decryptOutputBrowse = nullptr;
+    decryptForm->addRow(QStringLiteral("Input"),
+                        pathRow(decryptBox, m_decryptInput, decryptInputBrowse,
+                                QStringLiteral("Protected PDF"),
+                                QStringLiteral("Encrypted input PDF")));
+    m_decryptPassword = new QLineEdit(decryptBox);
+    m_decryptPassword->setEchoMode(QLineEdit::Password);
+    m_decryptPassword->setAccessibleName(QStringLiteral("Password for the protected PDF"));
+    m_decryptPassword->setPlaceholderText(
+        QStringLiteral("User or owner password of the input"));
+    decryptForm->addRow(QStringLiteral("Password"), m_decryptPassword);
+    decryptForm->addRow(QStringLiteral("Output"),
+                        pathRow(decryptBox, m_decryptOutput, decryptOutputBrowse,
+                                QStringLiteral("Unprotected output PDF"),
+                                QStringLiteral("Decrypted output PDF")));
+    m_runDecrypt = new QPushButton(QStringLiteral("Decrypt"), decryptBox);
+    m_runDecrypt->setAccessibleName(QStringLiteral("Decrypt the PDF"));
+    decryptForm->addRow(m_runDecrypt);
+
+    m_decryptReport = new QLabel(decryptBox);
+    m_decryptReport->setWordWrap(true);
+    m_decryptReport->setTextInteractionFlags(Qt::TextSelectableByMouse
+                                             | Qt::TextSelectableByKeyboard);
+    m_decryptReport->setObjectName(QStringLiteral("subtle"));
+    m_decryptReport->setAccessibleName(QStringLiteral("Decryption result"));
+    decryptForm->addRow(m_decryptReport);
+    layout->addWidget(decryptBox);
+
+    // Redaction
+    auto *redactBox = new QGroupBox(QStringLiteral("Redaction"), content);
+    auto *redactForm = new QFormLayout(redactBox);
+    QPushButton *redactInputBrowse = nullptr;
+    QPushButton *redactOutputBrowse = nullptr;
+    redactForm->addRow(QStringLiteral("Input"),
+                       pathRow(redactBox, m_redactInput, redactInputBrowse,
+                               QStringLiteral("PDF to redact"),
+                               QStringLiteral("Input PDF for redaction")));
+
+    m_redactPage = new QSpinBox(redactBox);
+    m_redactPage->setRange(1, 99999);
+    m_redactPage->setAccessibleName(QStringLiteral("Redaction region page"));
+    redactForm->addRow(QStringLiteral("Page"), m_redactPage);
+
+    auto *rectRow = new QWidget(redactBox);
+    auto *rectLayout = new QHBoxLayout(rectRow);
+    rectLayout->setContentsMargins(0, 0, 0, 0);
+    const QStringList rectNames{QStringLiteral("x"), QStringLiteral("y"),
+                                QStringLiteral("width"), QStringLiteral("height")};
+    for (int index = 0; index < rectNames.size(); ++index) {
+        auto *spin = new QDoubleSpinBox(rectRow);
+        spin->setRange(0.0, 1.0);
+        spin->setDecimals(3);
+        spin->setSingleStep(0.01);
+        spin->setValue(index >= 2 ? 0.1 : 0.0);
+        spin->setAccessibleName(QStringLiteral("Redaction region %1").arg(rectNames.at(index)));
+        rectLayout->addWidget(new QLabel(rectNames.at(index), rectRow));
+        rectLayout->addWidget(spin);
+        m_redactRect[static_cast<std::size_t>(index)] = spin;
+    }
+    redactForm->addRow(QStringLiteral("Region (normalized)"), rectRow);
+
+    auto *regionButtons = new QWidget(redactBox);
+    auto *regionButtonLayout = new QHBoxLayout(regionButtons);
+    regionButtonLayout->setContentsMargins(0, 0, 0, 0);
+    m_addRegion = new QPushButton(QStringLiteral("Add region"), regionButtons);
+    m_addRegion->setAccessibleName(QStringLiteral("Add redaction region"));
+    m_removeRegion = new QPushButton(QStringLiteral("Remove selected"), regionButtons);
+    m_removeRegion->setAccessibleName(QStringLiteral("Remove selected redaction region"));
+    regionButtonLayout->addWidget(m_addRegion);
+    regionButtonLayout->addWidget(m_removeRegion);
+    regionButtonLayout->addStretch(1);
+    redactForm->addRow(regionButtons);
+
+    m_redactRegions = new QListWidget(redactBox);
+    m_redactRegions->setAccessibleName(QStringLiteral("Redaction regions"));
+    m_redactRegions->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_redactRegions->setMinimumHeight(90);
+    redactForm->addRow(QStringLiteral("Regions"), m_redactRegions);
+
+    m_redactRemoveMetadata = new QCheckBox(QStringLiteral("Also remove document metadata"), redactBox);
+    m_redactRemoveMetadata->setAccessibleName(QStringLiteral("Remove metadata during redaction"));
+    redactForm->addRow(m_redactRemoveMetadata);
+
+    redactForm->addRow(QStringLiteral("Output"),
+                       pathRow(redactBox, m_redactOutput, redactOutputBrowse,
+                               QStringLiteral("Redacted output PDF"),
+                               QStringLiteral("Redacted output PDF")));
+
+    auto *redactWarning = new QLabel(
+        QStringLiteral("Redaction permanently removes content from the output PDF. Removed text, images and vector content cannot be recovered, and the operation cannot be undone."),
+        redactBox);
+    redactWarning->setWordWrap(true);
+    redactWarning->setObjectName(QStringLiteral("subtle"));
+    redactForm->addRow(redactWarning);
+
+    m_runRedact = new QPushButton(QStringLiteral("Redact"), redactBox);
+    m_runRedact->setAccessibleName(QStringLiteral("Redact the PDF"));
+    redactForm->addRow(m_runRedact);
+
+    m_redactReport = new QLabel(redactBox);
+    m_redactReport->setWordWrap(true);
+    m_redactReport->setTextInteractionFlags(Qt::TextSelectableByMouse
+                                            | Qt::TextSelectableByKeyboard);
+    m_redactReport->setObjectName(QStringLiteral("subtle"));
+    m_redactReport->setAccessibleName(QStringLiteral("Redaction result"));
+    redactForm->addRow(m_redactReport);
+    layout->addWidget(redactBox);
+
+    m_securityAvailability = new QLabel(content);
+    m_securityAvailability->setWordWrap(true);
+    m_securityAvailability->setObjectName(QStringLiteral("subtle"));
+    m_securityAvailability->setAccessibleName(QStringLiteral("Security tools availability"));
+    layout->addWidget(m_securityAvailability);
+    layout->addStretch(1);
+
+    scroll->setWidget(content);
+    outer->addWidget(scroll);
+
+    connect(encryptInputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseEncryptInput);
+    connect(encryptOutputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseEncryptOutput);
+    connect(m_runEncrypt, &QPushButton::clicked, this, &PdfToolsPage::runEncrypt);
+    connect(decryptInputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseDecryptInput);
+    connect(decryptOutputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseDecryptOutput);
+    connect(m_runDecrypt, &QPushButton::clicked, this, &PdfToolsPage::runDecrypt);
+    connect(redactInputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseRedactInput);
+    connect(redactOutputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseRedactOutput);
+    connect(m_addRegion, &QPushButton::clicked, this, &PdfToolsPage::addRedactionRegion);
+    connect(m_removeRegion, &QPushButton::clicked, this, &PdfToolsPage::removeRedactionRegion);
+    connect(m_runRedact, &QPushButton::clicked, this, &PdfToolsPage::runRedact);
+    connect(m_redactRegions, &QListWidget::currentRowChanged, this,
+            [this](int) { updateSecurityControls(); });
+    connect(m_permissionChecks[0], &QCheckBox::toggled, this,
+            [this](bool) { updateSecurityControls(); });
+    return tab;
+}
+
+
 void PdfToolsPage::addInputFiles()
 {
     const QStringList files = QFileDialog::getOpenFileNames(
@@ -783,6 +1036,78 @@ void PdfToolsPage::browseMetadataOutput()
     m_metadataOutput->setText(path);
 }
 
+void PdfToolsPage::browseEncryptInput()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Choose a PDF to encrypt"), QString(),
+        QStringLiteral("PDF files (*.pdf);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    m_encryptInput->setText(path);
+    if (m_encryptOutput->text().isEmpty()) {
+        m_encryptOutput->setText(suggestedOutput(path, QStringLiteral("_encrypted.pdf")));
+    }
+}
+
+void PdfToolsPage::browseEncryptOutput()
+{
+    const QString path = chosenPdfOutput(
+        this, QStringLiteral("Choose encrypted output PDF"),
+        suggestedOutput(m_encryptInput->text(), QStringLiteral("_encrypted.pdf")));
+    if (!path.isEmpty()) {
+        m_encryptOutput->setText(path);
+    }
+}
+
+void PdfToolsPage::browseDecryptInput()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Choose a protected PDF"), QString(),
+        QStringLiteral("PDF files (*.pdf);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    m_decryptInput->setText(path);
+    if (m_decryptOutput->text().isEmpty()) {
+        m_decryptOutput->setText(suggestedOutput(path, QStringLiteral("_decrypted.pdf")));
+    }
+}
+
+void PdfToolsPage::browseDecryptOutput()
+{
+    const QString path = chosenPdfOutput(
+        this, QStringLiteral("Choose decrypted output PDF"),
+        suggestedOutput(m_decryptInput->text(), QStringLiteral("_decrypted.pdf")));
+    if (!path.isEmpty()) {
+        m_decryptOutput->setText(path);
+    }
+}
+
+void PdfToolsPage::browseRedactInput()
+{
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("Choose a PDF to redact"), QString(),
+        QStringLiteral("PDF files (*.pdf);;All files (*)"));
+    if (path.isEmpty()) {
+        return;
+    }
+    m_redactInput->setText(path);
+    if (m_redactOutput->text().isEmpty()) {
+        m_redactOutput->setText(suggestedOutput(path, QStringLiteral("_redacted.pdf")));
+    }
+}
+
+void PdfToolsPage::browseRedactOutput()
+{
+    const QString path = chosenPdfOutput(
+        this, QStringLiteral("Choose redacted output PDF"),
+        suggestedOutput(m_redactInput->text(), QStringLiteral("_redacted.pdf")));
+    if (!path.isEmpty()) {
+        m_redactOutput->setText(path);
+    }
+}
+
 void PdfToolsPage::updateOperationControls()
 {
     const PageOperation operation = static_cast<PageOperation>(m_operationCombo->currentData().toInt());
@@ -892,6 +1217,55 @@ void PdfToolsPage::updateMetadataControls()
         m_metadataAvailability->setText(QStringLiteral(
             "qpdf is available. Edits and removals are written to a new file; the input is never modified."));
     }
+}
+
+void PdfToolsPage::updateSecurityControls()
+{
+    const bool encryptionAvailable = PdfEncryption::isAvailable();
+    const bool redactionAvailable = PdfRedactor::isAvailable();
+
+    for (QLineEdit *edit : {m_encryptInput, m_encryptOutput, m_encryptUserPassword,
+                            m_encryptOwnerPassword, m_decryptInput, m_decryptOutput,
+                            m_decryptPassword, m_redactInput, m_redactOutput}) {
+        edit->setEnabled(!m_busy);
+    }
+    for (QCheckBox *check : m_permissionChecks) {
+        check->setEnabled(!m_busy && encryptionAvailable);
+    }
+    m_permissionChecks[1]->setEnabled(!m_busy && encryptionAvailable
+                                     && m_permissionChecks[0]->isChecked());
+    m_runEncrypt->setEnabled(!m_busy && encryptionAvailable);
+    m_runDecrypt->setEnabled(!m_busy && encryptionAvailable);
+
+    m_redactPage->setEnabled(!m_busy && redactionAvailable);
+    for (QDoubleSpinBox *spin : m_redactRect) {
+        spin->setEnabled(!m_busy && redactionAvailable);
+    }
+    m_addRegion->setEnabled(!m_busy && redactionAvailable);
+    m_removeRegion->setEnabled(!m_busy && redactionAvailable
+                               && m_redactRegions->currentRow() >= 0);
+    m_redactRegions->setEnabled(!m_busy && redactionAvailable);
+    m_redactRemoveMetadata->setEnabled(!m_busy && redactionAvailable);
+    m_runRedact->setEnabled(!m_busy && redactionAvailable && !m_redactionRegions.isEmpty());
+    m_runRedact->setToolTip(m_redactionRegions.isEmpty()
+                                ? QStringLiteral("Add at least one region to redact.")
+                                : QString());
+
+    QStringList notes;
+    if (encryptionAvailable && redactionAvailable) {
+        notes << QStringLiteral("qpdf is available. Encryption uses AES-256 and redaction removes content from a new output copy; the input is never modified.");
+        notes << QStringLiteral("These operations cannot be canceled once started, because the engine does not report progress or accept a cancel request.");
+    } else {
+        if (!encryptionAvailable) {
+            notes << QStringLiteral("Encryption and decryption are unavailable: %1")
+                         .arg(PdfEncryption::unavailableReason());
+        }
+        if (!redactionAvailable) {
+            notes << QStringLiteral("Redaction is unavailable: %1")
+                         .arg(PdfRedactor::unavailableReason());
+        }
+    }
+    m_securityAvailability->setText(notes.join(QLatin1Char('\n')));
 }
 
 void PdfToolsPage::updateSizeLabel()
@@ -1426,6 +1800,154 @@ void PdfToolsPage::removeMetadata()
         false);
 }
 
+void PdfToolsPage::addRedactionRegion()
+{
+    const QRectF rect(m_redactRect[0]->value(), m_redactRect[1]->value(),
+                      m_redactRect[2]->value(), m_redactRect[3]->value());
+    if (rect.width() <= 0.0 || rect.height() <= 0.0) {
+        showText(QStringLiteral("The region needs a positive width and height."));
+        return;
+    }
+    if (rect.left() < 0.0 || rect.top() < 0.0 || rect.right() > 1.0 || rect.bottom() > 1.0) {
+        showText(QStringLiteral("Normalized coordinates must stay between 0 and 1."));
+        return;
+    }
+    RedactionRegion region;
+    region.page = m_redactPage->value() - 1;
+    region.rect = rect;
+    m_redactionRegions.append(region);
+    refreshRedactionRegions();
+}
+
+void PdfToolsPage::removeRedactionRegion()
+{
+    const int row = m_redactRegions->currentRow();
+    if (row < 0 || row >= m_redactionRegions.size()) {
+        return;
+    }
+    m_redactionRegions.remove(row);
+    refreshRedactionRegions();
+}
+
+void PdfToolsPage::refreshRedactionRegions()
+{
+    m_redactRegions->clear();
+    for (const RedactionRegion &region : m_redactionRegions) {
+        m_redactRegions->addItem(
+            QStringLiteral("Page %1: x %2, y %3, width %4, height %5")
+                .arg(region.page + 1)
+                .arg(region.rect.x(), 0, 'f', 3)
+                .arg(region.rect.y(), 0, 'f', 3)
+                .arg(region.rect.width(), 0, 'f', 3)
+                .arg(region.rect.height(), 0, 'f', 3));
+    }
+    updateSecurityControls();
+}
+
+void PdfToolsPage::runEncrypt()
+{
+    if (m_busy) {
+        return;
+    }
+    PdfEncryptRequest request;
+    request.inputPath = m_encryptInput->text().trimmed();
+    request.outputPath = m_encryptOutput->text().trimmed();
+    request.userPassword = m_encryptUserPassword->text();
+    request.ownerPassword = m_encryptOwnerPassword->text();
+    request.permissions = currentPermissions();
+    if (const Status status = request.validate(); !status) {
+        showError(status.error());
+        return;
+    }
+
+    m_encryptReport->setText(QStringLiteral("Encrypting..."));
+    startWorker(
+        [this, request] {
+            const Result<PdfEncryptionReport> result = PdfEncryption::encrypt(request);
+            QMetaObject::invokeMethod(
+                this, [this, result] { finishEncryption(result, false); },
+                Qt::QueuedConnection);
+        },
+        false);
+}
+
+void PdfToolsPage::runDecrypt()
+{
+    if (m_busy) {
+        return;
+    }
+    PdfDecryptRequest request;
+    request.inputPath = m_decryptInput->text().trimmed();
+    request.outputPath = m_decryptOutput->text().trimmed();
+    request.password = m_decryptPassword->text();
+    if (const Status status = request.validate(); !status) {
+        showError(status.error());
+        return;
+    }
+
+    m_decryptReport->setText(QStringLiteral("Decrypting..."));
+    startWorker(
+        [this, request] {
+            const Result<PdfEncryptionReport> result = PdfEncryption::decrypt(request);
+            QMetaObject::invokeMethod(
+                this, [this, result] { finishEncryption(result, true); },
+                Qt::QueuedConnection);
+        },
+        false);
+}
+
+void PdfToolsPage::runRedact()
+{
+    if (m_busy) {
+        return;
+    }
+    RedactionRequest request;
+    request.inputPath = m_redactInput->text().trimmed();
+    request.outputPath = m_redactOutput->text().trimmed();
+    request.regions = m_redactionRegions;
+    request.removeMetadata = m_redactRemoveMetadata->isChecked();
+    if (const Status status = request.validate(); !status) {
+        showError(status.error());
+        return;
+    }
+    if (const Result<int> pageCount = pageCountFor(request.inputPath); pageCount) {
+        for (const RedactionRegion &region : request.regions) {
+            if (region.page >= *pageCount) {
+                showText(QStringLiteral("Region page %1 does not exist; the document has %2 pages.")
+                             .arg(region.page + 1)
+                             .arg(*pageCount));
+                return;
+            }
+        }
+    }
+
+    QMessageBox warning(QMessageBox::Warning, QStringLiteral("Redact permanently?"),
+                        QStringLiteral(
+                            "Redaction permanently removes the marked content from the output PDF. "
+                            "Removed text, images and vector content cannot be recovered, and the "
+                            "operation cannot be undone.\n\nInput: %1\nOutput: %2\n\n"
+                            "The input file is left unchanged.")
+                            .arg(request.inputPath, request.outputPath),
+                        QMessageBox::NoButton, this);
+    QPushButton *redactButton =
+        warning.addButton(QStringLiteral("Redact"), QMessageBox::DestructiveRole);
+    warning.addButton(QMessageBox::Cancel);
+    warning.setDefaultButton(QMessageBox::Cancel);
+    warning.exec();
+    if (warning.clickedButton() != redactButton) {
+        return;
+    }
+
+    m_redactReport->setText(QStringLiteral("Redacting..."));
+    startWorker(
+        [this, request] {
+            const Result<RedactionReport> result = PdfRedactor::redact(request);
+            QMetaObject::invokeMethod(
+                this, [this, result] { finishRedaction(result); }, Qt::QueuedConnection);
+        },
+        false);
+}
+
 void PdfToolsPage::cancelCurrentWork()
 {
     if (!m_busy || !m_cancelable) {
@@ -1471,6 +1993,7 @@ void PdfToolsPage::setBusy(bool busy)
     updateOperationControls();
     updateCompressionControls();
     updateMetadataControls();
+    updateSecurityControls();
 }
 
 void PdfToolsPage::finishOperation(const Result<QStringList> &result)
@@ -1566,6 +2089,57 @@ void PdfToolsPage::finishMetadataWrite(const Result<PdfMetadataEditReport> &repo
     showText(lines.join(QLatin1Char('\n')));
 }
 
+void PdfToolsPage::finishEncryption(const Result<PdfEncryptionReport> &report, bool decryption)
+{
+    joinWorker();
+    setBusy(false);
+    QLabel *label = decryption ? m_decryptReport : m_encryptReport;
+    if (!report) {
+        QString text = QStringLiteral("Error: %1").arg(report.error().message);
+        if (!report.error().detail.isEmpty()) {
+            text += QLatin1Char('\n') + report.error().detail;
+        }
+        if (report.error().code == ErrorCode::PermissionDenied) {
+            text += QStringLiteral(
+                "\nThe password opened the document but does not allow removing its protection. "
+                "Use the owner password, or a password that grants modification permission.");
+        }
+        label->setText(text);
+        showError(report.error());
+        return;
+    }
+
+    QString text = report->toPlainText();
+    if (!report->valid()) {
+        text = QStringLiteral("Warning: the report did not pass every check.\n") + text;
+    }
+    label->setText(text);
+    showText(text);
+}
+
+void PdfToolsPage::finishRedaction(const Result<RedactionReport> &report)
+{
+    joinWorker();
+    setBusy(false);
+    if (!report) {
+        m_redactReport->setText(QStringLiteral("Redaction failed: %1")
+                                    .arg(report.error().toString()));
+        showError(report.error());
+        return;
+    }
+
+    const QString summary = report->summary();
+    if (report->verified) {
+        m_redactReport->setText(
+            QStringLiteral("Redaction completed and the output was verified.\n") + summary);
+        showText(m_redactReport->text());
+    } else {
+        m_redactReport->setText(
+            QStringLiteral("Redaction did NOT verify. The output was rejected.\n") + summary);
+        showText(m_redactReport->text());
+    }
+}
+
 QString PdfToolsPage::linearizationSummary(const QString &path) const
 {
 #ifdef AVERUNIE_HAVE_QPDF
@@ -1630,6 +2204,18 @@ PdfInfoMetadata PdfToolsPage::currentMetadata() const
                          m_metadataFields[static_cast<std::size_t>(field)]->text());
     }
     return metadata;
+}
+
+PdfPermissions PdfToolsPage::currentPermissions() const
+{
+    PdfPermissions permissions;
+    permissions.print = m_permissionChecks[0]->isChecked();
+    permissions.printHighQuality = permissions.print && m_permissionChecks[1]->isChecked();
+    permissions.modify = m_permissionChecks[2]->isChecked();
+    permissions.extract = m_permissionChecks[3]->isChecked();
+    permissions.annotate = m_permissionChecks[4]->isChecked();
+    permissions.assemble = m_permissionChecks[5]->isChecked();
+    return permissions;
 }
 
 CompressionSettings PdfToolsPage::currentCompressionSettings() const

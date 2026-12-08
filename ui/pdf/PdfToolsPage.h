@@ -13,6 +13,8 @@
 #include "pdf/metadata/PdfMetadataInspector.h"
 #include "pdf/operations/PdfOperations.h"
 #include "pdf/operations/PdfOperationTypes.h"
+#include "pdf/redaction/RedactionTypes.h"
+#include "pdf/security/PdfEncryption.h"
 #include "pdf/validation/PdfValidator.h"
 
 class QCheckBox;
@@ -49,6 +51,7 @@ private:
     QWidget *buildOperationsTab();
     QWidget *buildCompressionTab();
     QWidget *buildMetadataTab();
+    QWidget *buildSecurityTab();
 
     void addInputFiles();
     void removeSelectedInput();
@@ -58,9 +61,16 @@ private:
     void browseGhostscript();
     void browseMetadataInput();
     void browseMetadataOutput();
+    void browseEncryptInput();
+    void browseEncryptOutput();
+    void browseDecryptInput();
+    void browseDecryptOutput();
+    void browseRedactInput();
+    void browseRedactOutput();
     void updateOperationControls();
     void updateCompressionControls();
     void updateMetadataControls();
+    void updateSecurityControls();
     void updateSizeLabel();
 
     void runPageOperation();
@@ -68,6 +78,12 @@ private:
     void inspectMetadata();
     void saveMetadata();
     void removeMetadata();
+    void runEncrypt();
+    void runDecrypt();
+    void runRedact();
+    void addRedactionRegion();
+    void removeRedactionRegion();
+    void refreshRedactionRegions();
     void cancelCurrentWork();
 
     void startWorker(std::function<void()> work, bool cancelable = true);
@@ -79,6 +95,8 @@ private:
                                   const QString &language);
     void finishMetadataWrite(const Result<PdfMetadataEditReport> &report, bool validated,
                              const QString &validationText, bool removal);
+    void finishEncryption(const Result<PdfEncryptionReport> &report, bool decryption);
+    void finishRedaction(const Result<RedactionReport> &report);
 
     void showText(const QString &text);
     void showError(const Error &error);
@@ -86,6 +104,7 @@ private:
     [[nodiscard]] Result<int> pageCountFor(const QString &path) const;
     [[nodiscard]] CompressionSettings currentCompressionSettings() const;
     [[nodiscard]] PdfInfoMetadata currentMetadata() const;
+    [[nodiscard]] PdfPermissions currentPermissions() const;
     [[nodiscard]] QString linearizationSummary(const QString &path) const;
 
     // Page operations
@@ -146,6 +165,34 @@ private:
     QLabel *m_metadataAvailability = nullptr;
     QString m_inspectedPath;
     int m_inspectedPageCount = -1;
+
+    // Security
+    QLineEdit *m_encryptInput = nullptr;
+    QLineEdit *m_encryptOutput = nullptr;
+    QLineEdit *m_encryptUserPassword = nullptr;
+    QLineEdit *m_encryptOwnerPassword = nullptr;
+    std::array<QCheckBox *, 6> m_permissionChecks{};
+    QPushButton *m_runEncrypt = nullptr;
+    QLabel *m_encryptReport = nullptr;
+
+    QLineEdit *m_decryptInput = nullptr;
+    QLineEdit *m_decryptOutput = nullptr;
+    QLineEdit *m_decryptPassword = nullptr;
+    QPushButton *m_runDecrypt = nullptr;
+    QLabel *m_decryptReport = nullptr;
+
+    QLineEdit *m_redactInput = nullptr;
+    QLineEdit *m_redactOutput = nullptr;
+    QSpinBox *m_redactPage = nullptr;
+    std::array<QDoubleSpinBox *, 4> m_redactRect{};
+    QListWidget *m_redactRegions = nullptr;
+    QPushButton *m_addRegion = nullptr;
+    QPushButton *m_removeRegion = nullptr;
+    QCheckBox *m_redactRemoveMetadata = nullptr;
+    QPushButton *m_runRedact = nullptr;
+    QLabel *m_redactReport = nullptr;
+    QLabel *m_securityAvailability = nullptr;
+    QVector<RedactionRegion> m_redactionRegions;
 
     // Shared progress and report
     QTabWidget *m_tabs = nullptr;
