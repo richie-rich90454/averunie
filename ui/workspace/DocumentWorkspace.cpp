@@ -7,6 +7,7 @@
 #ifdef AVERUNIE_HAVE_QT_PDF
 #include "PdfSpreadView.h"
 #endif
+#include "document/detection/FormatDetector.h"
 #include "pdf/navigation/DocumentOutline.h"
 #include "pdf/accessibility/PdfStructureReport.h"
 #include "pdf/printing/PrintPipeline.h"
@@ -1179,7 +1180,7 @@ void DocumentWorkspace::display(const Document &document)
     m_documentTitle->setText(document.displayName);
     m_documentSubtitle->setText(
         QStringLiteral("%1  \u00b7  %2 page%3")
-            .arg(document.format.toUpper())
+            .arg(FormatDetector::displayNameForId(document.format))
             .arg(document.pageCount())
             .arg(document.pageCount() == 1 ? QString() : QStringLiteral("s")));
 

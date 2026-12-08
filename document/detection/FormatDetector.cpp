@@ -69,6 +69,16 @@ FormatInfo FormatDetector::infoFor(DocumentFormat format)
     return unknown;
 }
 
+QString FormatDetector::displayNameForId(const QString &id)
+{
+    for (const FormatDescriptor &descriptor : kDescriptors) {
+        if (id.compare(QString::fromLatin1(descriptor.id), Qt::CaseInsensitive) == 0) {
+            return QString::fromLatin1(descriptor.displayName);
+        }
+    }
+    return id;
+}
+
 DocumentFormat FormatDetector::fromExtension(const QString &extension)
 {
     const QString normalized = extension.toLower();

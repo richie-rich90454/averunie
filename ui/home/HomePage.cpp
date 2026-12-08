@@ -1,5 +1,7 @@
 #include "HomePage.h"
 
+#include "document/detection/FormatDetector.h"
+
 #include <QFileInfo>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -199,7 +201,9 @@ void HomePage::renderRecentList()
         item->setText(document.format.isEmpty()
                           ? QStringLiteral("%1\n%2").arg(document.displayName, location)
                           : QStringLiteral("%1\n%2  \u00b7  %3")
-                                .arg(document.displayName, document.format.toUpper(), location));
+                                .arg(document.displayName,
+                                     FormatDetector::displayNameForId(document.format),
+                                     location));
     }
 
     m_recentEmptyHint->setText(showingCollection

@@ -54,6 +54,8 @@ public:
     [[nodiscard]] static FormatInfo detect(const QString &path, const QByteArray &header);
 
     [[nodiscard]] static FormatInfo infoFor(DocumentFormat format);
+    /// Human-readable, sentence-case name for a stored format id.
+    [[nodiscard]] static QString displayNameForId(const QString &id);
     [[nodiscard]] static DocumentFormat fromExtension(const QString &extension);
     [[nodiscard]] static QStringList supportedExtensions();
     [[nodiscard]] static QString fileDialogFilter();
