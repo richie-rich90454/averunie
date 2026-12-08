@@ -1,24 +1,40 @@
 #include "AccessibilityPage.h"
 
+#include "pdf/accessibility/PdfRemediationWriter.h"
+#include "pdf/security/SignatureInspector.h"
 #include "processing/accessibility/AccessibilityEngine.h"
 #include "processing/accessibility/ContrastAnalyzer.h"
 #include "processing/accessibility/RemediationEngine.h"
 #include "ui/accessibility/RemediationDialog.h"
 #include "ui/components/ContrastReportWidget.h"
 
+#include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QDir>
+#include <QEventLoop>
+#include <QFileDialog>
 #include <QFileInfo>
+#include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QProgressDialog>
 #include <QPushButton>
 #include <QSplitter>
 #include <QTextBrowser>
 #include <QVBoxLayout>
 
+#include <atomic>
+#include <exception>
 #include <limits>
+#include <thread>
+#include <utility>
 
 namespace averunie {
 namespace {
@@ -64,6 +80,385 @@ QString section(const QString &title, const QString &body)
     return QStringLiteral("<p><b>%1</b><br/>%2</p>").arg(title, body.toHtmlEscaped());
 }
 
+bool isPdfDocument(const Document &document)
+{
+    return document.format.compare(QStringLiteral("pdf"), Qt::CaseInsensitive) == 0
+        || document.mimeType.compare(QStringLiteral("application/pdf"), Qt::CaseInsensitive) == 0;
+}
+
+QString ensurePdfSuffix(QString path)
+{
+    path = path.trimmed();
+    if (!path.isEmpty() && QFileInfo(path).suffix().isEmpty()) {
+        path += QStringLiteral(".pdf");
+    }
+    return path;
+}
+
+bool pathsReferToSameFile(const QString &first, const QString &second)
+{
+    if (first.trimmed().isEmpty() || second.trimmed().isEmpty()) {
+        return false;
+    }
+    const QString left = QFileInfo(first).absoluteFilePath();
+    const QString right = QFileInfo(second).absoluteFilePath();
+#ifdef Q_OS_WIN
+    return left.compare(right, Qt::CaseInsensitive) == 0;
+#else
+    return left == right;
+#endif
+}
+
+QString defaultOutputPath(const QString &inputPath)
+{
+    const QFileInfo input(inputPath);
+    QString base = input.completeBaseName();
+    if (base.isEmpty()) {
+        base = QStringLiteral("document");
+    }
+    return QDir(input.absolutePath()).filePath(base + QStringLiteral("-remediated.pdf"));
+}
+
+QString outputPathProblem(const QString &inputPath, const QString &outputPath)
+{
+    const QString output = outputPath.trimmed();
+    if (output.isEmpty()) {
+        return QStringLiteral("Choose where to write the remediated PDF.");
+    }
+    if (pathsReferToSameFile(inputPath, output)) {
+        return QStringLiteral(
+            "The output must be a different file; the source document is never overwritten.");
+    }
+    const QFileInfo info(output);
+    if (info.isDir()) {
+        return QStringLiteral("The output path is a folder. Choose a file name.");
+    }
+    if (!info.absoluteDir().exists()) {
+        return QStringLiteral("The output folder does not exist.");
+    }
+    return {};
+}
+
+QString locationText(int pageIndex)
+{
+    return pageIndex < 0 ? QStringLiteral("document level")
+                         : QStringLiteral("page %1").arg(pageIndex + 1);
+}
+
+/// The part of the in-memory remediation set that the PDF writer can carry out,
+/// plus a plain reason for every proposal it cannot.
+struct PdfWritePlan
+{
+    PdfRemediationRequest request;
+    QStringList written;
+    QStringList skipped;
+};
+
+PdfWritePlan buildPdfWritePlan(const Document &document,
+                               const QVector<AppliedRemediation> &changes)
+{
+    PdfWritePlan plan;
+    plan.request.inputPath = document.sourcePath;
+
+    for (const AppliedRemediation &change : changes) {
+        switch (change.kind) {
+        case RemediationKind::SetDocumentTitle:
+            if (change.after.trimmed().isEmpty()) {
+                plan.skipped << QStringLiteral("Title proposal skipped: the new title is empty.");
+            } else {
+                plan.request.title = change.after.trimmed();
+            }
+            break;
+        case RemediationKind::SetDocumentLanguage:
+        case RemediationKind::SetDocumentMetadata:
+            if (change.after.trimmed().isEmpty()) {
+                plan.skipped << QStringLiteral(
+                    "Language proposal skipped: the new language is empty.");
+            } else {
+                plan.request.language = change.after.trimmed();
+            }
+            break;
+        case RemediationKind::AddImageAltText:
+            plan.skipped << QStringLiteral(
+                "Image description at %1 skipped: the PDF writer addresses a figure by page and "
+                "marked-content identifier, and the in-memory image has neither. It is not guessed.")
+                .arg(locationText(change.pageIndex));
+            break;
+        case RemediationKind::FixHeadingLevel:
+            plan.skipped << QStringLiteral(
+                "Heading change at %1 skipped: the PDF writer does not rewrite the structure "
+                "tree's heading hierarchy.").arg(locationText(change.pageIndex));
+            break;
+        case RemediationKind::MarkTableHeaders:
+            plan.skipped << QStringLiteral(
+                "Table header change at %1 skipped: the PDF writer does not mark table cells as "
+                "headers.").arg(locationText(change.pageIndex));
+            break;
+        case RemediationKind::ImproveLinkDescription:
+            plan.skipped << QStringLiteral(
+                "Link description at %1 skipped: the PDF writer does not change link structure "
+                "elements.").arg(locationText(change.pageIndex));
+            break;
+        }
+    }
+
+    plan.request.setDisplayDocTitle = !plan.request.title.isEmpty();
+    if (!plan.request.title.isEmpty()) {
+        plan.written << QStringLiteral("Set the document title to \"%1\".")
+                            .arg(plan.request.title);
+        plan.written << QStringLiteral(
+            "Make readers show the document title instead of the file name.");
+    }
+    if (!plan.request.language.isEmpty()) {
+        plan.written << QStringLiteral("Set the document language to %1.")
+                            .arg(plan.request.language);
+    }
+    return plan;
+}
+
+bool hasWritablePdfChange(const QVector<AppliedRemediation> &changes)
+{
+    for (const AppliedRemediation &change : changes) {
+        switch (change.kind) {
+        case RemediationKind::SetDocumentTitle:
+        case RemediationKind::SetDocumentLanguage:
+        case RemediationKind::SetDocumentMetadata:
+            if (!change.after.trimmed().isEmpty()) {
+                return true;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return false;
+}
+
+void showTextReport(QWidget *parent, const QString &title, const QString &text)
+{
+    QDialog dialog(parent);
+    dialog.setWindowTitle(title);
+    dialog.resize(680, 520);
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(24, 20, 24, 20);
+    layout->setSpacing(12);
+
+    auto *heading = new QLabel(title, &dialog);
+    heading->setObjectName(QStringLiteral("sectionTitle"));
+    heading->setWordWrap(true);
+    auto *view = new QTextBrowser(&dialog);
+    view->setOpenExternalLinks(false);
+    view->setFrameShape(QFrame::NoFrame);
+    view->setAccessibleName(title);
+    view->setPlainText(text);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Close, &dialog);
+    layout->addWidget(heading);
+    layout->addWidget(view, 1);
+    layout->addWidget(buttons);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    dialog.exec();
+}
+
+void showPdfWriteError(QWidget *parent, const Error &error)
+{
+    QMessageBox box(QMessageBox::Critical,
+                    QStringLiteral("The remediated PDF was not written"), error.message,
+                    QMessageBox::Ok, parent);
+    if (!error.detail.isEmpty()) {
+        box.setInformativeText(error.detail);
+    }
+    box.exec();
+}
+
+/// Writes the PDF on a worker thread while an indeterminate progress dialog
+/// keeps the window responsive. The writer exposes no cancellation hook, so no
+/// Cancel button is offered rather than showing one that does nothing.
+Result<PdfRemediationReport> runPdfWriteWithProgress(QWidget *parent,
+                                                     const PdfRemediationRequest &request)
+{
+    QProgressDialog progress(
+        QStringLiteral("Writing the remediated PDF and validating the output\u2026"), QString(), 0,
+        0, parent);
+    progress.setWindowTitle(QStringLiteral("Writing remediated PDF"));
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    progress.setAutoClose(false);
+    progress.setAutoReset(false);
+    progress.setCancelButton(nullptr);
+    progress.setAccessibleName(QStringLiteral("Writing remediated PDF"));
+
+    std::atomic_bool finished{false};
+    Result<PdfRemediationReport> result{std::unexpected(Error{})};
+    std::thread worker([&result, &finished, request]() {
+        try {
+            result = PdfRemediationWriter::write(request);
+        } catch (const std::exception &exception) {
+            result = fail(ErrorCode::General, QStringLiteral("The PDF write failed"),
+                          QString::fromUtf8(exception.what()));
+        } catch (...) {
+            result = fail(ErrorCode::General, QStringLiteral("The PDF write failed"),
+                          QStringLiteral("An unknown error occurred."));
+        }
+        finished.store(true, std::memory_order_release);
+    });
+
+    progress.show();
+    while (!finished.load(std::memory_order_acquire)) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents | QEventLoop::WaitForMoreEvents, 50);
+    }
+    worker.join();
+    progress.close();
+    return result;
+}
+
+/// Collects the output path, an optional password, and the signature
+/// confirmation before anything is written.
+class WriteRemediatedPdfDialog : public QDialog
+{
+public:
+    WriteRemediatedPdfDialog(QString inputPath, const QString &summaryHtml,
+                             const QString &signatureWarning, bool confirmSignature,
+                             QWidget *parent)
+        : QDialog(parent)
+        , m_inputPath(std::move(inputPath))
+    {
+        setWindowTitle(QStringLiteral("Write remediated PDF"));
+        resize(720, 600);
+
+        auto *layout = new QVBoxLayout(this);
+        layout->setContentsMargins(24, 20, 24, 20);
+        layout->setSpacing(12);
+
+        auto *title = new QLabel(QStringLiteral("Write remediated PDF"), this);
+        title->setObjectName(QStringLiteral("sectionTitle"));
+        auto *note = new QLabel(
+            QStringLiteral("The input file is never modified. Averunie writes a separate output "
+                           "PDF and reopens it to verify the result."),
+            this);
+        note->setObjectName(QStringLiteral("subtle"));
+        note->setWordWrap(true);
+        layout->addWidget(title);
+        layout->addWidget(note);
+
+        auto *summary = new QTextBrowser(this);
+        summary->setOpenExternalLinks(false);
+        summary->setFrameShape(QFrame::NoFrame);
+        summary->setAccessibleName(QStringLiteral("Planned PDF remediations"));
+        summary->setHtml(summaryHtml);
+        layout->addWidget(summary, 1);
+
+        auto *form = new QFormLayout();
+        form->setSpacing(8);
+        m_outputEdit = new QLineEdit(this);
+        m_outputEdit->setAccessibleName(QStringLiteral("Output PDF path"));
+        m_outputEdit->setText(defaultOutputPath(m_inputPath));
+        auto *browseButton = new QPushButton(QStringLiteral("Browse\u2026"), this);
+        browseButton->setAccessibleName(QStringLiteral("Choose output PDF path"));
+        auto *outputRow = new QHBoxLayout();
+        outputRow->addWidget(m_outputEdit, 1);
+        outputRow->addWidget(browseButton);
+        form->addRow(QStringLiteral("Output PDF"), outputRow);
+
+        m_passwordEdit = new QLineEdit(this);
+        m_passwordEdit->setEchoMode(QLineEdit::Password);
+        m_passwordEdit->setAccessibleName(QStringLiteral("Document password"));
+        m_passwordEdit->setPlaceholderText(QStringLiteral("Only needed for an encrypted PDF"));
+        form->addRow(QStringLiteral("Password"), m_passwordEdit);
+        layout->addLayout(form);
+
+        if (!signatureWarning.isEmpty()) {
+            auto *warning = new QLabel(signatureWarning, this);
+            warning->setWordWrap(true);
+            warning->setTextFormat(Qt::PlainText);
+            layout->addWidget(warning);
+        }
+        if (confirmSignature) {
+            m_signatureConfirm = new QCheckBox(
+                QStringLiteral("I understand writing this PDF will invalidate its signature"),
+                this);
+            m_signatureConfirm->setAccessibleName(
+                QStringLiteral("Confirm that writing will invalidate the signature"));
+            layout->addWidget(m_signatureConfirm);
+        }
+
+        m_status = new QLabel(this);
+        m_status->setObjectName(QStringLiteral("subtle"));
+        m_status->setWordWrap(true);
+        layout->addWidget(m_status);
+
+        auto *buttons = new QDialogButtonBox(this);
+        m_writeButton = buttons->addButton(QStringLiteral("Write"), QDialogButtonBox::AcceptRole);
+        m_writeButton->setObjectName(QStringLiteral("primaryButton"));
+        buttons->addButton(QDialogButtonBox::Cancel);
+        layout->addWidget(buttons);
+
+        connect(browseButton, &QPushButton::clicked, this, [this] { browse(); });
+        connect(m_outputEdit, &QLineEdit::textChanged, this, [this] { updateState(); });
+        connect(buttons, &QDialogButtonBox::accepted, this, &WriteRemediatedPdfDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+        if (m_signatureConfirm != nullptr) {
+            connect(m_signatureConfirm, &QCheckBox::toggled, this, [this] { updateState(); });
+        }
+        updateState();
+    }
+
+    [[nodiscard]] QString outputPath() const { return ensurePdfSuffix(m_outputEdit->text()); }
+    [[nodiscard]] QString password() const { return m_passwordEdit->text(); }
+    [[nodiscard]] bool signatureConfirmed() const
+    {
+        return m_signatureConfirm != nullptr && m_signatureConfirm->isChecked();
+    }
+
+protected:
+    void accept() override
+    {
+        m_outputEdit->setText(outputPath());
+        if (!outputPathProblem(m_inputPath, m_outputEdit->text()).isEmpty()) {
+            updateState();
+            return;
+        }
+        QDialog::accept();
+    }
+
+private:
+    void browse()
+    {
+        const QString start =
+            outputPath().isEmpty() ? defaultOutputPath(m_inputPath) : outputPath();
+        const QString chosen = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Write remediated PDF"), start,
+            QStringLiteral("PDF files (*.pdf)"));
+        if (chosen.isEmpty()) {
+            return;
+        }
+        m_outputEdit->setText(ensurePdfSuffix(chosen));
+    }
+
+    void updateState()
+    {
+        const QString problem = outputPathProblem(m_inputPath, m_outputEdit->text());
+        bool ready = problem.isEmpty();
+        if (!problem.isEmpty()) {
+            m_status->setText(problem);
+        } else if (m_signatureConfirm != nullptr && !m_signatureConfirm->isChecked()) {
+            ready = false;
+            m_status->setText(
+                QStringLiteral("Confirm that the signature will be invalidated before writing."));
+        } else {
+            m_status->setText(
+                QStringLiteral("Writes %1").arg(QDir::toNativeSeparators(outputPath())));
+        }
+        m_writeButton->setEnabled(ready);
+    }
+
+    QString m_inputPath;
+    QLineEdit *m_outputEdit = nullptr;
+    QLineEdit *m_passwordEdit = nullptr;
+    QCheckBox *m_signatureConfirm = nullptr;
+    QLabel *m_status = nullptr;
+    QPushButton *m_writeButton = nullptr;
+};
+
 } // namespace
 
 AccessibilityPage::AccessibilityPage(QWidget *parent) : QWidget(parent)
@@ -94,9 +489,13 @@ void AccessibilityPage::buildUi()
     m_recheckButton = new QPushButton(QStringLiteral("Re-check"), this);
     m_recheckButton->setObjectName(QStringLiteral("primaryButton"));
     m_remediateButton = new QPushButton(QStringLiteral("Remediate"), this);
+    m_writePdfButton = new QPushButton(QStringLiteral("Write remediated PDF..."), this);
+    m_writePdfButton->setAccessibleName(QStringLiteral("Write remediated PDF"));
+    m_writePdfButton->setVisible(false);
     headerRow->addWidget(m_documentLabel, 1);
     headerRow->addWidget(m_recheckButton);
     headerRow->addWidget(m_remediateButton);
+    headerRow->addWidget(m_writePdfButton);
     layout->addLayout(headerRow);
 
     m_summaryLabel = new QLabel(this);
@@ -203,6 +602,7 @@ void AccessibilityPage::buildUi()
 
     connect(m_recheckButton, &QPushButton::clicked, this, &AccessibilityPage::runCheck);
     connect(m_remediateButton, &QPushButton::clicked, this, &AccessibilityPage::openRemediation);
+    connect(m_writePdfButton, &QPushButton::clicked, this, &AccessibilityPage::writeRemediatedPdf);
     connect(m_severityFilter, &QComboBox::currentIndexChanged, this, &AccessibilityPage::refreshFindings);
     connect(m_statusFilter, &QComboBox::currentIndexChanged, this, &AccessibilityPage::refreshFindings);
     connect(m_findingsList, &QListWidget::currentRowChanged, this, [this](int row) {
@@ -245,6 +645,7 @@ void AccessibilityPage::setDocument(const Document &document)
 {
     m_document = document;
     m_hasDocument = true;
+    m_appliedChanges.clear();
 
     QString name = document.displayName;
     if (name.isEmpty()) {
@@ -256,6 +657,7 @@ void AccessibilityPage::setDocument(const Document &document)
     m_severityFilter->setEnabled(true);
     m_statusFilter->setEnabled(true);
     m_contrastButton->setEnabled(true);
+    updateWriteButton();
     runCheck();
     runContrastCheck();
 }
@@ -266,6 +668,7 @@ void AccessibilityPage::clearDocument()
     m_hasDocument = false;
     m_findings.clear();
     m_contrastFindings.clear();
+    m_appliedChanges.clear();
     m_documentLabel->setText(QStringLiteral("No document open"));
     m_recheckButton->setEnabled(false);
     m_remediateButton->setEnabled(false);
@@ -278,6 +681,7 @@ void AccessibilityPage::clearDocument()
     m_contrastSummary->setText(
         QStringLiteral("Open a document to measure the contrast of its text."));
     clearDetail();
+    updateWriteButton();
     refreshSummary();
 }
 
@@ -405,11 +809,143 @@ void AccessibilityPage::openRemediation()
     }
     auto *dialog = new RemediationDialog(m_document, proposals, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
-    connect(dialog, &RemediationDialog::applied, this, [this](const Document &document) {
+    connect(dialog, &RemediationDialog::applied, this, [this, dialog](const Document &document) {
         m_document = document;
+        m_appliedChanges += dialog->undoLog();
+        updateWriteButton();
         runCheck();
     });
     dialog->open();
+}
+
+void AccessibilityPage::updateWriteButton()
+{
+    if (m_writePdfButton == nullptr) {
+        return;
+    }
+
+    const bool pdf = m_hasDocument && isPdfDocument(m_document);
+    const bool offer = pdf && !m_appliedChanges.isEmpty();
+    m_writePdfButton->setVisible(offer);
+    if (!offer) {
+        m_writePdfButton->setEnabled(false);
+        m_writePdfButton->setToolTip({});
+        m_writePdfButton->setAccessibleDescription({});
+        return;
+    }
+
+    if (!PdfRemediationWriter::isAvailable()) {
+        const QString reason = PdfRemediationWriter::unavailableReason();
+        m_writePdfButton->setEnabled(false);
+        m_writePdfButton->setToolTip(reason);
+        m_writePdfButton->setAccessibleDescription(reason);
+        return;
+    }
+    if (!hasWritablePdfChange(m_appliedChanges)) {
+        const QString reason =
+            QStringLiteral("None of the applied remediations can be written to a PDF. "
+                           "Apply a title or language remediation first.");
+        m_writePdfButton->setEnabled(false);
+        m_writePdfButton->setToolTip(reason);
+        m_writePdfButton->setAccessibleDescription(reason);
+        return;
+    }
+
+    const QString description = QStringLiteral(
+        "Writes the applied remediations to a new PDF. The source document is never modified.");
+    m_writePdfButton->setEnabled(true);
+    m_writePdfButton->setToolTip(description);
+    m_writePdfButton->setAccessibleDescription(description);
+}
+
+void AccessibilityPage::writeRemediatedPdf()
+{
+    if (!m_hasDocument || !isPdfDocument(m_document) || m_appliedChanges.isEmpty()) {
+        return;
+    }
+    if (!PdfRemediationWriter::isAvailable()) {
+        QMessageBox::information(this, QStringLiteral("PDF writing is not available"),
+                                 PdfRemediationWriter::unavailableReason());
+        return;
+    }
+
+    PdfWritePlan plan = buildPdfWritePlan(m_document, m_appliedChanges);
+    if (plan.request.title.isEmpty() && plan.request.language.isEmpty()) {
+        QMessageBox::information(
+            this, QStringLiteral("Nothing to write"),
+            QStringLiteral("The applied remediations cannot be written to a PDF.\n\n%1")
+                .arg(plan.skipped.join(QLatin1Char('\n'))));
+        return;
+    }
+
+    bool signaturePresent = false;
+    QString signatureWarning;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const Result<PdfSignatureInspection> inspection =
+        SignatureInspector::inspect({m_document.sourcePath, QString()});
+    QApplication::restoreOverrideCursor();
+    if (inspection) {
+        signaturePresent = inspection->isSigned();
+        if (signaturePresent) {
+            signatureWarning = inspection->modificationWarning();
+            if (signatureWarning.isEmpty()) {
+                signatureWarning = signedPdfModificationWarning(inspection->signedFieldCount());
+            }
+        }
+    } else {
+        signatureWarning =
+            QStringLiteral("Averunie could not check the document for signatures: %1 "
+                           "If the document is signed, the write will be refused.")
+                .arg(inspection.error().toString());
+    }
+
+    QString summary = QStringLiteral("<p><b>Will be written</b></p><ul>");
+    for (const QString &line : std::as_const(plan.written)) {
+        summary += QStringLiteral("<li>%1</li>").arg(line.toHtmlEscaped());
+    }
+    summary += QStringLiteral("</ul>");
+    if (!plan.skipped.isEmpty()) {
+        summary += QStringLiteral("<p><b>Will be skipped</b></p><ul>");
+        for (const QString &line : std::as_const(plan.skipped)) {
+            summary += QStringLiteral("<li>%1</li>").arg(line.toHtmlEscaped());
+        }
+        summary += QStringLiteral("</ul>");
+    }
+    summary += QStringLiteral("<p>Input: %1<br/>The output is written to a separate file.</p>")
+                    .arg(QDir::toNativeSeparators(m_document.sourcePath).toHtmlEscaped());
+
+    WriteRemediatedPdfDialog dialog(m_document.sourcePath, summary, signatureWarning,
+                                   signaturePresent, this);
+    if (dialog.exec() != QDialog::Accepted) {
+        return;
+    }
+
+    plan.request.outputPath = dialog.outputPath();
+    plan.request.password = dialog.password();
+    plan.request.allowSignatureInvalidation = signaturePresent && dialog.signatureConfirmed();
+
+    const Result<PdfRemediationReport> result = runPdfWriteWithProgress(this, plan.request);
+    if (!result) {
+        showPdfWriteError(this, result.error());
+        return;
+    }
+
+    const PdfRemediationReport &report = *result;
+    QStringList lines;
+    lines << QStringLiteral("The remediated PDF was written.");
+    lines << QString();
+    lines << report.summary();
+    if (!plan.skipped.isEmpty()) {
+        lines << QString();
+        lines << QStringLiteral("In-memory proposals that were not written:");
+        lines << plan.skipped;
+    }
+    lines << QString();
+    lines << (report.outputReopened
+                  ? QStringLiteral("Output validation: the written PDF was reopened and its "
+                                   "values read back.")
+                  : QStringLiteral("Output validation: not performed."));
+    showTextReport(this, QStringLiteral("Remediated PDF written"), lines.join(QLatin1Char('\n')));
 }
 
 void AccessibilityPage::refreshSummary()

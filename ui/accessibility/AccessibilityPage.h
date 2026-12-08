@@ -4,6 +4,8 @@
 
 #include "core/domain/AccessibilityFinding.h"
 #include "core/domain/DocumentModel.h"
+#include "pdf/accessibility/PdfRemediationWriter.h"
+#include "processing/accessibility/RemediationTypes.h"
 
 class QComboBox;
 class QLabel;
@@ -43,11 +45,14 @@ private:
     void navigateToContrastFinding(int findingIndex);
     void clearDetail();
     void navigateToFinding(int findingIndex);
+    void updateWriteButton();
+    void writeRemediatedPdf();
 
     Document m_document;
     bool m_hasDocument = false;
     QVector<AccessibilityFinding> m_findings;
     QVector<AccessibilityFinding> m_contrastFindings;
+    QVector<AppliedRemediation> m_appliedChanges;
     int m_shownFinding = -1;
 
     QLabel *m_documentLabel = nullptr;
@@ -58,6 +63,7 @@ private:
     QTextBrowser *m_detailView = nullptr;
     QPushButton *m_recheckButton = nullptr;
     QPushButton *m_remediateButton = nullptr;
+    QPushButton *m_writePdfButton = nullptr;
     QPushButton *m_navigateButton = nullptr;
 
     QLabel *m_contrastSummary = nullptr;
