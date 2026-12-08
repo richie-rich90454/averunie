@@ -1678,7 +1678,8 @@ CommandResult ocrCommand(const QStringList &arguments, const CliOutput &out)
     const std::optional<ParsedArgs> parsed = parseOptions(
         arguments,
         QSet<QString>{QStringLiteral("language"), QStringLiteral("models"),
-                      QStringLiteral("dpi"), QStringLiteral("pages")},
+                      QStringLiteral("dpi"), QStringLiteral("pages"),
+                      QStringLiteral("engine")},
         &error, QSet<QString>{QStringLiteral("searchable-pdf")});
     if (!parsed) {
         return failure(command, ExitCode::Usage, error);
@@ -1719,14 +1720,34 @@ CommandResult ocrCommand(const QStringList &arguments, const CliOutput &out)
     const bool searchablePdf = parsed->flags.contains(QStringLiteral("searchable-pdf"))
         || suffix == QStringLiteral("pdf");
 
-    const Result<LanguageDataLocation> languageData =
-        resolveLanguageData(language, parsed->value(QStringLiteral("models")));
-    if (!languageData) {
-        return failure(command, ExitCode::Unsupported, languageData.error().message,
-                       languageData.error().detail, languageData.error().code);
+    OcrEngineKind engine = OcrEngineKind::Automatic;
+    const QString engineName = parsed->value(QStringLiteral("engine")).trimmed().toLower();
+    if (!engineName.isEmpty() && engineName != QStringLiteral("automatic")) {
+        if (engineName == QStringLiteral("onnx")) {
+            engine = OcrEngineKind::Onnx;
+        } else if (engineName == QStringLiteral("tesseract")) {
+            engine = OcrEngineKind::Tesseract;
+        } else {
+            return failure(command, ExitCode::Usage,
+                           QStringLiteral("--engine must be automatic, tesseract, or onnx."),
+                           engineName);
+        }
     }
-    // OcrEngine reads TESSDATA_PREFIX directly, so point it at what was found.
-    qputenv("TESSDATA_PREFIX", languageData->directory.toUtf8());
+
+    // The ONNX provider uses its own model pack, so Tesseract language data is
+    // only resolved when the selected engine can use it.
+    QString languageDirectory;
+    if (engine != OcrEngineKind::Onnx) {
+        const Result<LanguageDataLocation> languageData =
+            resolveLanguageData(language, parsed->value(QStringLiteral("models")));
+        if (!languageData) {
+            return failure(command, ExitCode::Unsupported, languageData.error().message,
+                           languageData.error().detail, languageData.error().code);
+        }
+        // OcrEngine reads TESSDATA_PREFIX directly, so point it at what was found.
+        languageDirectory = languageData->directory;
+        qputenv("TESSDATA_PREFIX", languageDirectory.toUtf8());
+    }
 
     const Result<RenderedOcrInput> rendered =
         loadOcrImages(input, dpi, parsed->value(QStringLiteral("pages")));
@@ -1741,6 +1762,7 @@ CommandResult ocrCommand(const QStringList &arguments, const CliOutput &out)
 
     OcrOptions options;
     options.language = language;
+    options.engine = engine;
     const Result<OcrPages> pages = recognizeImages(
         *rendered, options, [&out](int index, int total) {
             out.progress(QStringLiteral("OCR page %1 of %2").arg(index + 1).arg(total));
@@ -1791,7 +1813,7 @@ CommandResult ocrCommand(const QStringList &arguments, const CliOutput &out)
     json.insert(QStringLiteral("pages"), static_cast<int>(recognized.pages.size()));
     json.insert(QStringLiteral("pageRange"), rendered->rangeText);
     json.insert(QStringLiteral("language"), recognized.language);
-    json.insert(QStringLiteral("models"), languageData->directory);
+    json.insert(QStringLiteral("models"), languageDirectory);
     json.insert(QStringLiteral("dpi"), dpi);
     json.insert(QStringLiteral("engine"), recognized.engineName);
     json.insert(QStringLiteral("words"), words);
@@ -2422,9 +2444,9 @@ QString helpText()
     lines << QStringLiteral(
         "  pdf rotate <input> <output> --pages 1-3 [--degrees 90] [--json]");
     lines << QStringLiteral(
-        "  ocr <input> <output> --language eng [--searchable-pdf] [--models directory]");
+        "  ocr <input> <output> --language eng [--engine automatic|tesseract|onnx]");
     lines << QStringLiteral(
-        "      [--dpi 200] [--pages 1-3,7] [--json]  (add --searchable-pdf or use a .pdf");
+        "      [--searchable-pdf] [--models directory] [--dpi 200] [--pages 1-3,7] [--json]");
     lines << QStringLiteral(
         "      output for a searchable PDF; language data is read from --models,");
     lines << QStringLiteral("      TESSDATA_PREFIX, or the model directory)");
