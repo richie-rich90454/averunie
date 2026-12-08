@@ -66,7 +66,7 @@ enum class AnnotationSubtype
 ///
 /// Missing components default to the start of their period, as the specification
 /// allows. Returns an invalid QDateTime when the value is not a date.
-[[nodiscard]] QDateTime parsePdfDate(const QString &value);
+[[nodiscard]] QDateTime parseAnnotationDate(const QString &value);
 
 /// One annotation as discovered in a PDF.
 struct PdfAnnotationInfo

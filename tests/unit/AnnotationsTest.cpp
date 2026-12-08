@@ -19,7 +19,7 @@ using averunie::kAnnotationFlagHidden;
 using averunie::kAnnotationFlagNoView;
 using averunie::kAnnotationFlagPrint;
 using averunie::kAnnotationFlagReadOnly;
-using averunie::parsePdfDate;
+using averunie::parseAnnotationDate;
 using averunie::PdfAnnotationInfo;
 using averunie::PdfAnnotationInspection;
 using averunie::PdfAnnotationInspectionRequest;
@@ -66,30 +66,30 @@ TEST(AnnotationFlags, DescribesSetFlags)
 
 TEST(AnnotationDate, ParsesPdfDates)
 {
-    const QDateTime utc = parsePdfDate(QStringLiteral("D:20240131120000Z"));
+    const QDateTime utc = parseAnnotationDate(QStringLiteral("D:20240131120000Z"));
     ASSERT_TRUE(utc.isValid());
     EXPECT_EQ(utc.date(), QDate(2024, 1, 31));
     EXPECT_EQ(utc.time(), QTime(12, 0, 0));
     EXPECT_EQ(utc.timeSpec(), Qt::UTC);
 
     // A positive offset means the stored time is ahead of UTC.
-    const QDateTime offset = parsePdfDate(QStringLiteral("D:20240131120000+01'00'"));
+    const QDateTime offset = parseAnnotationDate(QStringLiteral("D:20240131120000+01'00'"));
     ASSERT_TRUE(offset.isValid());
     EXPECT_EQ(offset.time(), QTime(11, 0, 0));
 
-    const QDateTime negative = parsePdfDate(QStringLiteral("D:20240131120000-02'30'"));
+    const QDateTime negative = parseAnnotationDate(QStringLiteral("D:20240131120000-02'30'"));
     ASSERT_TRUE(negative.isValid());
     EXPECT_EQ(negative.time(), QTime(14, 30, 0));
 
     // Missing components default to the start of the period.
-    const QDateTime yearOnly = parsePdfDate(QStringLiteral("D:2024"));
+    const QDateTime yearOnly = parseAnnotationDate(QStringLiteral("D:2024"));
     ASSERT_TRUE(yearOnly.isValid());
     EXPECT_EQ(yearOnly.date(), QDate(2024, 1, 1));
     EXPECT_EQ(yearOnly.time(), QTime(0, 0, 0));
 
-    EXPECT_FALSE(parsePdfDate(QString()).isValid());
-    EXPECT_FALSE(parsePdfDate(QStringLiteral("not a date")).isValid());
-    EXPECT_FALSE(parsePdfDate(QStringLiteral("D:20241301")).isValid());
+    EXPECT_FALSE(parseAnnotationDate(QString()).isValid());
+    EXPECT_FALSE(parseAnnotationDate(QStringLiteral("not a date")).isValid());
+    EXPECT_FALSE(parseAnnotationDate(QStringLiteral("D:20241301")).isValid());
 }
 
 TEST(PdfAnnotationInfo, NormalizesFromBottomLeftOrigin)
@@ -280,3 +280,4 @@ TEST(AnnotationInspection, UnavailableWithoutQpdfIsExplicit)
 #endif
 
 } // namespace
+
