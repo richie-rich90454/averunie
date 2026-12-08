@@ -81,8 +81,8 @@ ShortcutCatalog ShortcutCatalog::defaultCatalog()
     using Key = QKeySequence;
     const ShortcutCatalog catalog({
         {QStringLiteral("open"), Key(QKeySequence::Open), QStringLiteral("Open a document")},
-        {QStringLiteral("save"), Key(QKeySequence::Save), QStringLiteral("Save the current document")},
-        {QStringLiteral("saveAs"), Key(QKeySequence::SaveAs), QStringLiteral("Save the current document under a new name")},
+        // save and saveAs are deliberately absent until documents become
+        // editable: the viewer is read-only and has no save operation to bind.
         {QStringLiteral("search"), Key(QKeySequence::Find), QStringLiteral("Search the current document")},
         {QStringLiteral("nextPage"), Key(QKeySequence::MoveToNextPage), QStringLiteral("Go to the next page")},
         {QStringLiteral("previousPage"), Key(QKeySequence::MoveToPreviousPage), QStringLiteral("Go to the previous page")},

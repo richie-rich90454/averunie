@@ -56,9 +56,9 @@ public:
     /// Convenience wrapper around a "capabilities" request.
     [[nodiscard]] Status queryCapabilities(const QString &jobId = QStringLiteral("capabilities"));
 
-    /// Cancels one outstanding job. WorkerProcess has no per-job cancellation,
-    /// so the worker is stopped; every outstanding job is then reported through
-    /// failed() and the requested job is reported with the code "Canceled".
+    /// Cancels one outstanding job. A queued job is removed in place; a running
+    /// job stops the worker because the protocol has no cancel frame. The job
+    /// is reported through failed() with the code "Canceled".
     void cancel(const QString &jobId);
 
     /// Stops the worker gracefully, killing it if it does not exit in time.

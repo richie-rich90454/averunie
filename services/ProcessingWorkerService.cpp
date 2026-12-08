@@ -63,6 +63,8 @@ QStringList ProcessingWorkerService::knownOperations()
         QStringLiteral("text-export"),
         QStringLiteral("accessibility-check"),
         QStringLiteral("pdf-compress"),
+        QStringLiteral("ocr-text"),
+        QStringLiteral("ocr-searchable-pdf"),
     };
 }
 
@@ -152,9 +154,12 @@ void ProcessingWorkerService::cancel(const QString &jobId)
         return;
     }
     m_canceledJobs.insert(jobId);
-    // No per-job cancellation exists in WorkerProcess, so the whole worker is
-    // stopped. Outstanding jobs surface through failed() rather than vanishing.
-    m_process->kill();
+    // WorkerProcess cancels a queued job in place and stops the process for a
+    // running one (the protocol has no cancel frame); either way the job is
+    // reported through failed() with the code "Canceled".
+    if (!m_process->cancel(jobId)) {
+        m_canceledJobs.remove(jobId);
+    }
 }
 
 void ProcessingWorkerService::stop()
