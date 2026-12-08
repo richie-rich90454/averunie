@@ -390,7 +390,25 @@ Result<OcrPageResult> OnnxOcrProvider::decodeOutput(const OnnxTensor &output,
 
     for (int t = 0; t < timesteps; ++t) {
         const float *row = output.values.constData() + static_cast<qint64>(t) * classes;
-        softmax(row, classes, probabilities);
+        // Some exports already end in softmax. Applying it twice would flatten
+        // the confidence, so use the values directly when they are a
+        // distribution.
+        double rowSum = 0.0;
+        bool nonNegative = true;
+        for (int index = 0; index < classes; ++index) {
+            rowSum += row[index];
+            if (row[index] < 0.0f) {
+                nonNegative = false;
+            }
+        }
+        if (nonNegative && std::abs(rowSum - 1.0) < 0.02) {
+            probabilities.resize(classes);
+            for (int index = 0; index < classes; ++index) {
+                probabilities[index] = row[index];
+            }
+        } else {
+            softmax(row, classes, probabilities);
+        }
         int best = 0;
         for (int index = 1; index < classes; ++index) {
             if (probabilities[index] > probabilities[best]) {

@@ -138,6 +138,21 @@ TEST(OnnxDecode, KeepsEveryTimestepForArgmax)
     }
 }
 
+TEST(OnnxDecode, AcceptsAlreadySoftmaxedProbabilities)
+{
+    const OnnxModelPack pack = makePack({QString(), QStringLiteral("a"), QStringLiteral("b")});
+    OnnxTensor output;
+    output.shape = {1, 1, 3};
+    output.values = {0.05f, 0.90f, 0.05f};
+
+    const auto result = OnnxOcrProvider::decodeOutput(output, pack);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(result->text, QStringLiteral("a"));
+    // The row already sums to one, so it must not be softmaxed again.
+    EXPECT_GT(result->meanConfidence, 0.85);
+    EXPECT_LT(result->meanConfidence, 0.95);
+}
+
 TEST(OnnxDecode, RejectsACharsetMismatch)
 {
     const OnnxModelPack pack = makePack({QString(), QStringLiteral("a")});
