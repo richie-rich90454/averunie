@@ -616,3 +616,19 @@ note is that spaces between words are not emitted by the model for this
 synthetic bold sample; the characters are correct. ONNX Runtime is enabled in
 the Release preset only, because the vcpkg static package trips an ONNX
 debug-only registry assertion in Debug builds.
+
+### Static Qt build attempt (December 8, 2026)
+
+A real static Qt build was attempted from official sources:
+
+- Qt base 6.12.1 source was fetched from download.qt.io and configured with
+  `-static -release -prefix .deps/qt-static` under MSVC 2022. Configuration and
+  the full build/install succeeded (`tools/deps/build-qt-static.ps1`,
+  exit 0), as did qtsvg from the Qt mirror.
+- Qt PDF could not be built statically: there is no Qt PDF source package in
+  the official submodule releases (404) and its GitHub mirror does not exist;
+  Qt PDF is distributed separately and depends on PDFium, which requires a
+  Chromium toolchain.
+- Consequently the application cannot yet be linked fully statically. The
+  shared Qt binaries remain the only complete Qt installation with Qt PDF.
+  This is environment-limited, not an omission in Averunie code.
