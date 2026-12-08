@@ -19,6 +19,21 @@ namespace averunie {
 /// The child is always launched from an explicit program and argument list
 /// (never through a shell). It is terminated gracefully on shutdown and
 /// forcefully if it does not exit in time, so no worker is left behind.
+///
+/// Isolation on Windows: the process is placed in a Job Object with
+/// JOB_OBJECT_LIMIT_PROCESS_MEMORY (default 2 GiB), JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+/// set to 1 (the worker itself, so it cannot create child processes) and
+/// JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE (closing the job, including when the GUI
+/// exits, kills the worker). The job handle is closed on shutdown and in the
+/// destructor. The memory cap is enforced by the kernel as an allocation
+/// failure inside the worker rather than an immediate kill, so exceeding it
+/// shows up as a crashed/exited worker and is reported with ResourceLimit when
+/// the job's peak memory reaches the configured cap.
+///
+/// Limits of this isolation: it does not drop privileges, restrict network
+/// access or sandbox the filesystem. Those require a restricted token, an
+/// AppContainer or a separate low-privilege account; the Job Object only bounds
+/// memory, process count and lifetime.
 class WorkerProcess : public QObject
 {
     Q_OBJECT
@@ -35,12 +50,41 @@ public:
     /// Time allowed for one job without any response. Zero disables the limit.
     void setJobTimeout(int milliseconds);
 
+    /// Upper bound on committed memory for the worker process, in bytes.
+    /// Applied through the Windows Job Object at start (and updated live when
+    /// the worker is already running). Defaults to 2 GiB. Zero disables the
+    /// memory limit, which is not recommended for untrusted documents.
+    void setMemoryLimit(quint64 bytes);
+    [[nodiscard]] quint64 memoryLimit() const { return m_memoryLimitBytes; }
+
+    /// Memory limit currently stored in the Job Object, or 0 when no job is
+    /// active or the platform has no Job Objects.
+    [[nodiscard]] quint64 appliedMemoryLimit() const;
+
+    /// Active-process limit currently stored in the Job Object (1 means the
+    /// worker cannot create children), or 0 when unavailable.
+    [[nodiscard]] quint32 appliedActiveProcessLimit() const;
+
+    /// True while the worker runs inside the Job Object. Always false on
+    /// platforms without Job Objects.
+    [[nodiscard]] bool isProcessIsolated() const { return m_jobAssigned; }
+
+    /// Operating-system process id of the worker, or 0 when it is not running.
+    [[nodiscard]] qint64 processId() const;
+
     [[nodiscard]] Status start();
     [[nodiscard]] bool isRunning() const;
 
     /// Queues a request. Requests are written one at a time; the next request
     /// starts when the active job reports a final result or error.
     [[nodiscard]] Status submit(const Request &request);
+
+    /// Cancels one outstanding job. The protocol has no per-job cancel frame,
+    /// so an active job is cancelled by terminating the worker process (and
+    /// reporting the job with the code "Canceled"); queued jobs then fail with
+    /// "WorkerStopped". A queued job is removed without stopping the worker.
+    /// Returns true when the job was outstanding.
+    bool cancel(const QString &jobId);
 
     /// Closes the write channel, asks the process to exit, then kills it if it
     /// is still alive after gracefulTimeoutMs. Blocks until the process is gone.
@@ -60,6 +104,7 @@ private:
     void onReadyReadStandardOutput();
     void onReadyReadStandardError();
     void onProcessError(QProcess::ProcessError error);
+    void onProcessStarted();
     void onFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onStartupTimeout();
     void onJobTimeout();
@@ -69,6 +114,12 @@ private:
     void failActiveJob(const QString &code, const QString &message);
     void failQueuedJobs(const QString &code, const QString &message);
     void forceStop();
+
+    bool createJob();
+    bool applyJobLimits();
+    bool assignProcessToJob(QString *errorDetail = nullptr);
+    void closeJob();
+    [[nodiscard]] quint64 jobPeakMemory() const;
 
     QProcess m_process;
     FrameReader m_reader;
@@ -80,6 +131,9 @@ private:
     QStringList m_arguments;
     int m_startupTimeoutMs = 10000;
     int m_jobTimeoutMs = 300000;
+    quint64 m_memoryLimitBytes = 2ull * 1024 * 1024 * 1024;
+    void *m_jobHandle = nullptr;
+    bool m_jobAssigned = false;
 };
 
 } // namespace averunie

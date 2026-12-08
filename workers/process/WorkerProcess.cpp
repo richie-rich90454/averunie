@@ -1,6 +1,23 @@
 #include "WorkerProcess.h"
 
+#include <system_error>
+
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 namespace averunie {
+
+#ifdef Q_OS_WIN
+namespace {
+
+QString win32ErrorMessage(DWORD code)
+{
+    return QString::fromStdString(std::system_category().message(static_cast<int>(code)));
+}
+
+} // namespace
+#endif
 
 WorkerProcess::WorkerProcess(QObject *parent) : QObject(parent)
 {
@@ -15,11 +32,7 @@ WorkerProcess::WorkerProcess(QObject *parent) : QObject(parent)
             this, &WorkerProcess::onProcessError);
     connect(&m_process, &QProcess::finished,
             this, &WorkerProcess::onFinished);
-    connect(&m_process, &QProcess::started, this, [this] {
-        m_startupTimer.stop();
-        emit started();
-        startNextJob();
-    });
+    connect(&m_process, &QProcess::started, this, &WorkerProcess::onProcessStarted);
     connect(&m_startupTimer, &QTimer::timeout, this, &WorkerProcess::onStartupTimeout);
     connect(&m_jobTimer, &QTimer::timeout, this, &WorkerProcess::onJobTimeout);
 }
@@ -54,6 +67,14 @@ void WorkerProcess::setJobTimeout(int milliseconds)
     m_jobTimeoutMs = milliseconds;
 }
 
+void WorkerProcess::setMemoryLimit(quint64 bytes)
+{
+    m_memoryLimitBytes = bytes;
+    if (m_jobHandle != nullptr) {
+        applyJobLimits();
+    }
+}
+
 Status WorkerProcess::start()
 {
     if (m_process.state() != QProcess::NotRunning) {
@@ -63,7 +84,23 @@ Status WorkerProcess::start()
         return fail(QStringLiteral("No worker program was configured"));
     }
 
+#ifdef Q_OS_WIN
+    closeJob();
+    if (!createJob()) {
+        return fail(ErrorCode::General,
+                    QStringLiteral("Failed to create the worker job object"),
+                    win32ErrorMessage(GetLastError()));
+    }
+    if (!applyJobLimits()) {
+        const QString detail = win32ErrorMessage(GetLastError());
+        closeJob();
+        return fail(ErrorCode::ResourceLimit,
+                    QStringLiteral("Failed to apply the worker memory and process limits"), detail);
+    }
+#endif
+
     m_reader.clear();
+    m_jobAssigned = false;
     m_process.setProgram(m_program);
     m_process.setArguments(m_arguments);
     m_process.setProcessChannelMode(QProcess::SeparateChannels);
@@ -77,6 +114,11 @@ Status WorkerProcess::start()
 bool WorkerProcess::isRunning() const
 {
     return m_process.state() != QProcess::NotRunning;
+}
+
+qint64 WorkerProcess::processId() const
+{
+    return m_process.processId();
 }
 
 Status WorkerProcess::submit(const Request &request)
@@ -98,6 +140,29 @@ Status WorkerProcess::submit(const Request &request)
     return {};
 }
 
+bool WorkerProcess::cancel(const QString &jobId)
+{
+    if (jobId.isEmpty()) {
+        return false;
+    }
+    if (m_activeJob.has_value() && m_activeJob->jobId == jobId) {
+        failActiveJob(QStringLiteral("Canceled"), QStringLiteral("The job was canceled."));
+        // The protocol has no cancel frame, so the only way to stop work that
+        // is already running is to stop the process that runs it.
+        forceStop();
+        return true;
+    }
+    for (auto it = m_queue.begin(); it != m_queue.end(); ++it) {
+        if (it->jobId == jobId) {
+            m_queue.erase(it);
+            emit error(jobId, QStringLiteral("Canceled"),
+                       QStringLiteral("The job was canceled before it ran."));
+            return true;
+        }
+    }
+    return false;
+}
+
 void WorkerProcess::shutdown(int gracefulTimeoutMs)
 {
     m_startupTimer.stop();
@@ -110,15 +175,15 @@ void WorkerProcess::shutdown(int gracefulTimeoutMs)
         m_process.closeWriteChannel();
         m_process.terminate();
     }
-    if (m_process.state() == QProcess::NotRunning) {
-        return;
-    }
-    if (m_process.waitForFinished(gracefulTimeoutMs)) {
-        return;
+    if (m_process.state() != QProcess::NotRunning
+        && !m_process.waitForFinished(gracefulTimeoutMs)) {
+        m_process.kill();
+        m_process.waitForFinished(2000);
     }
 
-    m_process.kill();
-    m_process.waitForFinished(2000);
+    // KILL_ON_JOB_CLOSE guarantees the worker (and any process it managed to
+    // spawn) is gone even if the QProcess bookkeeping missed it.
+    closeJob();
 }
 
 void WorkerProcess::kill()
@@ -126,11 +191,11 @@ void WorkerProcess::kill()
     if (m_process.state() == QProcess::Starting) {
         m_process.waitForStarted(1000);
     }
-    if (m_process.state() == QProcess::NotRunning) {
-        return;
+    if (m_process.state() != QProcess::NotRunning) {
+        m_process.kill();
+        m_process.waitForFinished(2000);
     }
-    m_process.kill();
-    m_process.waitForFinished(2000);
+    closeJob();
 }
 
 void WorkerProcess::onReadyReadStandardOutput()
@@ -164,6 +229,7 @@ void WorkerProcess::onProcessError(QProcess::ProcessError error)
     switch (error) {
     case QProcess::FailedToStart:
         m_startupTimer.stop();
+        closeJob();
         emit startupFailed(m_process.errorString());
         failActiveJob(QStringLiteral("StartupFailed"), m_process.errorString());
         failQueuedJobs(QStringLiteral("StartupFailed"), m_process.errorString());
@@ -186,20 +252,52 @@ void WorkerProcess::onProcessError(QProcess::ProcessError error)
     }
 }
 
+void WorkerProcess::onProcessStarted()
+{
+    m_startupTimer.stop();
+
+#ifdef Q_OS_WIN
+    QString isolationError;
+    if (!assignProcessToJob(&isolationError)) {
+        const QString message =
+            QStringLiteral("Failed to place the worker process in its job object: %1")
+                .arg(isolationError);
+        emit startupFailed(message);
+        failActiveJob(QStringLiteral("IsolationFailed"), message);
+        failQueuedJobs(QStringLiteral("IsolationFailed"), message);
+        // Never run the worker without the limits it was configured with.
+        m_process.kill();
+        return;
+    }
+#endif
+
+    emit started();
+    startNextJob();
+}
+
 void WorkerProcess::onFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     m_startupTimer.stop();
     m_jobTimer.stop();
 
+    const quint64 peak = jobPeakMemory();
+    const bool hitMemoryLimit =
+        m_memoryLimitBytes > 0 && peak >= m_memoryLimitBytes;
+    const QString stopCode =
+        hitMemoryLimit ? QStringLiteral("ResourceLimit") : QStringLiteral("WorkerStopped");
+    const QString stopMessage = hitMemoryLimit
+        ? QStringLiteral("The worker exceeded its %1 MiB memory limit and was stopped")
+              .arg(m_memoryLimitBytes / (1024ull * 1024ull))
+        : QStringLiteral("The worker process exited before the job completed");
+
     if (m_activeJob.has_value()) {
         const QString jobId = m_activeJob->jobId;
         m_activeJob.reset();
-        emit error(jobId, QStringLiteral("WorkerStopped"),
-                   QStringLiteral("The worker process exited before the job completed"));
+        emit error(jobId, stopCode, stopMessage);
     }
-    failQueuedJobs(QStringLiteral("WorkerStopped"),
-                   QStringLiteral("The worker process exited before the job ran"));
+    failQueuedJobs(stopCode, stopMessage);
 
+    closeJob();
     emit finished(exitCode, exitStatus);
 }
 
@@ -311,10 +409,161 @@ void WorkerProcess::forceStop()
     if (m_process.state() == QProcess::Starting) {
         m_process.waitForStarted(1000);
     }
-    if (m_process.state() == QProcess::NotRunning) {
-        return;
+    if (m_process.state() != QProcess::NotRunning) {
+        m_process.kill();
     }
-    m_process.kill();
+    closeJob();
+}
+
+bool WorkerProcess::createJob()
+{
+#ifdef Q_OS_WIN
+    m_jobHandle = CreateJobObjectW(nullptr, nullptr);
+    return m_jobHandle != nullptr;
+#else
+    return true;
+#endif
+}
+
+bool WorkerProcess::applyJobLimits()
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle == nullptr) {
+        return false;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_ACTIVE_PROCESS | JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // The worker itself counts as one active process, so a limit of 1 means it
+    // cannot create any child process.
+    limits.BasicLimitInformation.ActiveProcessLimit = 1;
+    if (m_memoryLimitBytes > 0) {
+        limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+        limits.ProcessMemoryLimit = static_cast<SIZE_T>(m_memoryLimitBytes);
+    }
+    return SetInformationJobObject(static_cast<HANDLE>(m_jobHandle),
+                                   JobObjectExtendedLimitInformation,
+                                   &limits, sizeof(limits)) != FALSE;
+#else
+    return true;
+#endif
+}
+
+bool WorkerProcess::assignProcessToJob(QString *errorDetail)
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle == nullptr) {
+        if (errorDetail != nullptr) {
+            *errorDetail = QStringLiteral("no job object was created");
+        }
+        return false;
+    }
+    const qint64 pid = m_process.processId();
+    if (pid <= 0) {
+        if (errorDetail != nullptr) {
+            *errorDetail = QStringLiteral("the worker process has no process id");
+        }
+        return false;
+    }
+    HANDLE process = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE,
+                                 static_cast<DWORD>(pid));
+    if (process == nullptr) {
+        if (errorDetail != nullptr) {
+            *errorDetail = win32ErrorMessage(GetLastError());
+        }
+        return false;
+    }
+    const BOOL assigned =
+        AssignProcessToJobObject(static_cast<HANDLE>(m_jobHandle), process);
+    const DWORD error = assigned != FALSE ? 0 : GetLastError();
+    CloseHandle(process);
+    if (assigned == FALSE) {
+        if (errorDetail != nullptr) {
+            *errorDetail = win32ErrorMessage(error);
+        }
+        return false;
+    }
+    m_jobAssigned = true;
+    return true;
+#else
+    if (errorDetail != nullptr) {
+        *errorDetail = QStringLiteral("job objects are not available on this platform");
+    }
+    return false;
+#endif
+}
+
+void WorkerProcess::closeJob()
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle != nullptr) {
+        // KILL_ON_JOB_CLOSE means this also terminates a worker that is still
+        // alive, so the job can never outlive its owner.
+        CloseHandle(static_cast<HANDLE>(m_jobHandle));
+        m_jobHandle = nullptr;
+    }
+#endif
+    m_jobAssigned = false;
+}
+
+quint64 WorkerProcess::jobPeakMemory() const
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle == nullptr) {
+        return 0;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    if (QueryInformationJobObject(static_cast<HANDLE>(m_jobHandle),
+                                  JobObjectExtendedLimitInformation,
+                                  &info, sizeof(info), nullptr) == FALSE) {
+        return 0;
+    }
+    return static_cast<quint64>(info.PeakProcessMemoryUsed);
+#else
+    return 0;
+#endif
+}
+
+quint64 WorkerProcess::appliedMemoryLimit() const
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle == nullptr) {
+        return 0;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    if (QueryInformationJobObject(static_cast<HANDLE>(m_jobHandle),
+                                  JobObjectExtendedLimitInformation,
+                                  &info, sizeof(info), nullptr) == FALSE) {
+        return 0;
+    }
+    if ((info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) == 0) {
+        return 0;
+    }
+    return static_cast<quint64>(info.ProcessMemoryLimit);
+#else
+    return 0;
+#endif
+}
+
+quint32 WorkerProcess::appliedActiveProcessLimit() const
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle == nullptr) {
+        return 0;
+    }
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+    if (QueryInformationJobObject(static_cast<HANDLE>(m_jobHandle),
+                                  JobObjectExtendedLimitInformation,
+                                  &info, sizeof(info), nullptr) == FALSE) {
+        return 0;
+    }
+    if ((info.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_ACTIVE_PROCESS) == 0) {
+        return 0;
+    }
+    return info.BasicLimitInformation.ActiveProcessLimit;
+#else
+    return 0;
+#endif
 }
 
 } // namespace averunie
