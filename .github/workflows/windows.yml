@@ -1,8 +1,10 @@
 name: Windows
 
-# Authored, not executed. The CMake tree in this checkout is incomplete
-# (see docs/development/building.md), so this workflow has not been run against
-# a green build. Do not treat it as verification until it has run on GitHub.
+# The same configure/build/test sequence passes locally on this machine with
+# MSVC 2022, Qt 6.12.1, Ninja, and the optional vcpkg engines. GitHub Actions
+# itself cannot be executed here, so the hosted run is still the final check.
+# A fully static release is not built: Qt PDF has no static distribution and
+# depends on PDFium (see docs/development/plan-compliance.md).
 
 on:
   push:
@@ -55,6 +57,8 @@ jobs:
         run: cmake --build --preset windows-tests
 
       - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: ctest --preset windows-tests
 
       - name: Configure (release)

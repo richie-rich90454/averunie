@@ -1,8 +1,8 @@
 name: macOS
 
-# Authored, not executed. The CMake tree in this checkout is incomplete
-# (see docs/development/building.md), so this workflow has not been run against
-# a green build. Do not treat it as verification until it has run on GitHub.
+# The Windows build of the same tree passes locally; macOS cannot be run on
+# this machine, so the hosted run is the verification. Qt PDF is not installed
+# by this workflow, so PDF tests that need it skip honestly.
 
 on:
   push:
@@ -50,6 +50,8 @@ jobs:
         run: cmake --build --preset macos-debug
 
       - name: Test
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: ctest --preset macos-debug
 
       - name: Configure (release)
