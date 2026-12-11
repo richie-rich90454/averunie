@@ -15,7 +15,8 @@ enum class RuleId
     ImageAltText,
     TableHeaders,
     LinkLabels,
-    PageText
+    PageText,
+    ReadingOrder
 };
 
 struct RuleDefinition
@@ -86,6 +87,13 @@ RuleDefinition ruleFor(RuleId ruleId)
             QStringLiteral("Every page exposes machine-readable text."),
             FindingSeverity::Serious,
             QStringLiteral("Run OCR on pages that contain only images, or remove pages that are intentionally blank.")};
+    case RuleId::ReadingOrder:
+        return {
+            QStringLiteral("reading-order/sequence"),
+            QStringLiteral("Reading order follows the visual order"),
+            QStringLiteral("The structure-tree order of content matches the order the eye reads it."),
+            FindingSeverity::Serious,
+            QStringLiteral("Reorder the structure tree, or confirm that the logical order is intentional.")};
     }
     return {};
 }
@@ -469,6 +477,203 @@ void checkPageText(const Document &document, QVector<AccessibilityFinding> &find
     }
 }
 
+struct OrderedBlock
+{
+    ObjectId id = 0;
+    QRectF rect;
+};
+
+/// True when two blocks overlap so much that their visual order cannot be
+/// decided from geometry alone.
+bool hasAmbiguousGeometry(const QVector<OrderedBlock> &blocks)
+{
+    for (int first = 0; first < blocks.size(); ++first) {
+        for (int second = first + 1; second < blocks.size(); ++second) {
+            const QRectF &left = blocks[first].rect;
+            const QRectF &right = blocks[second].rect;
+            const double overlapY =
+                std::min(left.bottom(), right.bottom()) - std::max(left.top(), right.top());
+            const double overlapX =
+                std::min(left.right(), right.right()) - std::max(left.left(), right.left());
+            if (overlapY <= 0.0 || overlapX <= 0.0) {
+                continue;
+            }
+            const double minHeight = std::min(left.height(), right.height());
+            if (minHeight > 0.0 && overlapY / minHeight > 0.5) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Geometric reading order: rows from top to bottom, each row left to right.
+QVector<OrderedBlock> geometricReadingOrder(QVector<OrderedBlock> blocks, double rowTolerance)
+{
+    std::sort(blocks.begin(), blocks.end(), [](const OrderedBlock &left, const OrderedBlock &right) {
+        if (left.rect.top() != right.rect.top()) {
+            return left.rect.top() < right.rect.top();
+        }
+        if (left.rect.left() != right.rect.left()) {
+            return left.rect.left() < right.rect.left();
+        }
+        return left.id < right.id;
+    });
+
+    QVector<OrderedBlock> ordered;
+    ordered.reserve(blocks.size());
+    int index = 0;
+    while (index < blocks.size()) {
+        const double rowTop = blocks[index].rect.top();
+        int end = index;
+        while (end < blocks.size() && blocks[end].rect.top() - rowTop <= rowTolerance) {
+            ++end;
+        }
+        std::sort(blocks.begin() + index, blocks.begin() + end,
+                  [](const OrderedBlock &left, const OrderedBlock &right) {
+                      if (left.rect.left() != right.rect.left()) {
+                          return left.rect.left() < right.rect.left();
+                      }
+                      return left.id < right.id;
+                  });
+        for (int current = index; current < end; ++current) {
+            ordered.append(blocks[current]);
+        }
+        index = end;
+    }
+    return ordered;
+}
+
+QString idList(const QVector<ObjectId> &ids)
+{
+    QStringList parts;
+    parts.reserve(ids.size());
+    for (ObjectId id : ids) {
+        parts.append(QString::number(id));
+    }
+    return parts.join(QStringLiteral(", "));
+}
+
+void checkReadingOrder(const Document &document, const QVector<ReadingOrderHint> &readingOrder,
+                       QVector<AccessibilityFinding> &findings)
+{
+    const RuleDefinition rule = ruleFor(RuleId::ReadingOrder);
+
+    for (const ReadingOrderHint &hint : readingOrder) {
+        if (hint.pageIndex < 0 || hint.pageIndex >= document.pages.size()) {
+            continue;
+        }
+        const Page &page = document.pages[hint.pageIndex];
+
+        QVector<ObjectId> structureOrder;
+        for (ObjectId id : hint.blockIds) {
+            if (!structureOrder.contains(id)) {
+                structureOrder.append(id);
+            }
+        }
+        if (structureOrder.isEmpty()) {
+            findings.append(makeFinding(
+                rule, FindingStatus::NotApplicable, hint.pageIndex, 0,
+                QStringLiteral("Page %1 has no structure order to compare.").arg(hint.pageIndex + 1),
+                QStringLiteral("No block identifiers were supplied for this page."),
+                Confidence::certain()));
+            continue;
+        }
+
+        QVector<OrderedBlock> blocks;
+        bool missingBlock = false;
+        bool missingGeometry = false;
+        ObjectId firstKnown = 0;
+        for (ObjectId id : structureOrder) {
+            const Block *block = nullptr;
+            for (const Block &candidate : page.blocks) {
+                if (candidate.id == id) {
+                    block = &candidate;
+                    break;
+                }
+            }
+            if (block == nullptr) {
+                missingBlock = true;
+                continue;
+            }
+            if (firstKnown == 0) {
+                firstKnown = block->id;
+            }
+            const QRectF &rect = block->bounds.normalized;
+            if (!block->bounds.valid || rect.width() <= 0.0 || rect.height() <= 0.0) {
+                missingGeometry = true;
+                continue;
+            }
+            blocks.append({block->id, rect});
+        }
+
+        if (missingBlock || missingGeometry) {
+            findings.append(makeFinding(
+                rule, FindingStatus::NeedsReview, hint.pageIndex, firstKnown,
+                QStringLiteral("The reading order for page %1 could not be compared: %2")
+                    .arg(hint.pageIndex + 1)
+                    .arg(missingBlock ? QStringLiteral("a block is missing from the page.")
+                                      : QStringLiteral("a block has no usable geometry.")),
+                QStringLiteral("Without matching blocks and geometry the visual order cannot be "
+                               "reconstructed, so a person must confirm it."),
+                Confidence::fromValue(0.3)));
+            continue;
+        }
+
+        if (blocks.size() < 2) {
+            findings.append(makeFinding(
+                rule, FindingStatus::Passed, hint.pageIndex, firstKnown,
+                QStringLiteral("Page %1 has a single ordered block.").arg(hint.pageIndex + 1),
+                QStringLiteral("There is nothing to reorder on this page."),
+                Confidence::certain()));
+            continue;
+        }
+
+        const bool ambiguous = hasAmbiguousGeometry(blocks);
+        const QVector<OrderedBlock> geometric = geometricReadingOrder(blocks, 0.02);
+
+        QVector<ObjectId> structureIds;
+        QVector<ObjectId> geometricIds;
+        structureIds.reserve(blocks.size());
+        geometricIds.reserve(blocks.size());
+        for (const OrderedBlock &block : blocks) {
+            structureIds.append(block.id);
+        }
+        for (const OrderedBlock &block : geometric) {
+            geometricIds.append(block.id);
+        }
+
+        if (structureIds == geometricIds) {
+            findings.append(makeFinding(
+                rule, FindingStatus::Passed, hint.pageIndex, firstKnown,
+                QStringLiteral("Page %1 structure order: %2").arg(hint.pageIndex + 1).arg(idList(structureIds)),
+                ambiguous
+                    ? QStringLiteral("The orders agree, but some blocks overlap so the visual order "
+                                     "is not certain.")
+                    : QStringLiteral("The structure order matches the visual order."),
+                ambiguous ? Confidence::fromValue(0.6) : Confidence::certain()));
+            continue;
+        }
+
+        int mismatch = 0;
+        while (mismatch < structureIds.size() && structureIds[mismatch] == geometricIds[mismatch]) {
+            ++mismatch;
+        }
+
+        findings.append(makeFinding(
+            rule, FindingStatus::NeedsReview, hint.pageIndex, structureIds[mismatch],
+            QStringLiteral("Page %1 structure order: %2. Visual order: %3.")
+                .arg(hint.pageIndex + 1)
+                .arg(idList(structureIds), idList(geometricIds)),
+            ambiguous
+                ? QStringLiteral("The content is out of visual order, but overlapping blocks make "
+                                 "the geometric order uncertain. Confirm the intended order.")
+                : QStringLiteral("Assistive technology will read the content in a different order "
+                                 "than the eye follows."),
+            ambiguous ? Confidence::fromValue(0.4) : Confidence::fromValue(0.6)));
+    }
+}
+
 } // namespace
 
 QVector<AccessibilityFinding> AccessibilityEngine::evaluate(const Document &document) const
@@ -485,6 +690,14 @@ QVector<AccessibilityFinding> AccessibilityEngine::evaluate(const Document &docu
     return findings;
 }
 
+QVector<AccessibilityFinding> AccessibilityEngine::evaluate(
+    const Document &document, const QVector<ReadingOrderHint> &readingOrder) const
+{
+    QVector<AccessibilityFinding> findings = evaluate(document);
+    checkReadingOrder(document, readingOrder, findings);
+    return findings;
+}
+
 QStringList AccessibilityEngine::ruleIds()
 {
     return {
@@ -495,7 +708,8 @@ QStringList AccessibilityEngine::ruleIds()
         QStringLiteral("images/alt-text"),
         QStringLiteral("tables/headers"),
         QStringLiteral("links/labels"),
-        QStringLiteral("pages/text")};
+        QStringLiteral("pages/text"),
+        QStringLiteral("reading-order/sequence")};
 }
 
 } // namespace averunie

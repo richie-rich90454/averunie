@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <utility>
 
+#include "processing/accessibility/ContrastAnalyzer.h"
+
 namespace averunie {
 namespace {
 
@@ -88,6 +90,60 @@ int correctedHeadingLevel(const Document &document, int pageIndex, ObjectId bloc
     return std::clamp(level, 1, 6);
 }
 
+/// The closest darker color to `foreground` that meets `required` against
+/// `background`, keeping hue and saturation and only lowering lightness.
+/// Returns an invalid color when even black does not reach the ratio.
+///
+/// Only the foreground is adjusted: the document model stores text color and
+/// has no background color to change.
+QColor darkenForContrast(const QColor &foreground, const QColor &background, double required)
+{
+    const QColor front = foreground.toRgb();
+    const QColor back = background.toRgb();
+    if (ContrastAnalyzer::contrastRatio(front, back) + 0.001 >= required) {
+        return front;
+    }
+
+    float hue = 0.0f;
+    float saturation = 0.0f;
+    float lightness = 0.0f;
+    float alpha = 1.0f;
+    front.getHslF(&hue, &saturation, &lightness, &alpha);
+    if (hue < 0.0f) {
+        hue = 0.0f;
+    }
+
+    const auto ratioOf = [&](const QColor &color) {
+        return ContrastAnalyzer::contrastRatio(color, back);
+    };
+    const auto search = [&](double target) {
+        QColor best;
+        float low = 0.0f;
+        float high = lightness;
+        for (int step = 0; step < 40; ++step) {
+            const float middle = (low + high) / 2.0f;
+            const QColor adjusted = QColor::fromHslF(hue, saturation, middle, 1.0f);
+            if (ratioOf(adjusted) + 0.001 >= target) {
+                best = adjusted;
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        return best;
+    };
+
+    // Aim slightly above the threshold so that rounding to 8-bit hex does not
+    // drop the applied color back below it.
+    for (double target : {required + 0.05, required}) {
+        const QColor found = search(target);
+        if (found.isValid() && ratioOf(found) + 0.001 >= required) {
+            return found;
+        }
+    }
+    return {};
+}
+
 QString tableHeaderCoordinates(const TableData &table)
 {
     QStringList coordinates;
@@ -122,6 +178,14 @@ QString currentValue(const Document &document, const RemediationProposal &propos
     case RemediationKind::ImproveLinkDescription: {
         const Block *block = findBlock(document, proposal.pageIndex, proposal.blockId);
         return block == nullptr ? QString() : block->link.label;
+    }
+    case RemediationKind::AdjustTextColor: {
+        const Block *block = findBlock(document, proposal.pageIndex, proposal.blockId);
+        if (block == nullptr || proposal.spanIndex < 0
+            || proposal.spanIndex >= block->spans.size()) {
+            return {};
+        }
+        return block->spans[proposal.spanIndex].color.name(QColor::HexRgb);
     }
     }
     return {};
@@ -159,6 +223,13 @@ void applyProposal(Document &document, const RemediationProposal &proposal)
     case RemediationKind::ImproveLinkDescription:
         if (Block *block = findBlock(document, proposal.pageIndex, proposal.blockId)) {
             block->link.label = proposal.after;
+        }
+        break;
+    case RemediationKind::AdjustTextColor:
+        if (Block *block = findBlock(document, proposal.pageIndex, proposal.blockId)) {
+            if (proposal.spanIndex >= 0 && proposal.spanIndex < block->spans.size()) {
+                block->spans[proposal.spanIndex].color = QColor::fromString(proposal.after);
+            }
         }
         break;
     }
@@ -206,6 +277,13 @@ void restoreValue(Document &document, const AppliedRemediation &change)
             block->link.label = change.before;
         }
         break;
+    case RemediationKind::AdjustTextColor:
+        if (Block *block = findBlock(document, change.pageIndex, change.blockId)) {
+            if (change.spanIndex >= 0 && change.spanIndex < block->spans.size()) {
+                block->spans[change.spanIndex].color = QColor::fromString(change.before);
+            }
+        }
+        break;
     }
 }
 
@@ -219,7 +297,9 @@ QVector<RemediationProposal> RemediationEngine::buildProposals(
     for (const AccessibilityFinding &finding : findings) {
         const bool fixableHeading = finding.ruleId == QStringLiteral("headings/sequence")
             && finding.status == FindingStatus::NeedsReview;
-        if (finding.status != FindingStatus::Failed && !fixableHeading) {
+        const bool fixableContrast = finding.ruleId == ContrastAnalyzer::ruleId()
+            && finding.status == FindingStatus::NeedsReview;
+        if (finding.status != FindingStatus::Failed && !fixableHeading && !fixableContrast) {
             continue;
         }
 
@@ -302,6 +382,53 @@ QVector<RemediationProposal> RemediationEngine::buildProposals(
             proposal.before = block->link.label;
             proposal.after = suggestedLinkLabel(*block, finding.pageIndex);
             proposal.description = QStringLiteral("Give the link a descriptive label.");
+        } else if (finding.ruleId == ContrastAnalyzer::ruleId()) {
+            const Block *block = findBlock(document, finding.pageIndex, finding.blockId);
+            if (block == nullptr) {
+                continue;
+            }
+            int worstIndex = -1;
+            double worstRatio = 0.0;
+            for (int index = 0; index < block->spans.size(); ++index) {
+                const TextSpan &span = block->spans[index];
+                if (!span.color.isValid() || span.color.alpha() < 255) {
+                    continue;
+                }
+                const double ratio = ContrastAnalyzer::contrastRatio(span.color, QColor(Qt::white));
+                if (worstIndex < 0 || ratio < worstRatio) {
+                    worstIndex = index;
+                    worstRatio = ratio;
+                }
+            }
+            if (worstIndex < 0) {
+                continue;
+            }
+            const TextSpan &span = block->spans[worstIndex];
+            const double required = ContrastAnalyzer::requiredRatio(span.fontSize, span.bold);
+            if (worstRatio + 0.001 >= required) {
+                continue;
+            }
+            const QColor found = darkenForContrast(span.color, QColor(Qt::white), required);
+            if (!found.isValid()) {
+                continue;
+            }
+            // Measure the exact 8-bit color that will be applied.
+            const QColor adjusted = QColor::fromString(found.name(QColor::HexRgb));
+            const double afterRatio = ContrastAnalyzer::contrastRatio(adjusted, QColor(Qt::white));
+            if (afterRatio < required) {
+                continue;
+            }
+            proposal.kind = RemediationKind::AdjustTextColor;
+            proposal.spanIndex = worstIndex;
+            proposal.before = span.color.name(QColor::HexRgb);
+            proposal.after = adjusted.name(QColor::HexRgb);
+            proposal.beforeRatio = worstRatio;
+            proposal.afterRatio = afterRatio;
+            proposal.confidence = Confidence::fromValue(0.8);
+            proposal.description =
+                QStringLiteral("Change the text color from %1 (%2:1) to %3 (%4:1) to meet %5:1.")
+                    .arg(proposal.before, QString::number(worstRatio, 'f', 2), proposal.after,
+                         QString::number(afterRatio, 'f', 2), QString::number(required, 'f', 1));
         } else {
             continue;
         }
@@ -334,6 +461,7 @@ RemediationResult RemediationEngine::apply(
         change.kind = proposal.kind;
         change.pageIndex = proposal.pageIndex;
         change.blockId = proposal.blockId;
+        change.spanIndex = proposal.spanIndex;
         change.before = currentValue(result.document, proposal);
         applyProposal(result.document, proposal);
         change.after = currentValue(result.document, proposal);

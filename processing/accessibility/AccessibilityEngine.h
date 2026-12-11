@@ -8,6 +8,19 @@
 
 namespace averunie {
 
+/// One page's logical reading order, as read from a structure tree.
+///
+/// The engine compares `blockIds` (structure-tree order) with the geometric
+/// order of the same blocks on the page. Geometry cannot always separate
+/// blocks reliably, so an out-of-order result is reported for review rather
+/// than failed.
+struct ReadingOrderHint
+{
+    int pageIndex = -1;
+    /// Block identifiers in structure-tree order.
+    QVector<ObjectId> blockIds;
+};
+
 /// Evaluates the canonical document model against a fixed set of explicit
 /// accessibility rules.
 ///
@@ -21,6 +34,12 @@ public:
     AccessibilityEngine() = default;
 
     [[nodiscard]] QVector<AccessibilityFinding> evaluate(const Document &document) const;
+
+    /// Evaluates the document rules and, in addition, compares each supplied
+    /// structure-tree reading order against the geometric order of the same
+    /// blocks. Pages without a hint are not checked for reading order.
+    [[nodiscard]] QVector<AccessibilityFinding> evaluate(
+        const Document &document, const QVector<ReadingOrderHint> &readingOrder) const;
 
     /// The stable identifiers of every rule the engine evaluates.
     [[nodiscard]] static QStringList ruleIds();

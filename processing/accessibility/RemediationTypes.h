@@ -16,6 +16,7 @@ enum class RemediationKind
     FixHeadingLevel,
     MarkTableHeaders,
     ImproveLinkDescription,
+    AdjustTextColor,
     SetDocumentMetadata
 };
 
@@ -33,8 +34,13 @@ struct RemediationProposal
     int pageIndex = -1;
     /// Stable identifier of the affected block, or 0 when none applies.
     ObjectId blockId = 0;
+    /// Index of the affected text span inside the block, or -1 when none.
+    int spanIndex = -1;
     QString before;
     QString after;
+    /// Contrast ratios around a color change, zero for other kinds.
+    double beforeRatio = 0.0;
+    double afterRatio = 0.0;
     Confidence confidence;
     bool reversible = true;
 };
@@ -50,6 +56,7 @@ struct AppliedRemediation
     RemediationKind kind = RemediationKind::SetDocumentMetadata;
     int pageIndex = -1;
     ObjectId blockId = 0;
+    int spanIndex = -1;
     QString before;
     QString after;
 };
