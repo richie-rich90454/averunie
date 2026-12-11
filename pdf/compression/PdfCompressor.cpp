@@ -196,6 +196,10 @@ QString CompressionReport::toPlainText() const
     lines << imageSummary();
     lines << QStringLiteral("Settings: %1").arg(settingsSummary);
     lines << QStringLiteral("Validation: %1").arg(validation.summary());
+    lines << preservation.summary();
+    if (signatureInvalidated) {
+        lines << QStringLiteral("Warning: the document was digitally signed and the rewrite invalidated the signature.");
+    }
     if (!message.isEmpty()) {
         lines << message;
     }
@@ -249,6 +253,19 @@ Result<CompressionReport> PdfCompressor::compress(const CompressionRequest &requ
         return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
     }
 
+    // Snapshot before touching anything: a signed document must not be
+    // rewritten unless the caller explicitly accepted the invalidation.
+    auto inputSnapshot = DocumentPreservation::snapshot(request.inputPath);
+    if (!inputSnapshot) {
+        return std::unexpected(inputSnapshot.error());
+    }
+    if (inputSnapshot->hasSignatureFields() && !request.allowSignatureInvalidation) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The PDF is digitally signed"),
+                    QStringLiteral("Compressing it would invalidate the existing signature (%1). Keep the original, or confirm that you want to invalidate it.")
+                        .arg(inputSnapshot->signatureFieldNames.join(QStringLiteral(", "))));
+    }
+
     PdfValidationExpectations expectations;
     if (const auto geometry = PdfValidator::readPageGeometry(request.inputPath); geometry) {
         expectations.pageCount = static_cast<int>(geometry->size());
@@ -266,14 +283,14 @@ Result<CompressionReport> PdfCompressor::compress(const CompressionRequest &requ
                             QStringLiteral("Compression is not available"),
                             QStringLiteral("This build was compiled without qpdf."));
             }
-            return compressWithQpdf(request, expectations);
+            return compressWithQpdf(request, expectations, *inputSnapshot);
         case CompressionBackend::Ghostscript:
             if (!isGhostscriptAvailable(request.ghostscriptExecutable)) {
                 return fail(ErrorCode::ExternalToolUnavailable,
                             QStringLiteral("Ghostscript is not available"),
                             QStringLiteral("Choose an installed Ghostscript executable, or use a qpdf-based preset."));
             }
-            return compressWithGhostscript(request, expectations);
+            return compressWithGhostscript(request, expectations, *inputSnapshot);
         }
     } catch (const std::exception &exception) {
         return fail(ErrorCode::InvalidDocument, QStringLiteral("The PDF could not be compressed"),
@@ -286,7 +303,7 @@ Result<CompressionReport> PdfCompressor::compress(const CompressionRequest &requ
 
 CompressionReport PdfCompressor::makeReport(const CompressionRequest &request,
                                             const PdfValidationExpectations &expectations,
-                                            bool lossy,
+                                            const DocumentSnapshot &inputSnapshot, bool lossy,
                                             std::optional<int> imagesOptimized,
                                             std::optional<int> imagesResampled) const
 {
@@ -304,22 +321,53 @@ CompressionReport PdfCompressor::makeReport(const CompressionRequest &request,
     report.imagesResampled = imagesResampled;
     report.settingsSummary = request.settings.summary();
     report.validation = PdfValidator::validate(request.outputPath, expectations);
-    if (report.deltaBytes > 0) {
-        report.message = QStringLiteral("The output is larger than the input. Keep the original file.");
-    } else if (report.deltaBytes == 0) {
-        report.message = QStringLiteral("The output has the same size as the input.");
+
+    // Re-inspect what was written and classify it against the input.
+    auto outputSnapshot = DocumentPreservation::snapshot(request.outputPath);
+    if (outputSnapshot) {
+        report.preservation = DocumentPreservation::compare(inputSnapshot, *outputSnapshot);
     } else {
-        report.message = QStringLiteral("The output is smaller than the input.");
+        report.preservation.checked = false;
+        report.preservation.findings.append(PreservationFinding{
+            QStringLiteral("Document"), PreservationState::Changed, QString(), QString(),
+            QStringLiteral("The output could not be re-inspected: %1")
+                .arg(outputSnapshot.error().toString())});
     }
+    report.signatureInvalidated = inputSnapshot.hasSignatureFields();
+
+    if (report.preservation.pagesLost()) {
+        report.validation.problems
+            << QStringLiteral("The output lost pages compared with the input; keep the original file.");
+    }
+
+    QStringList messages;
+    if (report.deltaBytes > 0) {
+        messages << QStringLiteral("The output is larger than the input. Keep the original file.");
+    } else if (report.deltaBytes == 0) {
+        messages << QStringLiteral("The output has the same size as the input.");
+    } else {
+        messages << QStringLiteral("The output is smaller than the input.");
+    }
+    if (report.signatureInvalidated) {
+        messages << QStringLiteral("Warning: the input was digitally signed. The rewrite invalidated the signature; the signature fields alone do not make the output authentic.");
+    }
+    if (!report.preservation.checked) {
+        messages << QStringLiteral("Warning: preservation could not be verified for the output.");
+    } else if (report.preservation.hasLosses()) {
+        messages << QStringLiteral("Warning: some document structure was lost; review the preservation report.");
+    }
+    report.message = messages.join(QLatin1Char(' '));
     return report;
 }
 
 Result<CompressionReport> PdfCompressor::compressWithQpdf(
-    const CompressionRequest &request, const PdfValidationExpectations &expectations)
+    const CompressionRequest &request, const PdfValidationExpectations &expectations,
+    const DocumentSnapshot &inputSnapshot)
 {
 #ifndef AVERUNIE_HAVE_QPDF
     Q_UNUSED(request);
     Q_UNUSED(expectations);
+    Q_UNUSED(inputSnapshot);
     return fail(ErrorCode::ExternalToolUnavailable,
                 QStringLiteral("Compression is not available"),
                 QStringLiteral("This build was compiled without qpdf."));
@@ -362,12 +410,13 @@ Result<CompressionReport> PdfCompressor::compressWithQpdf(
     }
 
     // qpdf's writer does not touch embedded images.
-    return makeReport(request, expectations, false, 0, 0);
+    return makeReport(request, expectations, inputSnapshot, false, 0, 0);
 #endif
 }
 
 Result<CompressionReport> PdfCompressor::compressWithGhostscript(
-    const CompressionRequest &request, const PdfValidationExpectations &expectations)
+    const CompressionRequest &request, const PdfValidationExpectations &expectations,
+    const DocumentSnapshot &inputSnapshot)
 {
     const QString temporary = temporaryOutputPath(request.outputPath);
     const QStringList arguments = ghostscriptArguments(request, temporary);
@@ -418,7 +467,8 @@ Result<CompressionReport> PdfCompressor::compressWithGhostscript(
     }
 
     // Ghostscript does not report how many images it touched.
-    return makeReport(request, expectations, request.settings.isLossy(), std::nullopt, std::nullopt);
+    return makeReport(request, expectations, inputSnapshot, request.settings.isLossy(),
+                      std::nullopt, std::nullopt);
 }
 
 } // namespace averunie

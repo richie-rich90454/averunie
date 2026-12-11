@@ -7,6 +7,7 @@
 
 #include "core/errors/Result.h"
 #include "pdf/compression/CompressionSettings.h"
+#include "pdf/preservation/DocumentPreservation.h"
 #include "pdf/validation/PdfValidator.h"
 
 namespace averunie {
@@ -18,6 +19,12 @@ struct CompressionRequest
     CompressionSettings settings;
     /// Required when settings.backend() is Ghostscript.
     QString ghostscriptExecutable;
+    /// A rewrite invalidates every existing digital signature. When the input
+    /// has signature fields the compressor refuses to write unless this is set;
+    /// the caller must have warned the user first. Callers that only want the
+    /// preservation report should use DocumentPreservation::snapshot instead
+    /// of compress(), which never needs this flag.
+    bool allowSignatureInvalidation = false;
 
     [[nodiscard]] Status validate() const;
 };
@@ -39,9 +46,19 @@ struct CompressionReport
     std::optional<int> imagesResampled;
     QString settingsSummary;
     PdfValidationResult validation;
+    /// Classified before/after comparison of the structure a rewrite must keep.
+    /// `preservation.checked` is false when the output could not be inspected.
+    PreservationDiff preservation;
+    /// True when the input carried signatures and the rewrite invalidated them.
+    bool signatureInvalidated = false;
     QString message;
 
     [[nodiscard]] bool succeeded() const { return validation.valid(); }
+    /// True when preservation was checked and nothing was classified as lost.
+    [[nodiscard]] bool preservationIntact() const
+    {
+        return preservation.checked && !preservation.hasLosses();
+    }
     [[nodiscard]] QString sizeSummary() const;
     [[nodiscard]] QString percentSummary() const;
     [[nodiscard]] QString imageSummary() const;
@@ -74,13 +91,15 @@ public:
 
 private:
     [[nodiscard]] Result<CompressionReport> compressWithQpdf(
-        const CompressionRequest &request, const PdfValidationExpectations &expectations);
+        const CompressionRequest &request, const PdfValidationExpectations &expectations,
+        const DocumentSnapshot &inputSnapshot);
     [[nodiscard]] Result<CompressionReport> compressWithGhostscript(
-        const CompressionRequest &request, const PdfValidationExpectations &expectations);
+        const CompressionRequest &request, const PdfValidationExpectations &expectations,
+        const DocumentSnapshot &inputSnapshot);
     [[nodiscard]] CompressionReport makeReport(
         const CompressionRequest &request, const PdfValidationExpectations &expectations,
-        bool lossy, std::optional<int> imagesOptimized,
-        std::optional<int> imagesResampled) const;
+        const DocumentSnapshot &inputSnapshot, bool lossy,
+        std::optional<int> imagesOptimized, std::optional<int> imagesResampled) const;
 
     std::atomic<bool> m_cancelRequested{false};
 };
