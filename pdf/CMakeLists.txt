@@ -16,6 +16,7 @@ add_library(averunie_pdf STATIC
     annotations/PdfAnnotationInspector.cpp
     annotations/PdfAnnotationWriter.cpp
     redaction/PdfRedactor.cpp
+    preservation/DocumentPreservation.cpp
     attachments/PdfAttachmentInspector.cpp
     attachments/PageLabels.cpp
 )
