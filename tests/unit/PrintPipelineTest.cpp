@@ -4,9 +4,13 @@
 #include <QFont>
 #include <QFontDatabase>
 #include <QGuiApplication>
+#include <QPageLayout>
 #include <QPageSize>
 #include <QPainter>
 #include <QPdfWriter>
+#include <QStringList>
+#include <QTextBlockFormat>
+#include <QTextCursor>
 #include <QTextDocument>
 #include <QTemporaryDir>
 
@@ -51,6 +55,64 @@ bool writeMultiPagePdf(const QString &path, int pages)
     painter.end();
     return true;
 }
+
+/// Registers a system font on the offscreen platform, which starts with an
+/// empty font database on Windows. Returns false when no font is available.
+bool ensurePrintableFont()
+{
+    if (!QFontDatabase::families().isEmpty()) {
+        return true;
+    }
+    for (const QString &font : {QStringLiteral("C:/Windows/Fonts/segoeui.ttf"),
+                                QStringLiteral("C:/Windows/Fonts/arial.ttf"),
+                                QStringLiteral("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")}) {
+        if (QFileInfo::exists(font) && QFontDatabase::addApplicationFont(font) >= 0) {
+            break;
+        }
+    }
+    if (QFontDatabase::families().isEmpty()) {
+        return false;
+    }
+    QGuiApplication::setFont(QFont(QFontDatabase::families().constFirst()));
+    return true;
+}
+
+/// Builds a document whose every entry starts on its own page, so page N of
+/// the layout contains exactly pageTexts[N - 1].
+void writePagedTextDocument(QTextDocument &document, const QStringList &pageTexts)
+{
+    QTextCursor cursor(&document);
+    for (int i = 0; i < pageTexts.size(); ++i) {
+        if (i > 0) {
+            cursor.insertBlock();
+            QTextBlockFormat format;
+            format.setPageBreakPolicy(QTextFormat::PageBreak_AlwaysBefore);
+            cursor.setBlockFormat(format);
+        }
+        cursor.insertText(pageTexts.at(i));
+    }
+}
+
+/// A PDF device that requests cancellation as soon as a new page starts, which
+/// exercises the pipeline's between-page cancellation check.
+class StopOnNewPageWriter : public QPdfWriter
+{
+public:
+    StopOnNewPageWriter(const QString &path, std::stop_source &stopSource)
+        : QPdfWriter(path), m_stopSource(stopSource)
+    {
+    }
+
+    bool newPage() override
+    {
+        const bool started = QPdfWriter::newPage();
+        m_stopSource.request_stop();
+        return started;
+    }
+
+private:
+    std::stop_source &m_stopSource;
+};
 
 #ifdef AVERUNIE_HAVE_QT_PDF
 int pdfPageCount(const QString &path)
@@ -204,21 +266,7 @@ TEST(PrintPipeline, CancelledJobPrintsNothing)
 TEST(PrintPipeline, PrintsTextWithHeadingAndTable)
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
-    // The offscreen platform has no font database on Windows. Register one
-    // system font so the printed text has real glyphs, or skip honestly.
-    if (QFontDatabase::families().isEmpty()) {
-        for (const QString &font : {QStringLiteral("C:/Windows/Fonts/segoeui.ttf"),
-                                    QStringLiteral("C:/Windows/Fonts/arial.ttf"),
-                                    QStringLiteral("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")}) {
-            if (QFileInfo::exists(font) && QFontDatabase::addApplicationFont(font) >= 0) {
-                break;
-            }
-        }
-        if (!QFontDatabase::families().isEmpty()) {
-            QGuiApplication::setFont(QFont(QFontDatabase::families().constFirst()));
-        }
-    }
-    if (QFontDatabase::families().isEmpty()) {
+    if (!ensurePrintableFont()) {
         GTEST_SKIP() << "No font is available for printing text";
     }
 
@@ -249,6 +297,133 @@ TEST(PrintPipeline, PrintsTextWithHeadingAndTable)
     EXPECT_TRUE(text.contains(QStringLiteral("Quarterly report"))) << text.toStdString();
     EXPECT_TRUE(text.contains(QStringLiteral("Region"))) << text.toStdString();
     EXPECT_TRUE(text.contains(QStringLiteral("North"))) << text.toStdString();
+#else
+    GTEST_SKIP() << "Qt PDF is unavailable in this build";
+#endif
+}
+
+TEST(PrintPipeline, PrintsSelectedTextPages)
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (!ensurePrintableFont()) {
+        GTEST_SKIP() << "No font is available for printing text";
+    }
+
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString output = directory.filePath(QStringLiteral("text-pages.pdf"));
+
+    QTextDocument document;
+    writePagedTextDocument(document, {QStringLiteral("Alpha first page"),
+                                      QStringLiteral("Beta second page"),
+                                      QStringLiteral("Gamma third page")});
+
+    PrintOptions options;
+    options.pageRanges = QStringLiteral("2-3");
+    PrintPipeline pipeline(options);
+    const auto result = pipeline.printTextToFile(document, output);
+    ASSERT_TRUE(result) << result.error().toString().toStdString();
+    EXPECT_EQ(result->pageCount, 3);
+    EXPECT_EQ(result->pagesPrinted, 2);
+
+    const QString text = pdfText(output);
+    EXPECT_FALSE(text.contains(QStringLiteral("Alpha"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QStringLiteral("Beta"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QStringLiteral("Gamma"))) << text.toStdString();
+#else
+    GTEST_SKIP() << "Qt PDF is unavailable in this build";
+#endif
+}
+
+TEST(PrintPipeline, PrintsSingleTextPage)
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (!ensurePrintableFont()) {
+        GTEST_SKIP() << "No font is available for printing text";
+    }
+
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString output = directory.filePath(QStringLiteral("text-single.pdf"));
+
+    QTextDocument document;
+    writePagedTextDocument(document, {QStringLiteral("Alpha first page"),
+                                      QStringLiteral("Beta second page"),
+                                      QStringLiteral("Gamma third page")});
+
+    PrintOptions options;
+    options.pageRanges = QStringLiteral("2");
+    PrintPipeline pipeline(options);
+    const auto result = pipeline.printTextToFile(document, output);
+    ASSERT_TRUE(result) << result.error().toString().toStdString();
+    EXPECT_EQ(result->pageCount, 3);
+    EXPECT_EQ(result->pagesPrinted, 1);
+
+    const QString text = pdfText(output);
+    EXPECT_FALSE(text.contains(QStringLiteral("Alpha"))) << text.toStdString();
+    EXPECT_TRUE(text.contains(QStringLiteral("Beta"))) << text.toStdString();
+    EXPECT_FALSE(text.contains(QStringLiteral("Gamma"))) << text.toStdString();
+#else
+    GTEST_SKIP() << "Qt PDF is unavailable in this build";
+#endif
+}
+
+TEST(PrintPipeline, RejectsInvalidTextPageRange)
+{
+    if (!ensurePrintableFont()) {
+        GTEST_SKIP() << "No font is available for printing text";
+    }
+
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString output = directory.filePath(QStringLiteral("text-invalid.pdf"));
+
+    QTextDocument document;
+    writePagedTextDocument(document, {QStringLiteral("First"), QStringLiteral("Second")});
+
+    PrintOptions options;
+    options.pageRanges = QStringLiteral("3-4");
+    PrintPipeline pipeline(options);
+    const auto result = pipeline.printTextToFile(document, output);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code, ErrorCode::General);
+    EXPECT_TRUE(result.error().message.contains(QStringLiteral("Invalid page range"),
+                                                Qt::CaseInsensitive));
+}
+
+TEST(PrintPipeline, CancelsTextJobBetweenPages)
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (!ensurePrintableFont()) {
+        GTEST_SKIP() << "No font is available for printing text";
+    }
+
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString output = directory.filePath(QStringLiteral("text-cancelled.pdf"));
+
+    QTextDocument document;
+    writePagedTextDocument(document, {QStringLiteral("Alpha first page"),
+                                      QStringLiteral("Beta second page"),
+                                      QStringLiteral("Gamma third page")});
+
+    std::stop_source stopSource;
+    {
+        StopOnNewPageWriter writer(output, stopSource);
+        writer.setPageSize(QPageSize(QPageSize::A4));
+        writer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout::Point);
+        const QRectF printable = writer.pageLayout().paintRectPixels(writer.resolution());
+
+        PrintPipeline pipeline;
+        const auto result =
+            pipeline.printTextToDevice(document, writer, printable, stopSource.get_token());
+        ASSERT_FALSE(result);
+        EXPECT_TRUE(result.error().message.contains(QStringLiteral("cancel"), Qt::CaseInsensitive));
+    }
+
+    const QString text = pdfText(output);
+    EXPECT_FALSE(text.contains(QStringLiteral("Beta"))) << text.toStdString();
+    EXPECT_FALSE(text.contains(QStringLiteral("Gamma"))) << text.toStdString();
 #else
     GTEST_SKIP() << "Qt PDF is unavailable in this build";
 #endif

@@ -1,5 +1,6 @@
 #include "pdf/printing/PrintPipeline.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QFileInfo>
 #include <QPageLayout>
 #include <QPainter>
@@ -301,10 +302,6 @@ PrintResult PrintPipeline::printPdfToFile(const QString &pdfPath, const QString 
 PrintResult PrintPipeline::printText(const QTextDocument &document, QPrinter &printer,
                                      std::stop_token stopToken)
 {
-    if (stopToken.stop_requested()) {
-        return cancelled();
-    }
-
     applyLayout(printer, m_options);
 
     const QRectF printable = printer.pageRect(QPrinter::DevicePixel);
@@ -313,19 +310,74 @@ PrintResult PrintPipeline::printText(const QTextDocument &document, QPrinter &pr
                     printer.printerName());
     }
 
+    PrintResult result = printTextToDevice(document, printer, printable, stopToken);
+    if (!result) {
+        return result;
+    }
+    return finishJob(printer, result->pageCount, result->pagesPrinted);
+}
+
+PrintResult PrintPipeline::printTextToDevice(const QTextDocument &document,
+                                             QPagedPaintDevice &device,
+                                             const QRectF &printable,
+                                             std::stop_token stopToken)
+{
+    if (stopToken.stop_requested()) {
+        return cancelled();
+    }
+    if (printable.isEmpty()) {
+        return fail(ErrorCode::General, QStringLiteral("The device has no printable area"));
+    }
+
     const std::unique_ptr<QTextDocument> layout(document.clone());
     if (!layout) {
         return fail(ErrorCode::General, QStringLiteral("Could not lay out the text"));
     }
-    layout->setPageSize(printable.size());
-    const int pageCount = layout->pageCount();
+    const QSizeF pageSize = printable.size();
+    layout->setPageSize(pageSize);
+    const int pageCount = qMax(1, layout->pageCount());
 
-    // shortcut: QTextDocument::print is a single call, so cancellation is
-    // honored before the job starts; upgrade to manual page drawing if text
-    // jobs ever need mid-job cancellation.
-    layout->print(&printer);
+    const Result<QList<int>> parsed = parsePageRanges(m_options.pageRanges, pageCount);
+    if (!parsed) {
+        return std::unexpected(parsed.error());
+    }
+    const QList<int> pages = *parsed;
+    if (pages.isEmpty()) {
+        return fail(ErrorCode::General, QStringLiteral("No pages were selected"));
+    }
 
-    return finishJob(printer, pageCount, pageCount);
+    QAbstractTextDocumentLayout *textLayout = layout->documentLayout();
+    QPainter painter;
+    if (!painter.begin(&device)) {
+        return fail(ErrorCode::General, QStringLiteral("Could not start the print job"));
+    }
+
+    int pagesPrinted = 0;
+    for (const int page : pages) {
+        if (pagesPrinted > 0 && !device.newPage()) {
+            painter.end();
+            return fail(ErrorCode::General, QStringLiteral("Could not start a new printed page"),
+                        QString::number(pagesPrinted + 1));
+        }
+        if (stopToken.stop_requested()) {
+            painter.end();
+            return cancelled();
+        }
+
+        QAbstractTextDocumentLayout::PaintContext context;
+        context.clip = QRectF(0, page * pageSize.height(), pageSize.width(), pageSize.height());
+
+        painter.save();
+        painter.translate(printable.topLeft());
+        painter.setClipRect(QRectF(QPointF(0, 0), pageSize));
+        painter.translate(0, -page * pageSize.height());
+        textLayout->draw(&painter, context);
+        painter.restore();
+        ++pagesPrinted;
+    }
+
+    painter.end();
+    return PrintOutcome{QString(), pageCount, pagesPrinted};
 }
 
 PrintResult PrintPipeline::printTextToFile(const QTextDocument &document,
@@ -335,30 +387,26 @@ PrintResult PrintPipeline::printTextToFile(const QTextDocument &document,
     if (outputPath.isEmpty()) {
         return fail(ErrorCode::General, QStringLiteral("No output path was given"));
     }
-    if (stopToken.stop_requested()) {
-        return cancelled();
-    }
 
     // QPdfWriter keeps text export entirely inside the PDF engine, with no
     // printer discovery or spooler interaction.
     QPdfWriter writer(outputPath);
     writer.setPageSize(m_options.pageSize);
     writer.setPageMargins(m_options.margins, QPageLayout::Point);
+    const QRectF printable = writer.pageLayout().paintRectPixels(writer.resolution());
 
-    std::unique_ptr<QTextDocument> layout(document.clone());
-    if (!layout) {
-        return fail(ErrorCode::General, QStringLiteral("Could not lay out the text"));
+    PrintResult result = printTextToDevice(document, writer, printable, stopToken);
+    if (!result) {
+        return result;
     }
-    layout->setPageSize(writer.pageLayout().paintRectPixels(writer.resolution()).size());
-    const int pageCount = qMax(1, layout->pageCount());
-    layout->print(&writer);
 
     const QFileInfo info(outputPath);
     if (!info.exists() || info.size() <= 0) {
         return fail(ErrorCode::General, QStringLiteral("The text output was not written"),
                     outputPath);
     }
-    return PrintOutcome{outputPath, pageCount, pageCount};
+    result->outputPath = outputPath;
+    return result;
 }
 
 } // namespace averunie

@@ -9,7 +9,9 @@
 
 #include "core/errors/Result.h"
 
+class QPagedPaintDevice;
 class QPrinter;
+class QRectF;
 class QTextDocument;
 
 namespace averunie {
@@ -78,6 +80,12 @@ public:
     /// Prints text laid out by @p document. The document is not modified.
     PrintResult printText(const QTextDocument &document, QPrinter &printer,
                           std::stop_token stopToken = {});
+
+    /// Prints text onto an already configured paged device. @p printable is
+    /// the device's printable area in device pixels. printText and
+    /// printTextToFile build on this, and custom devices can use it directly.
+    PrintResult printTextToDevice(const QTextDocument &document, QPagedPaintDevice &device,
+                                  const QRectF &printable, std::stop_token stopToken = {});
 
     /// Convenience overload that prints text into a new PDF file.
     PrintResult printTextToFile(const QTextDocument &document, const QString &outputPath,
