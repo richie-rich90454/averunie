@@ -72,7 +72,11 @@ public:
 
     [[nodiscard]] static BatchScheduler::Processor create(const QString &operationId,
                                                           const QString &outputDirectory,
-                                                          const Options &options = {});
+                                                          const Options &options);
+    /// Overload with the default options; GCC rejects a braced default for a
+    /// nested type inside its own enclosing class.
+    [[nodiscard]] static BatchScheduler::Processor create(const QString &operationId,
+                                                          const QString &outputDirectory);
 
     /// Collision-free output path for an input. It never equals the input path,
     /// even when the input already uses the operation's extension.

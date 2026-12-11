@@ -803,4 +803,10 @@ QString BatchOperationProcessor::outputPathFor(const BatchOperation &operation,
     return uniqueOutputPath(operation, inputPath, outputDirectory);
 }
 
+BatchScheduler::Processor BatchOperationProcessor::create(const QString &operationId,
+                                                          const QString &outputDirectory)
+{
+    return create(operationId, outputDirectory, Options{});
+}
+
 } // namespace averunie
