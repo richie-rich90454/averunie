@@ -1,7 +1,9 @@
 #include "AppPaths.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
 
@@ -74,6 +76,17 @@ void AppPaths::initialize(const QString &explicitDataDirectory, bool forcePortab
     ensureDirectory(s_logDirectory);
     ensureDirectory(s_modelDirectory);
     ensureDirectory(s_temporaryDirectory);
+
+    // Remove leftovers from a previous crashed session. Only files older than
+    // a day are touched, so a concurrently running instance keeps its own
+    // temporary files.
+    const QDateTime threshold = QDateTime::currentDateTime().addDays(-1);
+    for (const QFileInfo &entry : QDir(s_temporaryDirectory).entryInfoList(
+             {QStringLiteral("averunie-*")}, QDir::Files)) {
+        if (entry.lastModified() < threshold) {
+            QFile::remove(entry.absoluteFilePath());
+        }
+    }
 
     s_initialized = true;
 }
