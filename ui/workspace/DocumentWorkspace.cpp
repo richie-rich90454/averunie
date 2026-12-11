@@ -11,9 +11,11 @@
 #include "document/detection/FormatDetector.h"
 #include "formats/office/LibreOfficeConverter.h"
 #include "pdf/navigation/DocumentOutline.h"
+#include "pdf/operations/PdfOperations.h"
 #include "pdf/accessibility/PdfStructureReport.h"
 #include "pdf/printing/PrintPipeline.h"
 #include "pdf/security/SignatureInspector.h"
+#include "storage/filesystem/AppPaths.h"
 #include "ui/components/AnnotationsPanel.h"
 #include "ui/components/AttachmentsPanel.h"
 #include "ui/components/BookmarkPanel.h"
@@ -28,13 +30,16 @@
 #include <atomic>
 #include <chrono>
 #include <exception>
+#include <string>
 #include <thread>
 #include <utility>
 
 #include <QAction>
 #include <QApplication>
 #include <QCoreApplication>
+#include <QDir>
 #include <QEventLoop>
+#include <QFile>
 #include <QProgressDialog>
 #include <QColorDialog>
 #include <QComboBox>
@@ -72,8 +77,21 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
+#include <QUuid>
 #include <QValidator>
 #include <QVBoxLayout>
+
+#include <cstdio>
+
+#ifdef Q_OS_WIN
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 
 #ifdef AVERUNIE_HAVE_PRINTSUPPORT
 #include <QPrintDialog>
@@ -371,6 +389,22 @@ QString orDash(const QString &text)
     return text.trimmed().isEmpty() ? QStringLiteral("\u2014") : text;
 }
 
+/// Replaces `target` with `source` in one step, so a reader never sees a
+/// half-written PDF. Both files live in the same directory.
+bool replaceFileAtomically(const QString &source, const QString &target)
+{
+#ifdef Q_OS_WIN
+    const std::wstring from = QDir::toNativeSeparators(source).toStdWString();
+    const std::wstring to = QDir::toNativeSeparators(target).toStdWString();
+    return MoveFileExW(const_cast<wchar_t *>(from.c_str()),
+                       const_cast<wchar_t *>(to.c_str()),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return std::rename(QFile::encodeName(source).constData(),
+                       QFile::encodeName(target).constData()) == 0;
+#endif
+}
+
 void addStructureBranch(QTreeWidget *tree, const PdfStructureTree &structure, int elementIndex,
                         QTreeWidgetItem *parentItem, QSet<int> &visited, int depth, int &shown)
 {
@@ -515,7 +549,9 @@ DocumentWorkspace::~DocumentWorkspace()
 #ifdef AVERUNIE_HAVE_QT_PDF
     releasePdfViews();
     delete m_pdfDocument;
+    m_pdfDocument = nullptr;
 #endif
+    removeRotationTempFile();
 }
 
 void DocumentWorkspace::buildUi()
@@ -620,18 +656,8 @@ void DocumentWorkspace::buildUi()
     m_spreadView->onCurrentPageChanged = [this](int page) { handlePageChange(page); };
     m_viewerStack->addWidget(m_spreadView);
 
-    m_annotationLayer = new PdfDragSelectionLayer(m_pdfView, m_pdfDocument);
-    m_annotationLayer->onTextSelected =
-        [this](int page, const QPdfSelection &selection) {
-            const QSizeF pageSize = m_pdfDocument->pagePointSize(page);
-            useTextSelection(page, normalizedSelectionLines(selection, pageSize),
-                             selection.text());
-        };
-    m_annotationLayer->onRectangleSelected = [this](int page, const QRectF &rectangle) {
-        authorAnnotation(m_annotationToolType, page, {rectangle}, QString());
-    };
+    createAnnotationLayer();
 #endif
-
     m_inspector = new QTabWidget(splitter);
     m_inspector->setObjectName(QStringLiteral("documentInspector"));
     m_inspector->setAccessibleName(QStringLiteral("Document inspector"));
@@ -708,6 +734,22 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
         "Opens PDF tools with the current document and the Rotate operation selected. "
         "The rotated pages are written to a new PDF; the original is not modified."));
 
+    m_rotateLeftButton = makeToolButton(
+        QStringLiteral("\u21ba"), QStringLiteral("Rotate view left"), container);
+    m_rotateLeftButton->setAccessibleName(QStringLiteral("Rotate view left"));
+    m_rotateRightButton = makeToolButton(
+        QStringLiteral("\u21bb"), QStringLiteral("Rotate view right"), container);
+    m_rotateRightButton->setAccessibleName(QStringLiteral("Rotate view right"));
+    m_resetRotationButton = makeToolButton(
+        QStringLiteral("Reset rotation"), QStringLiteral("Reset the view rotation"), container);
+    m_resetRotationButton->setAccessibleName(QStringLiteral("Reset view rotation"));
+    m_resetRotationButton->setAccessibleDescription(QStringLiteral(
+        "Shows the document again without the temporary rotated view. "
+        "The file on disk was never changed."));
+    m_rotationStatus = makeSubtleLabel(container);
+    m_rotationStatus->setAccessibleName(QStringLiteral("View rotation status"));
+    m_rotationStatus->setWordWrap(false);
+
     auto *zoomOutButton = makeToolButton(QStringLiteral("\u2212"), QStringLiteral("Zoom out"), container);
     auto *zoomInButton = makeToolButton(QStringLiteral("+"), QStringLiteral("Zoom in"), container);
     auto *fitWidthButton = makeToolButton(QStringLiteral("Fit width"), QStringLiteral("Fit page width"), container);
@@ -738,6 +780,10 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     layout->addWidget(previousButton);
     layout->addWidget(nextButton);
     layout->addWidget(m_rotateToToolsButton);
+    layout->addWidget(m_rotateLeftButton);
+    layout->addWidget(m_rotateRightButton);
+    layout->addWidget(m_resetRotationButton);
+    layout->addWidget(m_rotationStatus);
     layout->addSpacing(10);
     layout->addWidget(zoomOutButton);
     layout->addWidget(zoomInButton);
@@ -777,6 +823,12 @@ void DocumentWorkspace::buildToolbar(QWidget *container, QHBoxLayout *layout)
     connect(nextButton, &QToolButton::clicked, this, &DocumentWorkspace::nextPage);
     connect(m_rotateToToolsButton, &QToolButton::clicked, this,
             &DocumentWorkspace::openRotationTools);
+    connect(m_rotateLeftButton, &QToolButton::clicked, this,
+            &DocumentWorkspace::rotateViewLeft);
+    connect(m_rotateRightButton, &QToolButton::clicked, this,
+            &DocumentWorkspace::rotateViewRight);
+    connect(m_resetRotationButton, &QToolButton::clicked, this,
+            &DocumentWorkspace::resetViewRotation);
     connect(zoomInButton, &QToolButton::clicked, this, &DocumentWorkspace::zoomIn);
     connect(zoomOutButton, &QToolButton::clicked, this, &DocumentWorkspace::zoomOut);
     connect(fitWidthButton, &QToolButton::clicked, this, &DocumentWorkspace::fitWidth);
@@ -950,11 +1002,17 @@ void DocumentWorkspace::updateAnnotationActions()
     const bool spreadActive = false;
     hasDocument = false;
 #endif
+    // A rotated view reports page geometry from the temporary copy, which does
+    // not match the original file an annotation is written to.
+    const bool rotated = m_rotationDegrees != 0;
     const bool available = PdfAnnotationWriter::isAvailable();
     if (m_annotateButton != nullptr) {
-        m_annotateButton->setEnabled(available && hasDocument && !spreadActive);
+        m_annotateButton->setEnabled(available && hasDocument && !spreadActive && !rotated);
         if (!available) {
             m_annotateButton->setToolTip(PdfAnnotationWriter::unavailableReason());
+        } else if (rotated) {
+            m_annotateButton->setToolTip(
+                QStringLiteral("Reset the view rotation to annotate"));
         } else if (!hasDocument) {
             m_annotateButton->setToolTip(
                 QStringLiteral("Open a PDF to add annotations"));
@@ -965,7 +1023,7 @@ void DocumentWorkspace::updateAnnotationActions()
             m_annotateButton->setToolTip(QStringLiteral("Annotation tools"));
         }
     }
-    const bool canAuthor = available && hasDocument && !spreadActive;
+    const bool canAuthor = available && hasDocument && !spreadActive && !rotated;
     const bool hasSelection = canAuthor && m_annotationPage >= 0
         && !m_annotationRectangles.isEmpty();
     for (QAction *action : {m_highlightAction, m_underlineAction, m_strikeoutAction}) {
@@ -1249,6 +1307,15 @@ void DocumentWorkspace::buildStructurePanel()
 
 void DocumentWorkspace::display(const Document &document)
 {
+    // A new document never inherits the previous view's rotation, and its
+    // temporary file must be gone before the viewer releases the old one.
+    releasePdfViews();
+    if (!m_rotationTempPaths.isEmpty()) {
+        recreatePdfDocument();
+    }
+    removeRotationTempFile();
+    m_rotationDegrees = 0;
+
     m_document = document;
     m_hasDocument = true;
 
@@ -1396,6 +1463,7 @@ void DocumentWorkspace::refreshDetails(const Document &document)
 
 void DocumentWorkspace::updateToolbarActions()
 {
+    updateRotationControls();
     if (m_rotateToToolsButton != nullptr) {
         const bool pdf = m_hasDocument && m_document.format == QStringLiteral("pdf");
         m_rotateToToolsButton->setEnabled(pdf);
@@ -1426,8 +1494,7 @@ void DocumentWorkspace::updateToolbarActions()
 }
 
 void DocumentWorkspace::openRotationTools()
-{
-    if (!isPdf()) {
+{    if (!isPdf()) {
         return;
     }
     auto *shell = qobject_cast<MainWindow *>(window());
@@ -1489,6 +1556,254 @@ void DocumentWorkspace::openRotationTools()
         reports.first()->append(QStringLiteral(
             "Rotation writes a new PDF file; the original document is not modified."));
     }
+}
+
+QString DocumentWorkspace::viewPath() const
+{
+    return m_rotationDegrees != 0 && !m_rotationTempPaths.isEmpty()
+        ? m_rotationTempPaths.last()
+        : m_document.sourcePath;
+}
+
+void DocumentWorkspace::removeRotationTempFile()
+{
+    for (const QString &path : std::as_const(m_rotationTempPaths)) {
+        QFile::remove(path);
+        QFile::remove(path + QStringLiteral(".new"));
+    }
+    m_rotationTempPaths.clear();
+    m_rotationToken.clear();
+    m_rotationSerial = 0;
+}
+
+void DocumentWorkspace::updateRotationControls()
+{
+    const bool pdf = isPdf();
+    const bool qpdf = PdfOperations::isAvailable();
+#ifdef AVERUNIE_HAVE_QT_PDF
+    const bool viewer = true;
+#else
+    const bool viewer = false;
+#endif
+    const bool canRotate = pdf && qpdf && viewer;
+
+    QString unavailable;
+    if (!qpdf) {
+        unavailable = PdfOperations::unavailableReason();
+    } else if (!viewer) {
+        unavailable = QStringLiteral("This build has no PDF viewer.");
+    } else if (!pdf) {
+        unavailable = QStringLiteral("Open a PDF to rotate its view.");
+    }
+
+    for (QToolButton *button : {m_rotateLeftButton, m_rotateRightButton}) {
+        if (button == nullptr) {
+            continue;
+        }
+        button->setEnabled(canRotate);
+        if (!canRotate) {
+            button->setToolTip(unavailable);
+            button->setAccessibleDescription(unavailable);
+            continue;
+        }
+        const QString tip = button == m_rotateLeftButton
+            ? QStringLiteral("Rotate the view 90 degrees counter-clockwise. The file on disk is not changed.")
+            : QStringLiteral("Rotate the view 90 degrees clockwise. The file on disk is not changed.");
+        button->setToolTip(tip);
+        button->setAccessibleDescription(tip);
+    }
+
+    const bool rotated = m_rotationDegrees != 0;
+    if (m_resetRotationButton != nullptr) {
+        m_resetRotationButton->setEnabled(rotated && pdf);
+    }
+    if (m_rotationStatus == nullptr) {
+        return;
+    }
+    if (rotated) {
+        m_rotationStatus->setText(
+            QStringLiteral("View rotated %1\u00b0 \u00b7 file on disk unchanged")
+                .arg(m_rotationDegrees));
+        m_rotationStatus->setToolTip(QStringLiteral(
+            "The viewer shows a temporary rotated copy. The document on disk is unchanged."));
+    } else {
+        m_rotationStatus->clear();
+        m_rotationStatus->setToolTip(QString());
+    }
+}
+
+void DocumentWorkspace::reloadPdfView(int page, int searchIndex)
+{
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (m_pdfDocument == nullptr || m_pdfView == nullptr) {
+        return;
+    }
+    // Zoom lives on the view, not the document, so it survives the reload;
+    // it is captured explicitly because some modes re-apply a default.
+    const QPdfView::ZoomMode zoomMode = m_pdfView->zoomMode();
+    const qreal zoomFactor = m_pdfView->zoomFactor();
+    releasePdfViews();
+
+    const QPdfDocument::Error error = m_pdfDocument->load(viewPath());
+    if (error != QPdfDocument::Error::None) {
+        m_viewerStack->setCurrentWidget(m_emptyView);
+        m_documentSubtitle->setText(QStringLiteral("The PDF could not be displayed."));
+        return;
+    }
+    m_searchModel->setDocument(m_pdfDocument);
+    m_pdfView->setDocument(m_pdfDocument);
+    m_pdfView->setZoomMode(zoomMode);
+    if (zoomMode == QPdfView::ZoomMode::Custom) {
+        m_pdfView->setZoomFactor(zoomFactor);
+    }
+    m_pdfView->pageNavigator()->jump(page, QPointF(), 0);
+    m_pdfView->setCurrentSearchResultIndex(searchIndex);
+
+    requestPageLabels(m_document.sourcePath);
+    if (m_searchField != nullptr && !m_searchField->text().isEmpty()) {
+        m_searchModel->setSearchString(m_searchField->text());
+    }
+    applyLayoutMode();
+    resetThumbnails(m_document);
+    handlePageChange(page);
+#else
+    Q_UNUSED(page)
+    Q_UNUSED(searchIndex)
+#endif
+}
+
+bool DocumentWorkspace::applyViewRotation(int deltaDegrees)
+{
+    if (!isPdf() || !PdfOperations::isAvailable()) {
+        return false;
+    }
+    const int next = ((m_rotationDegrees + deltaDegrees) % 360 + 360) % 360;
+    if (next == m_rotationDegrees) {
+        return true;
+    }
+    if (next == 0) {
+        resetViewRotation();
+        return true;
+    }
+
+    const int total = m_document.pageCount();
+    if (total < 1) {
+        return false;
+    }
+    const Result<PageRange> range = PageRange::parse(QStringLiteral("1-"), total);
+    if (!range) {
+        return false;
+    }
+
+    QString tempDir = AppPaths::temporaryDirectory();
+    if (tempDir.isEmpty()) {
+        tempDir = QDir::tempPath();
+    }
+    if (!QDir().mkpath(tempDir)) {
+        QMessageBox::critical(
+            this, QStringLiteral("Rotation failed"),
+            QStringLiteral("The temporary folder could not be created: %1").arg(tempDir));
+        return false;
+    }
+    if (m_rotationToken.isEmpty()) {
+        m_rotationToken = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    }
+    // A fresh name each turn: the viewer still holds the previous temp PDF
+    // open, and Windows refuses to replace a file that is open.
+    const QString target = QDir(tempDir).filePath(
+        QStringLiteral("averunie-view-%1-%2.pdf").arg(m_rotationToken).arg(++m_rotationSerial));
+    const QString staging = target + QStringLiteral(".new");
+    QFile::remove(staging);
+
+    RotateRequest request;
+    request.inputPath = m_document.sourcePath;
+    request.outputPath = staging;
+    request.range = *range;
+    // The angle is cumulative from the original document, never from the
+    // previous rotated copy, so repeated turns cannot compound quality loss.
+    request.degrees = next;
+
+    PdfOperations operations;
+    const Status status = operations.rotate(request);
+    if (!status) {
+        QFile::remove(staging);
+        QMessageBox::critical(
+            this, QStringLiteral("Rotation failed"),
+            status.error().message
+                + (status.error().detail.isEmpty()
+                       ? QString()
+                       : QStringLiteral("\n\n") + status.error().detail));
+        return false;
+    }
+
+    const int page = currentPage();
+    const int searchIndex = pdfSearchIndex();
+    // The viewer holds the temporary PDF open; release it before replacing
+    // the file so the atomic move cannot hit a sharing violation.
+    releasePdfViews();
+    if (!replaceFileAtomically(staging, target)) {
+        QFile::remove(staging);
+        reloadPdfView(page, searchIndex);
+        QMessageBox::critical(
+            this, QStringLiteral("Rotation failed"),
+            QStringLiteral("The rotated view could not be stored in the temporary folder."));
+        return false;
+    }
+
+    m_rotationTempPaths.append(target);
+    m_rotationDegrees = next;
+    reloadPdfView(page, searchIndex);
+    // The viewer has loaded the new copy, so the older ones are closed and can
+    // be deleted. Any that are still locked stay listed for the close-time
+    // cleanup instead of leaking silently.
+    for (int index = m_rotationTempPaths.size() - 2; index >= 0; --index) {
+        if (QFile::remove(m_rotationTempPaths.at(index))) {
+            m_rotationTempPaths.removeAt(index);
+        }
+    }
+    // Annotation coordinates come from the view document; while it is rotated
+    // they no longer match the file annotations are written to.
+#ifdef AVERUNIE_HAVE_QT_PDF
+    if (m_annotationLayer != nullptr) {
+        m_annotationLayer->setMode(PdfDragSelectionLayer::Mode::Off);
+    }
+#endif
+    for (QAction *action : {m_selectTextAction, m_textNoteAction, m_freeTextAction}) {
+        if (action != nullptr) {
+            const QSignalBlocker blocker(action);
+            action->setChecked(false);
+        }
+    }
+    clearAnnotationSelection();
+    updateRotationControls();
+    return true;
+}
+
+void DocumentWorkspace::rotateViewLeft()
+{
+    applyViewRotation(-90);
+}
+
+void DocumentWorkspace::rotateViewRight()
+{
+    applyViewRotation(90);
+}
+
+void DocumentWorkspace::resetViewRotation()
+{
+    if (m_rotationDegrees == 0) {
+        return;
+    }
+    const int page = currentPage();
+    const int searchIndex = pdfSearchIndex();
+    releasePdfViews();
+    if (!m_rotationTempPaths.isEmpty()) {
+        recreatePdfDocument();
+    }
+    removeRotationTempFile();
+    m_rotationDegrees = 0;
+    reloadPdfView(page, searchIndex);
+    updateRotationControls();
 }
 
 void DocumentWorkspace::convertOfficeDocumentToPdf()
@@ -1742,6 +2057,36 @@ void DocumentWorkspace::showStructureMessage(const QString &message)
     m_structureStatus->setText(message);
 }
 
+#ifdef AVERUNIE_HAVE_QT_PDF
+void DocumentWorkspace::createAnnotationLayer()
+{
+    m_annotationLayer = new PdfDragSelectionLayer(m_pdfView, m_pdfDocument);
+    m_annotationLayer->onTextSelected =
+        [this](int page, const QPdfSelection &selection) {
+            const QSizeF pageSize = m_pdfDocument->pagePointSize(page);
+            useTextSelection(page, normalizedSelectionLines(selection, pageSize),
+                             selection.text());
+        };
+    m_annotationLayer->onRectangleSelected = [this](int page, const QRectF &rectangle) {
+        authorAnnotation(m_annotationToolType, page, {rectangle}, QString());
+    };
+}
+
+void DocumentWorkspace::recreatePdfDocument()
+{
+    // QPdfDocument keeps the file open until the object dies, so closing it is
+    // not enough to release a temporary rotated copy on Windows.
+    delete m_annotationLayer;
+    m_annotationLayer = nullptr;
+    delete m_pdfDocument;
+    m_pdfDocument = new QPdfDocument(this);
+    if (m_searchModel != nullptr) {
+        m_searchModel->setDocument(m_pdfDocument);
+    }
+    createAnnotationLayer();
+}
+#endif
+
 void DocumentWorkspace::releasePdfViews()
 {
     cancelPageLabels();
@@ -1785,6 +2130,11 @@ void DocumentWorkspace::clear()
     m_searchStatus->clear();
     m_viewerStack->setCurrentWidget(m_emptyView);
     releasePdfViews();
+    if (!m_rotationTempPaths.isEmpty()) {
+        recreatePdfDocument();
+    }
+    removeRotationTempFile();
+    m_rotationDegrees = 0;
     m_detailsView->clear();
     m_textInspector->clear();
     m_outlinePanel->clear();
@@ -2542,7 +2892,7 @@ void DocumentWorkspace::printDocument()
         const PrintJobOutcome outcome = runPrintJobWithProgress(
             this, QStringLiteral("Printing"),
             [this, &printer, &pipeline](std::stop_token token) {
-                return pipeline.printPdf(m_document.sourcePath, printer, token);
+                return pipeline.printPdf(viewPath(), printer, token);
             });
         if (!outcome.result) {
             if (outcome.cancelled) {

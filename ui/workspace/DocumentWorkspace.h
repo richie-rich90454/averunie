@@ -10,6 +10,7 @@
 
 #include <QList>
 #include <QSet>
+#include <QStringList>
 
 #include "core/domain/DocumentModel.h"
 #include "pdf/annotations/PdfAnnotationWriter.h"
@@ -74,6 +75,13 @@ public:
     [[nodiscard]] int currentPage() const;
     [[nodiscard]] int pageCount() const;
     [[nodiscard]] const Document &document() const { return m_document; }
+    /// Cumulative clockwise rotation of the view, applied to the original.
+    [[nodiscard]] int viewRotationDegrees() const { return m_rotationDegrees; }
+    /// The temporary rotated PDF currently shown, or empty when unrotated.
+    [[nodiscard]] QString viewRotationTempPath() const
+    {
+        return m_rotationTempPaths.isEmpty() ? QString() : m_rotationTempPaths.last();
+    }
 
 public slots:
     void goToPage(int pageIndex);
@@ -87,6 +95,9 @@ public slots:
     void findNext();
     void findPrevious();
     void printDocument();
+    void rotateViewLeft();
+    void rotateViewRight();
+    void resetViewRotation();
 
 signals:
     void pageChanged(int pageIndex, int pageCount);
@@ -143,6 +154,19 @@ private:
     void updateToolbarActions();
     void openRotationTools();
 
+    bool applyViewRotation(int deltaDegrees);
+    void reloadPdfView(int page, int searchIndex);
+    void updateRotationControls();
+    void removeRotationTempFile();
+    [[nodiscard]] QString viewPath() const;
+
+#ifdef AVERUNIE_HAVE_QT_PDF
+    void createAnnotationLayer();
+    /// Destroys and recreates the PDF document so the viewer releases the
+    /// temporary file it holds open. Only call after releasePdfViews().
+    void recreatePdfDocument();
+#endif
+
     void setStructureTabVisible(bool visible);
     void requestStructureAnalysis(const QString &path);
     void cancelStructureAnalysis();
@@ -169,6 +193,19 @@ private:
     QToolButton *m_annotateButton = nullptr;
     QToolButton *m_convertToPdfButton = nullptr;
     QToolButton *m_rotateToToolsButton = nullptr;
+    QToolButton *m_rotateLeftButton = nullptr;
+    QToolButton *m_rotateRightButton = nullptr;
+    QToolButton *m_resetRotationButton = nullptr;
+    QLabel *m_rotationStatus = nullptr;
+    /// Cumulative clockwise rotation of the view, always applied to the
+    /// original document so repeated rotations never compound a lossy copy.
+    int m_rotationDegrees = 0;
+    /// Every temporary PDF created for the current document, oldest first.
+    /// The last entry is the one currently shown. Old copies are removed once
+    /// the viewer has let go of them, so a locked file is never overwritten.
+    QStringList m_rotationTempPaths;
+    QString m_rotationToken;
+    int m_rotationSerial = 0;
     QMenu *m_annotateMenu = nullptr;
     QAction *m_selectTextAction = nullptr;
     QAction *m_highlightAction = nullptr;
