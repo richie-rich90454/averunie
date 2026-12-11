@@ -45,7 +45,12 @@ public:
     /// ResourceLimit error when the page exceeds Options::maxWords.
     static Result<QVector<Block>> analyze(const OcrPageResult &page,
                                          const QSizeF &pageImageSize,
-                                         const Options &options = {});
+                                         const Options &options);
+    /// Overload with the default options, used instead of a default argument
+    /// because GCC rejects braced defaults for nested types inside their own
+    /// enclosing class.
+    static Result<QVector<Block>> analyze(const OcrPageResult &page,
+                                         const QSizeF &pageImageSize);
 };
 
 } // namespace averunie

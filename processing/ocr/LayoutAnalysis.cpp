@@ -559,4 +559,10 @@ Result<QVector<Block>> LayoutAnalysis::analyze(const OcrPageResult &page,
     return blocks;
 }
 
+Result<QVector<Block>> LayoutAnalysis::analyze(const OcrPageResult &page,
+                                              const QSizeF &pageImageSize)
+{
+    return analyze(page, pageImageSize, Options{});
+}
+
 } // namespace averunie
