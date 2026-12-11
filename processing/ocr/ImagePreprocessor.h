@@ -13,6 +13,17 @@ class ImagePreprocessor
 public:
     ImagePreprocessor() = delete;
 
+    /// Result of a page-orientation estimate.
+    struct OrientationEstimate
+    {
+        /// Clockwise rotation to apply to make the page upright: 0, 90, 180
+        /// or 270. Matches Tesseract OSD's orient_deg. Left at 0 when the
+        /// estimate is not confident enough to act on.
+        int degrees = 0;
+        /// 0.0 to 1.0. Callers must not rotate on a low value.
+        double confidence = 0.0;
+    };
+
     [[nodiscard]] static QImage toGrayscale(const QImage &source);
     [[nodiscard]] static QImage globalThreshold(const QImage &source, int threshold = 128);
     [[nodiscard]] static QImage adaptiveThreshold(const QImage &source, int windowRadius = 8,
@@ -24,6 +35,14 @@ public:
     /// horizontal. Pass it to deskew() to correct the image.
     [[nodiscard]] static double estimateSkewAngle(const QImage &source);
     [[nodiscard]] static QImage deskew(const QImage &source, double angleDegrees);
+
+    /// Detects 0/90/180/270 page orientation from ink run-length asymmetry
+    /// and margin statistics. Deterministic; used when Tesseract OSD data is
+    /// unavailable.
+    [[nodiscard]] static OrientationEstimate detectOrientation(const QImage &source);
+
+    /// Rotates by a multiple of 90 degrees, clockwise for positive values.
+    [[nodiscard]] static QImage rotate(const QImage &source, int degrees);
 
     /// Scales the image down so its longest side is at most maxDimension.
     /// Images already within the limit are returned unchanged.

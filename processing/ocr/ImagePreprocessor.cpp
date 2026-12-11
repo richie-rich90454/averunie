@@ -44,6 +44,107 @@ QImage rotateImage(const QImage &source, double degrees)
     return canvas.convertToFormat(source.format());
 }
 
+struct OrientationStats
+{
+    /// Positive when vertical ink runs are longer than horizontal ones, which
+    /// is what horizontal text lines produce. Rotated text flips the sign.
+    double axis = 0.0;
+    /// Positive when the left margin is narrower than the right one, which is
+    /// what left-aligned upright text produces. Upside-down text flips it.
+    double alignment = 0.0;
+    double ink = 0.0; ///< Ink pixels measured.
+};
+
+/// Measures how much a binary image (ink == 0 on white) looks like upright,
+/// left-aligned text. The run-length asymmetry tells horizontal text lines
+/// from vertical ones; the margin asymmetry tells upright from upside down.
+OrientationStats analyzeUpright(const QImage &binary)
+{
+    OrientationStats stats;
+    const int width = binary.width();
+    const int height = binary.height();
+    if (width < 4 || height < 4) {
+        return stats;
+    }
+
+    std::vector<int> lefts;
+    std::vector<int> rights;
+    int ink = 0;
+    int horizontalRuns = 0;
+    for (int y = 0; y < height; ++y) {
+        const uchar *line = binary.constScanLine(y);
+        bool inRun = false;
+        int left = -1;
+        int right = -1;
+        for (int x = 0; x < width; ++x) {
+            if (line[x] == 0) {
+                ++ink;
+                if (!inRun) {
+                    ++horizontalRuns;
+                    inRun = true;
+                }
+                if (left < 0) {
+                    left = x;
+                }
+                right = x;
+            } else {
+                inRun = false;
+            }
+        }
+        if (left >= 0) {
+            lefts.push_back(left);
+            rights.push_back(right);
+        }
+    }
+    stats.ink = ink;
+    if (ink < 10) {
+        return stats;
+    }
+
+    int verticalRuns = 0;
+    for (int x = 0; x < width; ++x) {
+        bool inRun = false;
+        for (int y = 0; y < height; ++y) {
+            if (binary.constScanLine(y)[x] == 0) {
+                if (!inRun) {
+                    ++verticalRuns;
+                    inRun = true;
+                }
+            } else {
+                inRun = false;
+            }
+        }
+    }
+
+    const double horizontalMean =
+        horizontalRuns > 0 ? static_cast<double>(ink) / horizontalRuns : 0.0;
+    const double verticalMean =
+        verticalRuns > 0 ? static_cast<double>(ink) / verticalRuns : 0.0;
+    // Horizontal text lines give long vertical runs, so verticalMean is the
+    // larger one when the lines are horizontal.
+    stats.axis =
+        (verticalMean - horizontalMean) / (horizontalMean + verticalMean + 1e-9);
+
+    if (lefts.size() < 2) {
+        return stats;
+    }
+
+    double leftMean = 0.0;
+    double rightMean = 0.0;
+    for (size_t index = 0; index < lefts.size(); ++index) {
+        leftMean += lefts[index];
+        rightMean += rights[index];
+    }
+    leftMean /= static_cast<double>(lefts.size());
+    rightMean /= static_cast<double>(rights.size());
+
+    // Left-aligned text keeps a narrow left margin and a wide right margin.
+    // A 180-degree turn swaps the margins, so the difference changes sign.
+    stats.alignment =
+        (static_cast<double>(width) - rightMean - leftMean) / static_cast<double>(width);
+    return stats;
+}
+
 } // namespace
 
 QImage ImagePreprocessor::toGrayscale(const QImage &source)
@@ -309,6 +410,93 @@ QImage ImagePreprocessor::deskew(const QImage &source, double angleDegrees)
         return source;
     }
     return rotateImage(source, angleDegrees);
+}
+
+QImage ImagePreprocessor::rotate(const QImage &source, int degrees)
+{
+    if (source.isNull()) {
+        return {};
+    }
+    const int angle = ((degrees % 360) + 360) % 360;
+    if (angle == 0) {
+        return source;
+    }
+    QImage rotated = source.transformed(QTransform().rotate(angle), Qt::FastTransformation);
+    if (rotated.format() != source.format()) {
+        rotated = rotated.convertToFormat(source.format());
+    }
+    return rotated;
+}
+
+ImagePreprocessor::OrientationEstimate ImagePreprocessor::detectOrientation(const QImage &source)
+{
+    OrientationEstimate estimate;
+    const QImage gray = toGrayscale(source);
+    if (gray.isNull()) {
+        return estimate;
+    }
+
+    QImage sample = gray;
+    constexpr int maxSample = 640;
+    if (std::max(sample.width(), sample.height()) > maxSample) {
+        sample = sample.scaled(maxSample, maxSample, Qt::KeepAspectRatio,
+                               Qt::SmoothTransformation);
+    }
+    sample = stretchContrast(sample);
+    const QImage binary = globalThreshold(sample, 160);
+
+    // Index i holds the stats for the page rotated clockwise by i * 90. The
+    // correct rotation makes the text upright, so it scores best.
+    std::array<OrientationStats, 4> stats{};
+    for (int index = 0; index < 4; ++index) {
+        stats[static_cast<size_t>(index)] = analyzeUpright(rotate(binary, index * 90));
+    }
+
+    // The run-length axis score picks the 0/180 or 90/270 pair; the signed
+    // edge alignment picks the direction within the pair.
+    auto score = [](const OrientationStats &value) {
+        if (value.ink < 10.0) {
+            return 0.0;
+        }
+        const double direction = 1.0 + 4.0 * std::clamp(value.alignment, -1.0, 1.0);
+        return std::max(0.0, value.axis) * std::max(0.0, direction);
+    };
+
+    std::array<double, 4> scores{};
+    for (int index = 0; index < 4; ++index) {
+        scores[static_cast<size_t>(index)] = score(stats[static_cast<size_t>(index)]);
+    }
+
+    int bestIndex = 0;
+    int secondIndex = -1;
+    for (int index = 1; index < 4; ++index) {
+        if (scores[static_cast<size_t>(index)] > scores[static_cast<size_t>(bestIndex)]) {
+            secondIndex = bestIndex;
+            bestIndex = index;
+        } else if (secondIndex < 0
+                   || scores[static_cast<size_t>(index)]
+                       > scores[static_cast<size_t>(secondIndex)]) {
+            secondIndex = index;
+        }
+    }
+
+    const double best = scores[static_cast<size_t>(bestIndex)];
+    const double second =
+        secondIndex < 0 ? 0.0 : scores[static_cast<size_t>(secondIndex)];
+    const double margin =
+        best <= 0.0 ? 0.0 : std::clamp((best - second) / (best + second + 1e-9), 0.0, 1.0);
+    // A weak axis signal means there are no real text lines to orient, so the
+    // margin alone must not be trusted.
+    const double axisStrength =
+        std::clamp(stats[static_cast<size_t>(bestIndex)].axis / 0.08, 0.0, 1.0);
+
+    constexpr double confidentEnough = 0.5;
+    const double confidence = margin * axisStrength;
+    estimate.confidence = confidence;
+    if (confidence >= confidentEnough) {
+        estimate.degrees = bestIndex * 90;
+    }
+    return estimate;
 }
 
 QImage ImagePreprocessor::normalizeResolution(const QImage &source, int maxDimension)

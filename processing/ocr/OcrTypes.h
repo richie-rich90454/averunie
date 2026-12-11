@@ -51,6 +51,13 @@ struct OcrPageResult
     double meanConfidence = 0.0;
     QString engineName;
 
+    /// Clockwise rotation applied to make the page upright (0, 90, 180 or
+    /// 270), matching Tesseract OSD's orient_deg. Zero when no correction ran
+    /// or the estimate was not confident.
+    int orientationDegrees = 0;
+    /// Confidence of the orientation estimate, 0.0 to 1.0.
+    double orientationConfidence = 0.0;
+
     [[nodiscard]] bool isEmpty() const { return text.isEmpty() && words.isEmpty(); }
 };
 
@@ -61,6 +68,10 @@ struct OcrOptions
     QString language = QStringLiteral("eng");
     OcrMode mode = OcrMode::Balanced;
     OcrEngineKind engine = OcrEngineKind::Automatic;
+
+    /// Detect 0/90/180/270 page orientation and rotate the page upright
+    /// before recognition when the estimate is confident.
+    bool correctOrientation = true;
 
     bool preprocessGrayscale = true;
     bool preprocessThreshold = true;

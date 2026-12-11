@@ -23,6 +23,78 @@ namespace {
 
 #ifdef AVERUNIE_HAVE_TESSERACT
 
+QByteArray resolveTessdataPath()
+{
+    // Tesseract looks for <datapath>/<language>.traineddata. An explicit
+    // TESSDATA_PREFIX wins; otherwise use the portable model directory.
+    QByteArray dataPath = qgetenv("TESSDATA_PREFIX");
+    if (!dataPath.isEmpty()) {
+        return dataPath;
+    }
+    QString modelRoot = AppPaths::modelDirectory();
+    if (modelRoot.isEmpty()) {
+        // The CLI does not initialize application paths; in a portable layout
+        // the models still live beside the executable.
+        modelRoot = QDir(QCoreApplication::applicationDirPath())
+                        .filePath(QStringLiteral("models"));
+    }
+    const QString modelDirectory = QDir(modelRoot).filePath(QStringLiteral("tesseract"));
+    if (QFileInfo::exists(modelDirectory)) {
+        return modelDirectory.toUtf8();
+    }
+    return {};
+}
+
+/// Orientation and script detection through Tesseract's osd model. The
+/// returned degrees are the clockwise rotation that makes the page upright.
+ImagePreprocessor::OrientationEstimate detectWithOsd(const QImage &image,
+                                                     const QByteArray &dataPath)
+{
+    ImagePreprocessor::OrientationEstimate estimate;
+    QImage sample = ImagePreprocessor::toGrayscale(image);
+    if (sample.isNull()) {
+        return estimate;
+    }
+    constexpr int maxSample = 1200;
+    if (std::max(sample.width(), sample.height()) > maxSample) {
+        sample = sample.scaled(maxSample, maxSample, Qt::KeepAspectRatio,
+                               Qt::SmoothTransformation);
+    }
+    if (std::min(sample.width(), sample.height()) < 32) {
+        return estimate;
+    }
+
+    tesseract::TessBaseAPI osd;
+    if (osd.Init(dataPath.isEmpty() ? nullptr : dataPath.constData(), "osd",
+                 tesseract::OEM_DEFAULT)
+        != 0) {
+        return estimate;
+    }
+    osd.SetPageSegMode(tesseract::PSM_OSD_ONLY);
+    osd.SetImage(sample.constBits(), sample.width(), sample.height(), 1,
+                 sample.bytesPerLine());
+
+    int orientation = 0;
+    float orientationConfidence = 0.0f;
+    const char *scriptName = nullptr;
+    float scriptConfidence = 0.0f;
+    if (osd.DetectOrientationScript(&orientation, &orientationConfidence, &scriptName,
+                                   &scriptConfidence)) {
+        orientation = ((orientation % 360) + 360) % 360;
+        if (orientation % 90 == 0) {
+            // Tesseract reports how far the text is rotated clockwise from
+            // upright; the estimate stores the clockwise rotation that makes
+            // the page upright, which is the opposite direction.
+            estimate.degrees = (360 - orientation) % 360;
+            // Tesseract documents 15.0 as reasonably confident.
+            estimate.confidence =
+                std::clamp(static_cast<double>(orientationConfidence) / 30.0, 0.0, 1.0);
+        }
+    }
+    osd.End();
+    return estimate;
+}
+
 tesseract::PageSegMode pageSegModeFor(OcrMode mode)
 {
     switch (mode) {
@@ -72,23 +144,7 @@ public:
 
         const QByteArray language =
             (options.language.isEmpty() ? QStringLiteral("eng") : options.language).toUtf8();
-
-        // Tesseract looks for <datapath>/<language>.traineddata. An explicit
-        // TESSDATA_PREFIX wins; otherwise use the portable model directory.
-        QByteArray dataPath = qgetenv("TESSDATA_PREFIX");
-        if (dataPath.isEmpty()) {
-            QString modelRoot = AppPaths::modelDirectory();
-            if (modelRoot.isEmpty()) {
-                // The CLI does not initialize application paths; in a portable
-                // layout the models still live beside the executable.
-                modelRoot = QDir(QCoreApplication::applicationDirPath())
-                                .filePath(QStringLiteral("models"));
-            }
-            const QString modelDirectory = QDir(modelRoot).filePath(QStringLiteral("tesseract"));
-            if (QFileInfo::exists(modelDirectory)) {
-                dataPath = modelDirectory.toUtf8();
-            }
-        }
+        const QByteArray dataPath = resolveTessdataPath();
 
         tesseract::TessBaseAPI api;
         if (api.Init(dataPath.isEmpty() ? nullptr : dataPath.constData(), language.constData(),
@@ -306,7 +362,39 @@ Result<OcrPageResult> OcrEngine::recognize(const QImage &image, const OcrOptions
         return fail(ErrorCode::ExternalToolUnavailable,
                     QStringLiteral("OCR is not available."), detail);
     }
-    return provider->recognize(image, options);
+
+    constexpr double minimumOrientationConfidence = 0.5;
+
+    ImagePreprocessor::OrientationEstimate orientation;
+    if (options.correctOrientation && !image.isNull()) {
+#ifdef AVERUNIE_HAVE_TESSERACT
+        orientation = detectWithOsd(image, resolveTessdataPath());
+#endif
+        // OSD is preferred whenever it produced a confident estimate. Without
+        // the osd model the deterministic heuristic takes over.
+        if (orientation.confidence < minimumOrientationConfidence) {
+            const ImagePreprocessor::OrientationEstimate heuristic =
+                ImagePreprocessor::detectOrientation(image);
+            if (heuristic.confidence > orientation.confidence) {
+                orientation = heuristic;
+            }
+        }
+    }
+
+    const bool orientationConfident =
+        orientation.confidence >= minimumOrientationConfidence;
+    QImage input = image;
+    if (orientationConfident && orientation.degrees % 90 == 0
+        && orientation.degrees != 0) {
+        input = ImagePreprocessor::rotate(image, orientation.degrees);
+    }
+
+    auto result = provider->recognize(input, options);
+    if (result) {
+        result->orientationDegrees = orientationConfident ? orientation.degrees : 0;
+        result->orientationConfidence = orientation.confidence;
+    }
+    return result;
 }
 
 } // namespace averunie
