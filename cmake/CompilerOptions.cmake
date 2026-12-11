@@ -35,7 +35,7 @@ else()
         -Wconversion
         -Wno-unused-parameter
     )
-    target_compile_definitions(averunie_build_options INTERFACE
-        QT_NO_CAST_FROM_ASCII
-    )
+    # QT_NO_CAST_FROM_ASCII is intentionally not defined: the MSVC build never
+    # enforced it, and enabling it only on GCC/Clang made otherwise identical
+    # code fail to compile.
 endif()
