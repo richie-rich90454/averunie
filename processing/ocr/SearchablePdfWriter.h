@@ -97,13 +97,14 @@ public:
     /// InvalidDocument error for empty input.
     static Result<SearchablePdfResult> write(const QString &outputPath,
                                              const QVector<PageInput> &pages,
-                                             const Options &options = {});
+                                             const Options &options = Options());
 
     /// Convenience overload for a single page.
     static Result<SearchablePdfResult> write(const QString &outputPath,
                                              const QImage &pageImage,
                                              const OcrPageResult &ocrPage,
-                                             const Options &options = {});
+                                             const Options &options = Options());
 };
 
 } // namespace averunie
+
