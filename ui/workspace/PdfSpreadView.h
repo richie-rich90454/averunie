@@ -19,7 +19,7 @@ class QWheelEvent;
 namespace averunie {
 
 /// Transparent layer over a QPdfView viewport that turns mouse drags into a
-/// text selection or a page-relative rectangle.
+/// text selection, a page-relative rectangle, or a freehand ink path.
 ///
 /// QPdfView exposes no selection API in Qt 6.12, so this layer reconstructs
 /// the view's page layout (the same margins, spacing, and zoom math the view
@@ -33,7 +33,8 @@ public:
     {
         Off,
         SelectText,
-        Rectangle
+        Rectangle,
+        Ink
     };
 
     PdfDragSelectionLayer(QPdfView *view, QPdfDocument *document,
@@ -52,6 +53,9 @@ public:
     /// Called after a rectangle drag with the normalized (0..1, top-left)
     /// rectangle.
     std::function<void(int page, const QRectF &normalized)> onRectangleSelected;
+    /// Called after a freehand drag with the normalized (0..1, top-left)
+    /// points of the stroke, in drawing order.
+    std::function<void(int page, const QVector<QPointF> &normalized)> onPathSelected;
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -83,6 +87,7 @@ private:
     int m_dragPage = -1;
     QPointF m_dragStart;
     QPointF m_dragCurrent;
+    QVector<QPointF> m_dragPath;
     std::optional<QPdfSelection> m_selection;
     int m_selectionPage = -1;
 };

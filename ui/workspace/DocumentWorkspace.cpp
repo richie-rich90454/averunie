@@ -179,6 +179,37 @@ QColor defaultAnnotationColor(AnnotationType type)
     return QColor(255, 221, 0);
 }
 
+/// Bounding box of a normalized ink stroke, kept inside the page and given a
+/// minimum thickness so a straight stroke still yields a usable annotation.
+QRectF inkBounds(const QVector<QPointF> &points)
+{
+    if (points.isEmpty()) {
+        return {};
+    }
+    double left = points.first().x();
+    double right = left;
+    double top = points.first().y();
+    double bottom = top;
+    for (const QPointF &point : points) {
+        left = qMin(left, point.x());
+        right = qMax(right, point.x());
+        top = qMin(top, point.y());
+        bottom = qMax(bottom, point.y());
+    }
+    constexpr double kMinimumExtent = 0.004;
+    QRectF bounds(left, top, qMax(right - left, kMinimumExtent),
+                  qMax(bottom - top, kMinimumExtent));
+    if (bounds.right() > 1.0) {
+        bounds.moveLeft(1.0 - bounds.width());
+    }
+    if (bounds.bottom() > 1.0) {
+        bounds.moveTop(1.0 - bounds.height());
+    }
+    bounds.moveLeft(qMax(0.0, bounds.left()));
+    bounds.moveTop(qMax(0.0, bounds.top()));
+    return bounds.intersected(QRectF(0.0, 0.0, 1.0, 1.0));
+}
+
 /// Small color and contents editor shown before an annotation is written.
 class AnnotationDialog : public QDialog
 {
@@ -852,8 +883,8 @@ void DocumentWorkspace::buildAnnotationMenu(QHBoxLayout *layout)
     m_annotateButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
     m_annotateButton->setAccessibleName(QStringLiteral("Annotation tools"));
     m_annotateButton->setAccessibleDescription(QStringLiteral(
-        "Add a highlight, underline, strikeout, text note, or free text annotation "
-        "to a copy of the document."));
+        "Add a highlight, underline, strikeout, text note, free text, rectangle, "
+        "ellipse, freehand ink, or stamp text annotation to a copy of the document."));
 
     m_annotateMenu = new QMenu(m_annotateButton);
     m_annotateMenu->setAccessibleName(QStringLiteral("Annotation tools"));
@@ -877,9 +908,34 @@ void DocumentWorkspace::buildAnnotationMenu(QHBoxLayout *layout)
     m_textNoteAction = m_annotateMenu->addAction(QStringLiteral("Text note"));
     m_textNoteAction->setCheckable(true);
     m_textNoteAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+N")));
+    m_textNoteAction->setToolTip(
+        QStringLiteral("Drag a rectangle to place a text note with a comment"));
     m_freeTextAction = m_annotateMenu->addAction(QStringLiteral("Free text"));
     m_freeTextAction->setCheckable(true);
     m_freeTextAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+F")));
+    m_freeTextAction->setToolTip(
+        QStringLiteral("Drag a rectangle to type text directly on the page"));
+    m_annotateMenu->addSeparator();
+
+    m_squareAction = m_annotateMenu->addAction(QStringLiteral("Rectangle"));
+    m_squareAction->setCheckable(true);
+    m_squareAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+R")));
+    m_squareAction->setToolTip(
+        QStringLiteral("Drag a rectangle to add a rectangle (Square) annotation"));
+    m_circleAction = m_annotateMenu->addAction(QStringLiteral("Ellipse"));
+    m_circleAction->setCheckable(true);
+    m_circleAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+E")));
+    m_circleAction->setToolTip(
+        QStringLiteral("Drag a rectangle to add an ellipse (Circle) annotation"));
+    m_inkAction = m_annotateMenu->addAction(QStringLiteral("Freehand ink"));
+    m_inkAction->setCheckable(true);
+    m_inkAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+I")));
+    m_inkAction->setToolTip(QStringLiteral("Draw a freehand stroke for an ink annotation"));
+    m_stampAction = m_annotateMenu->addAction(QStringLiteral("Stamp text"));
+    m_stampAction->setCheckable(true);
+    m_stampAction->setToolTip(QStringLiteral(
+        "Drag a rectangle to add a stamp-style text label. The annotation engine has "
+        "no bitmap Stamp support, so the label is written as free text."));
 
     m_annotateMenu->addSeparator();
     m_clearAnnotationSelectionAction = m_annotateMenu->addAction(QStringLiteral("Clear selection"));
@@ -896,7 +952,11 @@ void DocumentWorkspace::buildAnnotationMenu(QHBoxLayout *layout)
     const auto deactivate = [this]() {
         const bool stillActive = (m_selectTextAction != nullptr && m_selectTextAction->isChecked())
             || (m_textNoteAction != nullptr && m_textNoteAction->isChecked())
-            || (m_freeTextAction != nullptr && m_freeTextAction->isChecked());
+            || (m_freeTextAction != nullptr && m_freeTextAction->isChecked())
+            || (m_squareAction != nullptr && m_squareAction->isChecked())
+            || (m_circleAction != nullptr && m_circleAction->isChecked())
+            || (m_inkAction != nullptr && m_inkAction->isChecked())
+            || (m_stampAction != nullptr && m_stampAction->isChecked());
         if (!stillActive) {
 #ifdef AVERUNIE_HAVE_QT_PDF
             if (m_annotationLayer != nullptr) {
@@ -940,6 +1000,34 @@ void DocumentWorkspace::buildAnnotationMenu(QHBoxLayout *layout)
             deactivate();
         }
     });
+    connect(m_squareAction, &QAction::triggered, this, [this, deactivate](bool checked) {
+        if (checked) {
+            setAnnotationTool(AnnotationType::Square, true);
+        } else {
+            deactivate();
+        }
+    });
+    connect(m_circleAction, &QAction::triggered, this, [this, deactivate](bool checked) {
+        if (checked) {
+            setAnnotationTool(AnnotationType::Circle, true);
+        } else {
+            deactivate();
+        }
+    });
+    connect(m_inkAction, &QAction::triggered, this, [this, deactivate](bool checked) {
+        if (checked) {
+            setAnnotationTool(AnnotationType::Ink, true);
+        } else {
+            deactivate();
+        }
+    });
+    connect(m_stampAction, &QAction::triggered, this, [this, deactivate](bool checked) {
+        if (checked) {
+            setAnnotationTool(AnnotationType::FreeText, true, true);
+        } else {
+            deactivate();
+        }
+    });
     connect(m_clearAnnotationSelectionAction, &QAction::triggered, this,
             &DocumentWorkspace::clearAnnotationSelection);
 
@@ -950,30 +1038,44 @@ void DocumentWorkspace::buildAnnotationMenu(QHBoxLayout *layout)
     updateAnnotationActions();
 }
 
-void DocumentWorkspace::setAnnotationTool(AnnotationType type, bool rectangle)
+void DocumentWorkspace::setAnnotationTool(AnnotationType type, bool rectangle, bool stamp)
 {
     m_annotationToolType = type;
+    m_annotationStampTool = stamp;
 #ifdef AVERUNIE_HAVE_QT_PDF
     if (m_annotationLayer != nullptr) {
-        m_annotationLayer->setMode(rectangle ? PdfDragSelectionLayer::Mode::Rectangle
-                                             : PdfDragSelectionLayer::Mode::SelectText);
+        PdfDragSelectionLayer::Mode mode = PdfDragSelectionLayer::Mode::Rectangle;
+        if (type == AnnotationType::Ink) {
+            mode = PdfDragSelectionLayer::Mode::Ink;
+        } else if (!rectangle) {
+            mode = PdfDragSelectionLayer::Mode::SelectText;
+        }
+        m_annotationLayer->setMode(mode);
     }
 #endif
-    if (m_selectTextAction != nullptr) {
-        const QSignalBlocker blocker(m_selectTextAction);
-        m_selectTextAction->setChecked(!rectangle);
+    const auto setChecked = [](QAction *action, bool checked) {
+        if (action == nullptr) {
+            return;
+        }
+        const QSignalBlocker blocker(action);
+        action->setChecked(checked);
+    };
+    setChecked(m_selectTextAction, !rectangle);
+    setChecked(m_textNoteAction, rectangle && !stamp && type == AnnotationType::TextNote);
+    setChecked(m_freeTextAction, rectangle && !stamp && type == AnnotationType::FreeText);
+    setChecked(m_squareAction, rectangle && type == AnnotationType::Square);
+    setChecked(m_circleAction, rectangle && type == AnnotationType::Circle);
+    setChecked(m_inkAction, rectangle && type == AnnotationType::Ink);
+    setChecked(m_stampAction, stamp);
+    if (type == AnnotationType::Ink) {
+        showAnnotationStatus(QStringLiteral("Draw a freehand stroke in the PDF."));
+    } else if (stamp) {
+        showAnnotationStatus(QStringLiteral("Drag a rectangle for a stamp text label."));
+    } else {
+        showAnnotationStatus(rectangle
+            ? QStringLiteral("Drag a rectangle in the PDF for a %1.").arg(annotationTypeName(type))
+            : QStringLiteral("Drag over text in the PDF to select it."));
     }
-    if (m_textNoteAction != nullptr) {
-        const QSignalBlocker blocker(m_textNoteAction);
-        m_textNoteAction->setChecked(rectangle && type == AnnotationType::TextNote);
-    }
-    if (m_freeTextAction != nullptr) {
-        const QSignalBlocker blocker(m_freeTextAction);
-        m_freeTextAction->setChecked(rectangle && type == AnnotationType::FreeText);
-    }
-    showAnnotationStatus(rectangle
-        ? QStringLiteral("Drag a rectangle in the PDF for a %1.").arg(annotationTypeName(type))
-        : QStringLiteral("Drag over text in the PDF to select it."));
 }
 
 void DocumentWorkspace::useTextSelection(int page, const QVector<QRectF> &lines,
@@ -1006,22 +1108,22 @@ void DocumentWorkspace::updateAnnotationActions()
     // not match the original file an annotation is written to.
     const bool rotated = m_rotationDegrees != 0;
     const bool available = PdfAnnotationWriter::isAvailable();
+    QString unavailableReason;
+    if (!available) {
+        unavailableReason = PdfAnnotationWriter::unavailableReason();
+    } else if (!hasDocument) {
+        unavailableReason = QStringLiteral("Open a PDF to add annotations");
+    } else if (spreadActive) {
+        unavailableReason = QStringLiteral(
+            "Switch to continuous or single page layout to annotate");
+    } else if (rotated) {
+        unavailableReason = QStringLiteral("Reset the view rotation to annotate");
+    }
     if (m_annotateButton != nullptr) {
         m_annotateButton->setEnabled(available && hasDocument && !spreadActive && !rotated);
-        if (!available) {
-            m_annotateButton->setToolTip(PdfAnnotationWriter::unavailableReason());
-        } else if (rotated) {
-            m_annotateButton->setToolTip(
-                QStringLiteral("Reset the view rotation to annotate"));
-        } else if (!hasDocument) {
-            m_annotateButton->setToolTip(
-                QStringLiteral("Open a PDF to add annotations"));
-        } else if (spreadActive) {
-            m_annotateButton->setToolTip(
-                QStringLiteral("Switch to continuous or single page layout to annotate"));
-        } else {
-            m_annotateButton->setToolTip(QStringLiteral("Annotation tools"));
-        }
+        m_annotateButton->setToolTip(unavailableReason.isEmpty()
+            ? QStringLiteral("Annotation tools")
+            : unavailableReason);
     }
     const bool canAuthor = available && hasDocument && !spreadActive && !rotated;
     const bool hasSelection = canAuthor && m_annotationPage >= 0
@@ -1031,18 +1133,37 @@ void DocumentWorkspace::updateAnnotationActions()
             action->setEnabled(hasSelection);
             action->setToolTip(hasSelection
                 ? QString()
-                : QStringLiteral("Select text in the PDF first (Ctrl+Shift+A)."));
+                : (canAuthor
+                       ? QStringLiteral("Select text in the PDF first (Ctrl+Shift+A).")
+                       : unavailableReason));
         }
     }
     if (m_selectTextAction != nullptr) {
         m_selectTextAction->setEnabled(canAuthor);
+        m_selectTextAction->setToolTip(canAuthor
+            ? QStringLiteral("Drag over the PDF to select text, then choose a markup tool")
+            : unavailableReason);
     }
-    if (m_textNoteAction != nullptr) {
-        m_textNoteAction->setEnabled(canAuthor);
-    }
-    if (m_freeTextAction != nullptr) {
-        m_freeTextAction->setEnabled(canAuthor);
-    }
+    const auto updateTool = [canAuthor, &unavailableReason](QAction *action,
+                                                            const QString &tip) {
+        if (action == nullptr) {
+            return;
+        }
+        action->setEnabled(canAuthor);
+        action->setToolTip(canAuthor ? tip : unavailableReason);
+    };
+    updateTool(m_textNoteAction,
+               QStringLiteral("Drag a rectangle to place a text note with a comment"));
+    updateTool(m_freeTextAction,
+               QStringLiteral("Drag a rectangle to type text directly on the page"));
+    updateTool(m_squareAction,
+               QStringLiteral("Drag a rectangle to add a rectangle (Square) annotation"));
+    updateTool(m_circleAction,
+               QStringLiteral("Drag a rectangle to add an ellipse (Circle) annotation"));
+    updateTool(m_inkAction, QStringLiteral("Draw a freehand stroke for an ink annotation"));
+    updateTool(m_stampAction, QStringLiteral(
+                   "Drag a rectangle to add a stamp-style text label. The annotation engine "
+                   "has no bitmap Stamp support, so the label is written as free text."));
     if (m_clearAnnotationSelectionAction != nullptr) {
         m_clearAnnotationSelectionAction->setEnabled(hasSelection);
     }
@@ -1071,7 +1192,8 @@ void DocumentWorkspace::showAnnotationStatus(const QString &message)
 
 void DocumentWorkspace::authorAnnotation(AnnotationType type, int page,
                                          const QVector<QRectF> &rectangles,
-                                         const QString &selectedText)
+                                         const QString &selectedText,
+                                         const QVector<QPointF> &inkPath)
 {
     if (!isPdf()) {
         return;
@@ -1154,6 +1276,10 @@ void DocumentWorkspace::authorAnnotation(AnnotationType type, int page,
         spec.contents = contents;
         spec.author = m_document.metadata.author;
         spec.creationDate = QDateTime::currentDateTime();
+        spec.inkPath = inkPath;
+        if (type == AnnotationType::Ink) {
+            spec.borderWidth = 2.0;
+        }
         request.annotations.append(spec);
     }
 
@@ -2068,7 +2194,15 @@ void DocumentWorkspace::createAnnotationLayer()
                              selection.text());
         };
     m_annotationLayer->onRectangleSelected = [this](int page, const QRectF &rectangle) {
-        authorAnnotation(m_annotationToolType, page, {rectangle}, QString());
+        authorAnnotation(m_annotationToolType, page, {rectangle},
+                         m_annotationStampTool ? QStringLiteral("Approved") : QString());
+    };
+    m_annotationLayer->onPathSelected = [this](int page, const QVector<QPointF> &points) {
+        if (points.size() < 2) {
+            showAnnotationStatus(QStringLiteral("Draw a longer freehand stroke."));
+            return;
+        }
+        authorAnnotation(AnnotationType::Ink, page, {inkBounds(points)}, QString(), points);
     };
 }
 

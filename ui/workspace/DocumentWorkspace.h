@@ -142,10 +142,10 @@ private:
 
     void buildAnnotationMenu(QHBoxLayout *layout);
     void updateAnnotationActions();
-    void setAnnotationTool(AnnotationType type, bool rectangle);
+    void setAnnotationTool(AnnotationType type, bool rectangle, bool stamp = false);
     void useTextSelection(int page, const QVector<QRectF> &lines, const QString &text);
     void authorAnnotation(AnnotationType type, int page, const QVector<QRectF> &rectangles,
-                          const QString &text);
+                          const QString &text, const QVector<QPointF> &inkPath = {});
     void clearAnnotationSelection();
     void refreshAnnotationsTab(const QString &path);
     void showAnnotationStatus(const QString &message);
@@ -213,9 +213,14 @@ private:
     QAction *m_strikeoutAction = nullptr;
     QAction *m_textNoteAction = nullptr;
     QAction *m_freeTextAction = nullptr;
+    QAction *m_squareAction = nullptr;
+    QAction *m_circleAction = nullptr;
+    QAction *m_inkAction = nullptr;
+    QAction *m_stampAction = nullptr;
     QAction *m_clearAnnotationSelectionAction = nullptr;
     QLabel *m_annotationStatus = nullptr;
     AnnotationType m_annotationToolType = AnnotationType::Highlight;
+    bool m_annotationStampTool = false;
     int m_annotationPage = -1;
     QVector<QRectF> m_annotationRectangles;
     QString m_annotationText;

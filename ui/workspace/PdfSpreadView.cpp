@@ -8,6 +8,7 @@
 #include <QGuiApplication>
 #include <QHash>
 #include <QKeyEvent>
+#include <QLineF>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPdfDocument>
@@ -320,7 +321,7 @@ PdfDragSelectionLayer::PdfDragSelectionLayer(QPdfView *view, QPdfDocument *docum
 {
     setAccessibleName(QStringLiteral("PDF annotation selection area"));
     setAccessibleDescription(QStringLiteral(
-        "Drag to select text or to draw a rectangle for an annotation."));
+        "Drag to select text, draw a shape, or draw a freehand stroke for an annotation."));
     setAttribute(Qt::WA_NoSystemBackground);
     setAttribute(Qt::WA_TranslucentBackground);
     setFocusPolicy(Qt::NoFocus);
@@ -340,6 +341,7 @@ void PdfDragSelectionLayer::setMode(Mode mode)
     m_mode = mode;
     m_dragging = false;
     m_dragPage = -1;
+    m_dragPath.clear();
     switch (mode) {
     case Mode::Off:
         hide();
@@ -352,6 +354,7 @@ void PdfDragSelectionLayer::setMode(Mode mode)
         setCursor(Qt::IBeamCursor);
         break;
     case Mode::Rectangle:
+    case Mode::Ink:
         updateGeometryToViewport();
         show();
         raise();
@@ -531,6 +534,9 @@ void PdfDragSelectionLayer::mousePressEvent(QMouseEvent *event)
     if (m_mode == Mode::SelectText) {
         clearSelection();
     }
+    if (m_mode == Mode::Ink) {
+        m_dragPath = {point};
+    }
     event->accept();
     update();
 }
@@ -542,6 +548,14 @@ void PdfDragSelectionLayer::mouseMoveEvent(QMouseEvent *event)
         return;
     }
     m_dragCurrent = clampToPage(m_dragPage, event->position());
+    if (m_mode == Mode::Ink) {
+        constexpr qreal kMinimumPointDistance = 0.75;
+        constexpr int kMaximumPoints = 4000;
+        if (m_dragPath.size() < kMaximumPoints
+            && QLineF(m_dragPath.last(), m_dragCurrent).length() >= kMinimumPointDistance) {
+            m_dragPath.append(m_dragCurrent);
+        }
+    }
     event->accept();
     update();
 }
@@ -597,6 +611,25 @@ void PdfDragSelectionLayer::mouseReleaseEvent(QMouseEvent *event)
         }
         break;
     }
+    case Mode::Ink: {
+        if (!m_dragPath.isEmpty()
+            && QLineF(m_dragPath.last(), m_dragCurrent).length() > 0.0) {
+            m_dragPath.append(m_dragCurrent);
+        }
+        const QSizeF pageSize = m_document->pagePointSize(m_dragPage);
+        if (m_dragPath.size() >= 2 && pageSize.width() > 0.0 && pageSize.height() > 0.0
+            && onPathSelected) {
+            QVector<QPointF> normalized;
+            normalized.reserve(m_dragPath.size());
+            for (const QPointF &point : m_dragPath) {
+                normalized.append(QPointF(qBound(0.0, point.x() / pageSize.width(), 1.0),
+                                          qBound(0.0, point.y() / pageSize.height(), 1.0)));
+            }
+            onPathSelected(m_dragPage, normalized);
+        }
+        m_dragPath.clear();
+        break;
+    }
     case Mode::Off:
         break;
     }
@@ -640,6 +673,25 @@ void PdfDragSelectionLayer::paintEvent(QPaintEvent *)
     }
 
     if (m_dragging) {
+        if (m_mode == Mode::Ink) {
+            for (const PageGeometry &geometry : pageGeometries()) {
+                if (geometry.page != m_dragPage) {
+                    continue;
+                }
+                QPolygonF mapped;
+                mapped.reserve(m_dragPath.size() + 1);
+                for (const QPointF &point : m_dragPath) {
+                    mapped.append(geometry.rect.topLeft() - scroll + point * geometry.scale);
+                }
+                mapped.append(geometry.rect.topLeft() - scroll + m_dragCurrent * geometry.scale);
+                painter.setBrush(Qt::NoBrush);
+                painter.setPen(QPen(palette().highlight().color(), 2, Qt::SolidLine,
+                                   Qt::RoundCap, Qt::RoundJoin));
+                painter.drawPolyline(mapped);
+                break;
+            }
+            return;
+        }
         const QPointF start = m_dragStart;
         const QPointF end = m_dragCurrent;
         QRectF pageRect(QPointF(qMin(start.x(), end.x()), qMin(start.y(), end.y())),
