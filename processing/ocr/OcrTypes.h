@@ -79,6 +79,16 @@ struct OcrOptions
     bool preprocessDeskew = true;
     bool preprocessDenoise = false;
     bool preprocessContrast = true;
+    /// Crop away empty page borders around the detected content.
+    bool preprocessCrop = true;
+    /// Estimate and flatten the page background before thresholding.
+    bool preprocessBackgroundCleanup = true;
+    /// Remove connected ink components smaller than preprocessSpeckleSize.
+    bool preprocessRemoveSpeckles = false;
+    /// Maximum fraction of the page that cropping may remove per side.
+    double preprocessCropMaxFraction = 0.25;
+    /// Minimum connected-component size, in pixels, kept by speckle removal.
+    int preprocessSpeckleSize = 4;
     int maxDimension = 4000;
 };
 

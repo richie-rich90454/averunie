@@ -2,6 +2,7 @@
 
 #include <QPainter>
 #include <QPoint>
+#include <QRect>
 #include <QRectF>
 #include <QTransform>
 
@@ -320,6 +321,225 @@ QImage ImagePreprocessor::stretchContrast(const QImage &source)
     return output;
 }
 
+QImage ImagePreprocessor::flattenBackground(const QImage &source)
+{
+    const QImage gray = toGrayscale(source);
+    if (gray.isNull()) {
+        return {};
+    }
+
+    const int width = gray.width();
+    const int height = gray.height();
+    if (width < 4 || height < 4) {
+        return gray;
+    }
+
+    // Estimate the illumination in tiles: the median of a tile follows the
+    // paper and ignores the sparse ink. The coarse map is then upscaled
+    // smoothly, so text never bends the background estimate.
+    const int tile = std::clamp(std::min(width, height) / 16, 8, 64);
+    const int tilesX = (width + tile - 1) / tile;
+    const int tilesY = (height + tile - 1) / tile;
+    QImage coarse(tilesX, tilesY, QImage::Format_Grayscale8);
+
+    std::array<int, 256> histogram{};
+    for (int ty = 0; ty < tilesY; ++ty) {
+        uchar *coarseRow = coarse.scanLine(ty);
+        const int top = ty * tile;
+        const int bottom = std::min(height, top + tile);
+        for (int tx = 0; tx < tilesX; ++tx) {
+            histogram.fill(0);
+            const int left = tx * tile;
+            const int right = std::min(width, left + tile);
+            int count = 0;
+            for (int y = top; y < bottom; ++y) {
+                const uchar *row = gray.constScanLine(y);
+                for (int x = left; x < right; ++x) {
+                    ++histogram[row[x]];
+                    ++count;
+                }
+            }
+            int median = 255;
+            int cumulative = 0;
+            for (int value = 0; value < 256; ++value) {
+                cumulative += histogram[value];
+                if (cumulative * 2 >= count) {
+                    median = value;
+                    break;
+                }
+            }
+            coarseRow[tx] = static_cast<uchar>(median);
+        }
+    }
+
+    const QImage background =
+        coarse.scaled(width, height, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+            .convertToFormat(QImage::Format_Grayscale8);
+
+    QImage output(gray.size(), QImage::Format_Grayscale8);
+    for (int y = 0; y < height; ++y) {
+        const uchar *in = gray.constScanLine(y);
+        const uchar *bg = background.constScanLine(y);
+        uchar *out = output.scanLine(y);
+        for (int x = 0; x < width; ++x) {
+            const int level = std::max(1, static_cast<int>(bg[x]));
+            out[x] = static_cast<uchar>(std::clamp(in[x] * 255 / level, 0, 255));
+        }
+    }
+    return output;
+}
+
+QImage ImagePreprocessor::removeSpeckles(const QImage &source, int minComponentSize)
+{
+    const QImage gray = toGrayscale(source);
+    if (gray.isNull()) {
+        return {};
+    }
+
+    const int width = gray.width();
+    const int height = gray.height();
+    const int minimum = std::max(1, minComponentSize);
+    if (width < 2 || height < 2 || minimum <= 1) {
+        return gray;
+    }
+
+    auto isInk = [&gray](int x, int y) { return gray.constScanLine(y)[x] < 128; };
+
+    QImage output = gray;
+    std::vector<uchar> visited(static_cast<size_t>(width) * static_cast<size_t>(height), 0);
+    std::vector<size_t> stack;
+    std::vector<size_t> component;
+
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const size_t start = static_cast<size_t>(y) * static_cast<size_t>(width)
+                + static_cast<size_t>(x);
+            if (visited[start] != 0 || !isInk(x, y)) {
+                continue;
+            }
+
+            visited[start] = 1;
+            stack.assign(1, start);
+            component.clear();
+            while (!stack.empty()) {
+                const size_t index = stack.back();
+                stack.pop_back();
+                component.push_back(index);
+                const int px = static_cast<int>(index % static_cast<size_t>(width));
+                const int py = static_cast<int>(index / static_cast<size_t>(width));
+                for (int dy = -1; dy <= 1; ++dy) {
+                    const int ny = py + dy;
+                    if (ny < 0 || ny >= height) {
+                        continue;
+                    }
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) {
+                            continue;
+                        }
+                        const int nx = px + dx;
+                        if (nx < 0 || nx >= width) {
+                            continue;
+                        }
+                        const size_t next = static_cast<size_t>(ny)
+                                * static_cast<size_t>(width) + static_cast<size_t>(nx);
+                        if (visited[next] != 0 || !isInk(nx, ny)) {
+                            continue;
+                        }
+                        visited[next] = 1;
+                        stack.push_back(next);
+                    }
+                }
+            }
+
+            if (static_cast<int>(component.size()) < minimum) {
+                for (const size_t index : component) {
+                    output.scanLine(static_cast<int>(index / static_cast<size_t>(width)))
+                        [index % static_cast<size_t>(width)] = 255;
+                }
+            }
+        }
+    }
+    return output;
+}
+
+QImage ImagePreprocessor::cropToContent(const QImage &source, int margin, double maxFractionPerSide)
+{
+    const QImage gray = toGrayscale(source);
+    if (gray.isNull()) {
+        return {};
+    }
+
+    const int width = gray.width();
+    const int height = gray.height();
+    if (width < 4 || height < 4) {
+        return source;
+    }
+
+    const QImage binary = globalThreshold(gray, 160);
+    std::vector<int> rowInk(static_cast<size_t>(height), 0);
+    std::vector<int> columnInk(static_cast<size_t>(width), 0);
+    long long ink = 0;
+    for (int y = 0; y < height; ++y) {
+        const uchar *row = binary.constScanLine(y);
+        for (int x = 0; x < width; ++x) {
+            if (row[x] == 0) {
+                ++rowInk[static_cast<size_t>(y)];
+                ++columnInk[static_cast<size_t>(x)];
+                ++ink;
+            }
+        }
+    }
+    if (ink < 20) {
+        return source;
+    }
+
+    // A projection line counts as content only when it holds more than a
+    // stray pixel, so scanner noise cannot stretch the bounding box.
+    const int rowThreshold = std::max(1, width / 200);
+    const int columnThreshold = std::max(1, height / 200);
+    int top = -1;
+    int bottom = -1;
+    int left = -1;
+    int right = -1;
+    for (int y = 0; y < height; ++y) {
+        if (rowInk[static_cast<size_t>(y)] >= rowThreshold) {
+            if (top < 0) {
+                top = y;
+            }
+            bottom = y;
+        }
+    }
+    for (int x = 0; x < width; ++x) {
+        if (columnInk[static_cast<size_t>(x)] >= columnThreshold) {
+            if (left < 0) {
+                left = x;
+            }
+            right = x;
+        }
+    }
+    if (top < 0 || left < 0) {
+        return source;
+    }
+
+    const int safeMargin = std::max(0, margin);
+    const double fraction = std::clamp(maxFractionPerSide, 0.0, 0.9);
+    const int maxLeft = static_cast<int>(width * fraction);
+    const int maxRight = maxLeft;
+    const int maxTop = static_cast<int>(height * fraction);
+    const int maxBottom = maxTop;
+
+    left = std::min(std::max(0, left - safeMargin), maxLeft);
+    top = std::min(std::max(0, top - safeMargin), maxTop);
+    right = std::max(std::min(width, right + 1 + safeMargin), width - maxRight);
+    bottom = std::max(std::min(height, bottom + 1 + safeMargin), height - maxBottom);
+
+    const QRect rect(left, top, right - left, bottom - top);
+    if (rect.width() <= 0 || rect.height() <= 0 || rect == source.rect()) {
+        return source;
+    }
+    return source.copy(rect);
+}
+
 double ImagePreprocessor::estimateSkewAngle(const QImage &source)
 {
     const QImage gray = toGrayscale(source);
@@ -517,21 +737,33 @@ QImage ImagePreprocessor::preprocess(const QImage &source, const OcrOptions &opt
         return {};
     }
 
+    // Documented order: resolution normalization, grayscale, median denoise,
+    // background cleanup, contrast stretch, border crop, deskew, threshold,
+    // speckle removal. Cleanup runs before thresholding and cropping before
+    // deskew so the rotation padding is not mistaken for content.
     QImage image = source;
     if (options.maxDimension > 0) {
         image = normalizeResolution(image, options.maxDimension);
     }
 
     const bool needsGrayscale = options.preprocessGrayscale || options.preprocessThreshold
-        || options.preprocessDeskew || options.preprocessDenoise || options.preprocessContrast;
+        || options.preprocessDeskew || options.preprocessDenoise || options.preprocessContrast
+        || options.preprocessBackgroundCleanup || options.preprocessCrop
+        || options.preprocessRemoveSpeckles;
     if (needsGrayscale) {
         image = toGrayscale(image);
     }
     if (options.preprocessDenoise) {
         image = medianDenoise(image);
     }
+    if (options.preprocessBackgroundCleanup) {
+        image = flattenBackground(image);
+    }
     if (options.preprocessContrast) {
         image = stretchContrast(image);
+    }
+    if (options.preprocessCrop) {
+        image = cropToContent(image, 8, options.preprocessCropMaxFraction);
     }
     if (options.preprocessDeskew) {
         const double angle = estimateSkewAngle(image);
@@ -542,6 +774,9 @@ QImage ImagePreprocessor::preprocess(const QImage &source, const OcrOptions &opt
     if (options.preprocessThreshold) {
         image = options.preprocessAdaptiveThreshold ? adaptiveThreshold(image)
                                                     : globalThreshold(image);
+    }
+    if (options.preprocessRemoveSpeckles) {
+        image = removeSpeckles(image, options.preprocessSpeckleSize);
     }
     return image;
 }

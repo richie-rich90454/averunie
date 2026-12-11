@@ -31,6 +31,22 @@ public:
     [[nodiscard]] static QImage medianDenoise(const QImage &source, int radius = 1);
     [[nodiscard]] static QImage stretchContrast(const QImage &source);
 
+    /// Flattens uneven illumination or scanner shading by estimating the page
+    /// background as the median of tiles and dividing it out. Returns a
+    /// grayscale image; the input is never modified.
+    [[nodiscard]] static QImage flattenBackground(const QImage &source);
+
+    /// Removes connected ink components smaller than minComponentSize pixels,
+    /// keeping text, punctuation and thin strokes intact.
+    [[nodiscard]] static QImage removeSpeckles(const QImage &source, int minComponentSize = 4);
+
+    /// Crops the empty border around the ink bounding box, keeping margin
+    /// pixels of safety space. Never removes more than maxFractionPerSide of
+    /// the page on any side, and returns the original image when no confident
+    /// content is found.
+    [[nodiscard]] static QImage cropToContent(const QImage &source, int margin = 8,
+                                             double maxFractionPerSide = 0.25);
+
     /// Returns the angle, in degrees, that would make the text lines
     /// horizontal. Pass it to deskew() to correct the image.
     [[nodiscard]] static double estimateSkewAngle(const QImage &source);

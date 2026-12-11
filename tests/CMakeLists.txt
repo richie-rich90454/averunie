@@ -76,6 +76,8 @@ averunie_add_test(averunie_annotation_writer_test unit/AnnotationWriterTest.cpp 
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_redaction_test unit/RedactionTest.cpp MAIN own
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_preservation_test unit/PreservationTest.cpp MAIN own
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 
 if(Qt6PrintSupport_FOUND)
     averunie_add_test(averunie_print_pipeline_test unit/PrintPipelineTest.cpp MAIN own
@@ -103,6 +105,8 @@ averunie_add_test(averunie_ocr_correction_test unit/OcrCorrectionTest.cpp
 averunie_add_test(averunie_onnx_provider_test unit/OnnxProviderTest.cpp
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_orientation_test unit/OrientationTest.cpp MAIN own
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_image_cleanup_test unit/ImageCleanupTest.cpp
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_search_service_test unit/SearchServiceTest.cpp MAIN own
     LIBRARIES averunie_core averunie_storage Qt6::Core Qt6::Gui)
