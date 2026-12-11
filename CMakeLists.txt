@@ -35,14 +35,22 @@ if(NOT Qt6_DIR AND NOT DEFINED ENV{QT_ROOT})
         list(APPEND CMAKE_PREFIX_PATH "${_averunie_qt_dir}")
     endif()
 endif()
-foreach(_averunie_dep_prefix
-        ".deps/prefix"
-        ".deps/vcpkg/installed/x64-windows-static-md"
-        ".deps/vcpkg/installed/x64-windows")
+foreach(_averunie_dep_prefix ".deps/prefix")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_averunie_dep_prefix}")
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${_averunie_dep_prefix}")
     endif()
 endforeach()
+if(WIN32)
+    # The vcpkg tree here is an MSVC/Windows build. Pointing a Linux or macOS
+    # build at it would pull Windows libraries into the link line.
+    foreach(_averunie_dep_prefix
+            ".deps/vcpkg/installed/x64-windows-static-md"
+            ".deps/vcpkg/installed/x64-windows")
+        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_averunie_dep_prefix}")
+            list(APPEND CMAKE_PREFIX_PATH "${CMAKE_CURRENT_SOURCE_DIR}/${_averunie_dep_prefix}")
+        endif()
+    endforeach()
+endif()
 unset(_averunie_dep_prefix)
 
 include(AverunieDependencies)
