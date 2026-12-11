@@ -52,6 +52,8 @@ averunie_add_test(averunie_office_adapter_test unit/OfficeAdapterTest.cpp
     LIBRARIES averunie_formats Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_office_document_integration_test unit/OfficeDocumentIntegrationTest.cpp
     LIBRARIES averunie_formats Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_epub_fidelity_test unit/EpubFidelityTest.cpp
+    LIBRARIES averunie_formats Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_bookmark_service_test unit/BookmarkServiceTest.cpp MAIN own
     LIBRARIES averunie_core averunie_storage Qt6::Core)
 averunie_add_test(averunie_speech_controller_test unit/SpeechControllerTest.cpp MAIN own
