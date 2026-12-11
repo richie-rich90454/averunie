@@ -27,10 +27,17 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/zlib/CMakeLists.txt")
               "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zconf.h"
          DESTINATION "${_averunie_zlib_include}")
     set(ZLIB_INCLUDE_DIR "${_averunie_zlib_include}" CACHE PATH "" FORCE)
-    set(ZLIB_LIBRARY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstatic.lib"
-        CACHE FILEPATH "" FORCE)
-    set(ZLIB_LIBRARY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstaticd.lib"
-        CACHE FILEPATH "" FORCE)
+    if(WIN32)
+        set(ZLIB_LIBRARY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstatic.lib"
+            CACHE FILEPATH "" FORCE)
+        set(ZLIB_LIBRARY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/zlibstaticd.lib"
+            CACHE FILEPATH "" FORCE)
+    else()
+        set(ZLIB_LIBRARY_RELEASE "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/libz.a"
+            CACHE FILEPATH "" FORCE)
+        set(ZLIB_LIBRARY_DEBUG "${CMAKE_CURRENT_BINARY_DIR}/third_party/zlib/libz.a"
+            CACHE FILEPATH "" FORCE)
+    endif()
     if(NOT TARGET ZLIB::ZLIB)
         add_library(ZLIB::ZLIB ALIAS zlibstatic)
     endif()
