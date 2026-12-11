@@ -8,6 +8,7 @@ add_library(averunie_processing STATIC
     ocr/LanguagePacks.cpp
     ocr/OcrCorrection.cpp
     ocr/OnnxOcrProvider.cpp
+    ocr/LayoutAnalysis.cpp
     export/DocumentExporter.cpp
 )
 
