@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -149,19 +150,86 @@ struct RawField
     QString fieldType;
     int flags = 0;
     QPDFObjectHandle value;
+    QPDFObjectHandle defaultValue;
+    QString alternativeName;
+    int maxLength = -1;
+    QStringList options;
+    QVector<int> selectedIndexes;
     FieldList widgets;
 };
 
-/// Walks the field tree, inheriting /FT, /Ff and /V from parents, and keeps the
-/// terminal fields. Widget annotations without their own /T are attached to
-/// the field that owns them instead of becoming separate entries.
+/// The inheritable attributes of ISO 32000 table 221 that Averunie cares
+/// about, resolved down the field tree.
+struct InheritedField
+{
+    QPDFObjectHandle type;
+    QPDFObjectHandle flags;
+    QPDFObjectHandle value;
+    QPDFObjectHandle defaultValue;
+    QPDFObjectHandle alternativeName;
+    QPDFObjectHandle maxLength;
+    QPDFObjectHandle options;
+    QPDFObjectHandle selectedIndexes;
+};
+
+QPDFObjectHandle inheritedKey(QPDFObjectHandle node, const char *key,
+                              QPDFObjectHandle parent)
+{
+    return node.hasKey(key) ? node.getKey(key) : parent;
+}
+
+QStringList choiceOptions(QPDFObjectHandle options)
+{
+    QStringList result;
+    if (!options.isArray()) {
+        return result;
+    }
+    for (int index = 0; index < options.getArrayNItems(); ++index) {
+        QPDFObjectHandle option = options.getArrayItem(index);
+        // [export, display] pairs show the display text; plain strings are
+        // both the export and the display value.
+        if (option.isArray() && option.getArrayNItems() > 1) {
+            option = option.getArrayItem(1);
+        }
+        result << valueText(option, FormFieldType::Choice);
+    }
+    return result;
+}
+
+QVector<int> selectedIndexes(QPDFObjectHandle indexes)
+{
+    QVector<int> result;
+    if (!indexes.isArray()) {
+        return result;
+    }
+    for (int index = 0; index < indexes.getArrayNItems(); ++index) {
+        QPDFObjectHandle item = indexes.getArrayItem(index);
+        if (item.isInteger()) {
+            result.append(static_cast<int>(item.getIntValue()));
+        }
+    }
+    return result;
+}
+
+/// Walks the field tree, inheriting /FT, /Ff, /V, /DV, /TU and /MaxLen from
+/// parents, and keeps the terminal fields. Widget annotations without their own
+/// /T are attached to the field that owns them instead of becoming separate
+/// entries. A repeated indirect node marks a cycle and is skipped, and the walk
+/// stops beyond kMaxFieldDepth.
 void collectFieldTree(QPDFObjectHandle node, const QString &prefix,
-                      QPDFObjectHandle inheritedType, QPDFObjectHandle inheritedFlags,
-                      QPDFObjectHandle inheritedValue, int depth,
-                      std::vector<RawField> &fields)
+                      const InheritedField &inherited, int depth,
+                      std::set<std::string> &ancestors, std::vector<RawField> &fields)
 {
     if (depth > kMaxFieldDepth || !node.isDictionary()) {
         return;
+    }
+
+    std::string ancestorKey;
+    if (node.isIndirect()) {
+        ancestorKey = objectKey(node).toStdString();
+        if (!ancestors.insert(ancestorKey).second) {
+            return;
+        }
     }
 
     QString name = prefix;
@@ -170,9 +238,15 @@ void collectFieldTree(QPDFObjectHandle node, const QString &prefix,
         name = prefix.isEmpty() ? partial : prefix + QLatin1Char('.') + partial;
     }
 
-    QPDFObjectHandle type = node.hasKey("/FT") ? node.getKey("/FT") : inheritedType;
-    QPDFObjectHandle flags = node.hasKey("/Ff") ? node.getKey("/Ff") : inheritedFlags;
-    QPDFObjectHandle value = node.hasKey("/V") ? node.getKey("/V") : inheritedValue;
+    InheritedField effective;
+    effective.type = inheritedKey(node, "/FT", inherited.type);
+    effective.flags = inheritedKey(node, "/Ff", inherited.flags);
+    effective.value = inheritedKey(node, "/V", inherited.value);
+    effective.defaultValue = inheritedKey(node, "/DV", inherited.defaultValue);
+    effective.alternativeName = inheritedKey(node, "/TU", inherited.alternativeName);
+    effective.maxLength = inheritedKey(node, "/MaxLen", inherited.maxLength);
+    effective.options = inheritedKey(node, "/Opt", inherited.options);
+    effective.selectedIndexes = inheritedKey(node, "/I", inherited.selectedIndexes);
 
     std::vector<QPDFObjectHandle> childFields;
     FieldList widgets;
@@ -195,18 +269,31 @@ void collectFieldTree(QPDFObjectHandle node, const QString &prefix,
         widgets.push_back(node);
     }
 
-    if (childFields.empty() && type.isName()) {
+    if (childFields.empty() && effective.type.isName()) {
         RawField field;
         field.name = name;
         field.object = node;
-        field.fieldType = objectText(type);
-        field.flags = flags.isInteger() ? static_cast<int>(flags.getIntValue()) : 0;
-        field.value = value;
+        field.fieldType = objectText(effective.type);
+        field.flags = effective.flags.isInteger()
+                          ? static_cast<int>(effective.flags.getIntValue())
+                          : 0;
+        field.value = effective.value;
+        field.defaultValue = effective.defaultValue;
+        field.alternativeName = objectText(effective.alternativeName);
+        field.maxLength = effective.maxLength.isInteger()
+                              ? static_cast<int>(effective.maxLength.getIntValue())
+                              : -1;
+        field.options = choiceOptions(effective.options);
+        field.selectedIndexes = selectedIndexes(effective.selectedIndexes);
         field.widgets = std::move(widgets);
         fields.push_back(std::move(field));
     }
     for (QPDFObjectHandle child : childFields) {
-        collectFieldTree(child, name, type, flags, value, depth + 1, fields);
+        collectFieldTree(child, name, effective, depth + 1, ancestors, fields);
+    }
+
+    if (!ancestorKey.empty()) {
+        ancestors.erase(ancestorKey);
     }
 }
 
@@ -234,6 +321,11 @@ PdfFormField makeField(RawField &raw, const PageLookup &lookup)
     field.required = (raw.flags & kFieldFlagRequired) != 0;
     field.pageIndex = pageIndexForWidgets(raw.widgets, lookup);
     field.value = valueText(raw.value, field.type);
+    field.defaultValue = valueText(raw.defaultValue, field.type);
+    field.alternativeName = raw.alternativeName;
+    field.maxLength = raw.maxLength;
+    field.options = raw.options;
+    field.selectedIndexes = raw.selectedIndexes;
     if (field.type == FormFieldType::CheckBox || field.type == FormFieldType::RadioButton) {
         const QString state = buttonState(raw);
         field.checked = !state.isEmpty() && state != QStringLiteral("Off");
@@ -250,7 +342,9 @@ std::vector<RawField> readFields(QPDFObjectHandle acroForm)
         return fields;
     }
     for (int index = 0; index < entries.getArrayNItems(); ++index) {
-        collectFieldTree(entries.getArrayItem(index), QString(), {}, {}, {}, 0, fields);
+        std::set<std::string> ancestors;
+        collectFieldTree(entries.getArrayItem(index), QString(), InheritedField{}, 0,
+                         ancestors, fields);
     }
     return fields;
 }
@@ -569,6 +663,13 @@ Status PdfFormInspector::setFieldValue(const PdfFormValueRequest &request)
         openPdf(pdf, request.inputPath, request.password);
     } catch (const std::exception &) {
         return openError(request.password);
+    }
+
+    if (pdf.isEncrypted() && !pdf.ownerPasswordMatched() && !pdf.allowModifyForm() &&
+        !pdf.allowModifyAll()) {
+        return fail(ErrorCode::PermissionDenied,
+                    QStringLiteral("The document does not allow form changes"),
+                    QStringLiteral("It was opened with a password that does not grant form filling or modification."));
     }
 
     try {

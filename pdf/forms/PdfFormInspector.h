@@ -54,18 +54,32 @@ enum class PdfFormKind
 [[nodiscard]] QString pdfFormKindDescription(PdfFormKind kind);
 
 /// One form field as discovered in a PDF.
+///
+/// Values are effective values: /FT, /Ff, /V, /DV, /TU and /MaxLen are
+/// inherited from ancestors in the field tree, as ISO 32000 requires.
 struct PdfFormField
 {
     QString fullyQualifiedName;
     FormFieldType type = FormFieldType::Unknown;
     QString value;
+    /// Effective /DV default value, if any.
+    QString defaultValue;
+    /// Effective /TU user-facing alternative name, if any.
+    QString alternativeName;
+    /// Effective /MaxLen for text fields, or -1 when unset.
+    int maxLength = -1;
+    /// /Opt display strings for choice fields.
+    QStringList options;
+    /// /I selected option indexes for choice fields.
+    QVector<int> selectedIndexes;
     /// For checkboxes and radio buttons: whether the value is an on state.
     bool checked = false;
     bool readOnly = false;
     bool required = false;
     int pageIndex = -1;
 
-    /// Only simple text and checkbox fields are ever writable.
+    /// Only simple text and checkbox fields are ever writable. Choice fields
+    /// are inspection-only until writing them is implemented safely.
     [[nodiscard]] bool isWritable() const;
     /// Convert to the format-independent document model.
     [[nodiscard]] FormField toDocumentField(ObjectId id = 0) const;
