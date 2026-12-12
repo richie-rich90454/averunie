@@ -1,6 +1,7 @@
 #include "AccessibilityPage.h"
 
 #include "pdf/accessibility/PdfRemediationWriter.h"
+#include "pdf/accessibility/PdfStructureReport.h"
 #include "pdf/security/SignatureInspector.h"
 #include "processing/accessibility/AccessibilityEngine.h"
 #include "processing/accessibility/ContrastAnalyzer.h"
@@ -19,6 +20,7 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHash>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -37,6 +39,54 @@
 #include <utility>
 
 namespace averunie {
+
+QVector<ReadingOrderHint> readingOrderHintsFromStructure(
+    const PdfStructureReport &report, const Document &document)
+{
+    QVector<ReadingOrderHint> hints;
+    QHash<int, int> hintByPage;
+
+    for (const StructureElement &element : report.tree.elements) {
+        const int pageIndex = element.pageIndex;
+        if (pageIndex < 0 || pageIndex >= document.pages.size()) {
+            continue;
+        }
+        const Page &page = document.pages[pageIndex];
+        int hintIndex = hintByPage.value(pageIndex, -1);
+
+        for (int mcid : element.mcids) {
+            if (mcid < 0) {
+                continue;
+            }
+            // A block's reading order is its 1-based content index, so the
+            // 0-based MCID identifies the same content item. Blocks without a
+            // reading order are not guessed at.
+            const Block *match = nullptr;
+            for (const Block &block : page.blocks) {
+                if (block.readingOrder == mcid + 1) {
+                    match = &block;
+                    break;
+                }
+            }
+            if (match == nullptr) {
+                continue;
+            }
+            if (hintIndex < 0) {
+                hintIndex = hints.size();
+                ReadingOrderHint hint;
+                hint.pageIndex = pageIndex;
+                hints.append(hint);
+                hintByPage.insert(pageIndex, hintIndex);
+            }
+            QVector<ObjectId> &ids = hints[hintIndex].blockIds;
+            if (!ids.contains(match->id)) {
+                ids.append(match->id);
+            }
+        }
+    }
+    return hints;
+}
+
 namespace {
 
 QString confidenceText(const Confidence &confidence)
@@ -198,6 +248,11 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
             plan.skipped << QStringLiteral(
                 "Link description at %1 skipped: the PDF writer does not change link structure "
                 "elements.").arg(locationText(change.pageIndex));
+            break;
+        case RemediationKind::ReorderReadingOrder:
+            plan.skipped << QStringLiteral(
+                "Reading-order change at %1 skipped: the PDF writer does not reorder page "
+                "content.").arg(locationText(change.pageIndex));
             break;
         }
     }
@@ -646,6 +701,7 @@ void AccessibilityPage::setDocument(const Document &document)
     m_document = document;
     m_hasDocument = true;
     m_appliedChanges.clear();
+    m_structureHints.clear();
 
     QString name = document.displayName;
     if (name.isEmpty()) {
@@ -669,6 +725,7 @@ void AccessibilityPage::clearDocument()
     m_findings.clear();
     m_contrastFindings.clear();
     m_appliedChanges.clear();
+    m_structureHints.clear();
     m_documentLabel->setText(QStringLiteral("No document open"));
     m_recheckButton->setEnabled(false);
     m_remediateButton->setEnabled(false);
@@ -685,13 +742,21 @@ void AccessibilityPage::clearDocument()
     refreshSummary();
 }
 
+void AccessibilityPage::setStructureHints(const QVector<ReadingOrderHint> &hints)
+{
+    m_structureHints = hints;
+    if (m_hasDocument) {
+        runCheck();
+    }
+}
+
 void AccessibilityPage::runCheck()
 {
     if (!m_hasDocument) {
         return;
     }
     const AccessibilityEngine engine;
-    m_findings = engine.evaluate(m_document);
+    m_findings = engine.evaluate(m_document, m_structureHints);
     m_shownFinding = -1;
     refreshFindings();
     refreshSummary();
