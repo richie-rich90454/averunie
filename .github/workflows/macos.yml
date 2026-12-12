@@ -1,8 +1,7 @@
 name: macOS
 
 # The Windows build of the same tree passes locally; macOS cannot be run on
-# this machine, so the hosted run is the verification. Qt PDF is not installed
-# by this workflow, so PDF tests that need it skip honestly.
+# this machine, so the hosted run is the verification.
 
 on:
   push:
@@ -25,23 +24,17 @@ jobs:
       - name: Install Ninja
         run: brew install ninja
 
-      # Qt PDF (Qt6Pdf/Qt6PdfWidgets) is no longer part of the open-source
-      # online installer's base packages. The build treats it as optional and
-      # disables the PDF viewer when it is absent. To enable it, build Qt PDF
-      # from source or install it separately and add it to CMAKE_PREFIX_PATH.
-      #
-      # The Qt version must match the baseline in docs/development/building.md.
-      # Adjust it if the online installer does not offer this exact version.
+      # aqtinstall cannot resolve Qt's current repository layout, so the Qt
+      # archives are fetched directly from download.qt.io. The version must
+      # match the baseline in docs/development/building.md.
       - name: Install Qt
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.12.1'
-          arch: clang_64
-          modules: qtsvg
-          cache: true
-
-      - name: Note missing Qt PDF
-        run: echo "::warning::Qt PDF is not installed by this workflow, so the PDF viewer will be disabled. Build or install Qt PDF separately to enable it."
+        run: |
+          python3 tools/deps/install-qt-ci.py --version 6.12.1 --platform macos --output-dir "$GITHUB_WORKSPACE/Qt" --modules qtpdf
+          echo "QT_ROOT=$GITHUB_WORKSPACE/Qt" >> "$GITHUB_ENV"
+          echo "QT_ROOT_DIR=$GITHUB_WORKSPACE/Qt" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$GITHUB_WORKSPACE/Qt" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$GITHUB_WORKSPACE/Qt/lib:$DYLD_LIBRARY_PATH" >> "$GITHUB_ENV"
+          echo "$GITHUB_WORKSPACE/Qt/bin" >> "$GITHUB_PATH"
 
       - name: Configure (tests)
         run: cmake --preset macos-debug
