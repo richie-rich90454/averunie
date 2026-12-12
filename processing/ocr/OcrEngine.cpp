@@ -133,7 +133,13 @@ public:
                         QStringLiteral("There is no page image to recognize."));
         }
 
-        QImage prepared = ImagePreprocessor::preprocess(image, options);
+        OcrOptions preprocessOptions = options;
+        // Cropping shifts the coordinate space of every recognized box. Keep
+        // it off during recognition so boxes stay normalized to the page the
+        // caller supplied; cropping remains available through the
+        // ImagePreprocessor API for callers that want the cropped image.
+        preprocessOptions.preprocessCrop = false;
+        QImage prepared = ImagePreprocessor::preprocess(image, preprocessOptions);
         if (prepared.isNull()) {
             return fail(ErrorCode::InvalidDocument,
                         QStringLiteral("The page image could not be prepared for OCR."));

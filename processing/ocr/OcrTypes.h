@@ -80,7 +80,10 @@ struct OcrOptions
     bool preprocessDenoise = false;
     bool preprocessContrast = true;
     /// Crop away empty page borders around the detected content.
-    bool preprocessCrop = true;
+    /// Off by default: cropping changes the coordinate space, so recognized
+    /// boxes would no longer be normalized to the page the caller supplied.
+    /// Enable it only when the cropped image itself is the page of interest.
+    bool preprocessCrop = false;
     /// Estimate and flatten the page background before thresholding.
     bool preprocessBackgroundCleanup = true;
     /// Remove connected ink components smaller than preprocessSpeckleSize.

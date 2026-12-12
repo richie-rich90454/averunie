@@ -158,7 +158,7 @@ TEST(ImageCleanupTest, LeavesBlankImagesUnchanged)
 TEST(ImageCleanupTest, ExposesSensibleOptionDefaults)
 {
     const OcrOptions options;
-    EXPECT_TRUE(options.preprocessCrop);
+    EXPECT_FALSE(options.preprocessCrop);
     EXPECT_TRUE(options.preprocessBackgroundCleanup);
     EXPECT_FALSE(options.preprocessRemoveSpeckles);
     EXPECT_DOUBLE_EQ(options.preprocessCropMaxFraction, 0.25);
@@ -173,6 +173,7 @@ TEST(ImageCleanupTest, PreprocessAppliesCropOnlyWhenEnabled)
     }
 
     OcrOptions options;
+    options.preprocessCrop = true;
     options.preprocessThreshold = false;
     options.preprocessDeskew = false;
     options.preprocessContrast = false;
