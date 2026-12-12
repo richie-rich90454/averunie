@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -144,14 +145,20 @@ def ensure_py7zr():
 
         return py7zr
     except ImportError:
-        print("py7zr is missing; installing it with pip --user")
+        # Install into a throwaway directory and add it to this process: a
+        # pip --user install is not importable until the interpreter restarts.
+        target = os.path.join(tempfile.gettempdir(), "averunie-py7zr")
+        print(f"py7zr is missing; installing it into {target}")
         try:
-            subprocess.check_call([sys.executable, "-m", "pip", "install", "--user", "py7zr"])
+            subprocess.check_call(
+                [sys.executable, "-m", "pip", "install", "--target", target, "py7zr"]
+            )
         except subprocess.CalledProcessError as error:
             raise SystemExit(
                 "Could not install py7zr automatically. Install it manually, for example "
                 "in a virtual environment: python -m venv .venv && .venv/bin/pip install py7zr"
             ) from error
+        sys.path.insert(0, target)
         import py7zr
 
         return py7zr
