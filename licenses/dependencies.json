@@ -107,7 +107,7 @@
     {
       "id": "onnxruntime",
       "name": "ONNX Runtime",
-      "version": "unpinned",
+      "version": "1.32.0",
       "declaredLicense": "MIT",
       "distributionRole": "bundled-engine",
       "sourceUrl": "https://github.com/microsoft/onnxruntime",
