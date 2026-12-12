@@ -99,6 +99,8 @@ averunie_add_test(averunie_language_packs_test unit/LanguagePacksTest.cpp
     LIBRARIES averunie_processing Qt6::Core)
 averunie_add_test(averunie_export_formats_test unit/ExportFormatsTest.cpp MAIN own
     LIBRARIES averunie_processing averunie_formats Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_image_export_test unit/ImageExportTest.cpp MAIN own
+    LIBRARIES averunie_processing averunie_formats Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_reader_search_test unit/ReaderSearchTest.cpp MAIN own
     LIBRARIES averunie_reader Qt6::Core)
 averunie_add_test(averunie_batch_operations_test unit/BatchOperationsTest.cpp MAIN own
@@ -144,6 +146,9 @@ averunie_add_test(averunie_crash_handler_test unit/CrashHandlerTest.cpp
     LIBRARIES averunie_core Qt6::Core)
 averunie_add_test(averunie_worker_process_limits_test unit/WorkerProcessLimitsTest.cpp MAIN own
     LIBRARIES averunie_worker_process Qt6::Core)
+averunie_add_test(averunie_worker_batch_operation_test unit/WorkerBatchOperationTest.cpp MAIN own
+    LIBRARIES averunie_worker_protocol averunie_worker_execution averunie_batch
+              Qt6::Core Qt6::Gui)
 
 if(AVERUNIE_BUILD_FUZZERS)
     add_subdirectory(fuzz)

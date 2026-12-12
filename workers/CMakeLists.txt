@@ -18,6 +18,7 @@ target_link_libraries(averunie_worker_execution
         averunie_processing
         averunie_formats
         averunie_pdf
+        averunie_batch
         Qt6::Core
         Qt6::Gui
         averunie_build_options

@@ -8,12 +8,15 @@
 #include <QJsonArray>
 #include <QJsonValue>
 #include <QPainter>
+#include <QScopeGuard>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
 #include <memory>
+#include <thread>
 #include <utility>
 
 #ifdef Q_OS_WIN
@@ -29,6 +32,9 @@
 #include <QPdfDocument>
 #endif
 
+#include "batch/operations/BatchOperationCatalog.h"
+#include "batch/operations/BatchOperationProcessor.h"
+#include "batch/queue/BatchQueue.h"
 #include "formats/DocumentAdapter.h"
 #include "pdf/compression/PdfCompressor.h"
 #include "processing/accessibility/AccessibilityEngine.h"
@@ -898,6 +904,142 @@ Result<QJsonObject> ocrSearchablePdfOperation(const Request &request,
 #endif
 }
 
+/// Runs one catalog batch operation in this process.
+///
+/// The request carries the operation id and the processor options; the output
+/// directory is taken from the request's output path. OCR is always done here,
+/// so a recursive worker OCR request is refused. Cancellation is forwarded to
+/// the processor through a stop token, which it checks between pages.
+Result<QJsonObject> batchOperation(const Request &request,
+                                   WorkerServer::ProgressCallback progress,
+                                   const CancelCheck &cancel)
+{
+#if !defined(AVERUNIE_WORKER_DOCUMENT_OPERATIONS)
+    Q_UNUSED(progress);
+    Q_UNUSED(cancel);
+    return operationUnavailable(request, missingEnginesReason());
+#else
+    const QJsonObject &parameters = request.parameters;
+    const QString operationId =
+        parameters.value(QStringLiteral("operationId")).toString().trimmed();
+    if (operationId.isEmpty()) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The batch request has no operationId"),
+                    QStringLiteral("Set parameters.operationId to a catalog operation."));
+    }
+    const std::optional<BatchOperation> operation = BatchOperationCatalog::find(operationId);
+    if (!operation) {
+        return fail(ErrorCode::UnsupportedFormat,
+                    QStringLiteral("Unknown batch operation"), operationId);
+    }
+    if (parameters.value(QStringLiteral("workerOcr")).toBool(false)) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("Recursive worker OCR is not allowed"),
+                    QStringLiteral("batch-operation runs OCR in this process; "
+                                   "set workerOcr to false."));
+    }
+    if (request.inputPath.trimmed().isEmpty()) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The request has no input path"));
+    }
+    if (cancel && cancel()) {
+        return fail(ErrorCode::General, QStringLiteral("Cancelled"));
+    }
+    if (!request.outputPath.trimmed().isEmpty()
+        && samePath(request.inputPath, request.outputPath)) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The output path is the input file"),
+                    QStringLiteral("Batch operations never overwrite their input."));
+    }
+
+    BatchOperationProcessor::Options options;
+    options.ocr = ocrOptionsFrom(parameters);
+    options.renderDpi =
+        parameters.value(QStringLiteral("renderDpi")).toInt(options.renderDpi);
+    if (parameters.contains(QStringLiteral("preset"))) {
+        bool presetOk = false;
+        options.compression = presetFromName(
+            parameters.value(QStringLiteral("preset")).toString(), &presetOk);
+        if (!presetOk) {
+            return fail(ErrorCode::InvalidDocument,
+                        QStringLiteral("Unknown compression preset"),
+                        parameters.value(QStringLiteral("preset")).toString());
+        }
+    }
+
+    // The processor looks Ghostscript up on PATH, so expose the requested
+    // executable's folder for the duration of the run.
+    const QString ghostscript =
+        parameters.value(QStringLiteral("ghostscriptExecutable")).toString().trimmed();
+    QByteArray previousPath;
+    bool pathPatched = false;
+    const auto restorePath = qScopeGuard([&] {
+        if (pathPatched) {
+            qputenv("PATH", previousPath);
+        }
+    });
+    if (!ghostscript.isEmpty()) {
+        const QFileInfo info(ghostscript);
+        if (!info.exists() || !info.isFile()) {
+            return fail(ErrorCode::FileNotFound,
+                        QStringLiteral("Ghostscript was not found"), ghostscript);
+        }
+        previousPath = qgetenv("PATH");
+        const QByteArray separator(1, static_cast<char>(QDir::listSeparator().toLatin1()));
+        qputenv("PATH", info.absolutePath().toLocal8Bit() + separator + previousPath);
+        pathPatched = true;
+    }
+
+    QString outputDirectory;
+    if (request.outputPath.trimmed().isEmpty()) {
+        outputDirectory = QFileInfo(request.inputPath).absolutePath();
+    } else {
+        const QFileInfo output(request.outputPath);
+        const bool looksLikeDirectory =
+            output.isDir() || request.outputPath.endsWith(QLatin1Char('/'))
+            || request.outputPath.endsWith(QLatin1Char('\\'));
+        outputDirectory = looksLikeDirectory ? output.absoluteFilePath()
+                                             : output.absolutePath();
+    }
+
+    BatchItem item;
+    item.id = request.jobId;
+    item.inputPath = request.inputPath;
+    item.outputPath = request.outputPath;
+    item.operationId = operationId;
+
+    const BatchScheduler::Processor processor =
+        BatchOperationProcessor::create(operationId, outputDirectory, options);
+
+    std::stop_source stop;
+    if (cancel && cancel()) {
+        stop.request_stop();
+    }
+    std::jthread watcher([&stop, cancel](std::stop_token watcherToken) {
+        while (!watcherToken.stop_requested()) {
+            if (cancel && cancel()) {
+                stop.request_stop();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+
+    const Result<QString> output = processor(item, progress, stop.get_token());
+    watcher.request_stop();
+    if (!output) {
+        return std::unexpected(output.error());
+    }
+
+    QJsonObject result;
+    result.insert(QStringLiteral("operationId"), operationId);
+    result.insert(QStringLiteral("inputPath"), request.inputPath);
+    result.insert(QStringLiteral("outputPath"), *output);
+    result.insert(QStringLiteral("outputDirectory"), outputDirectory);
+    return result;
+#endif
+}
+
 } // namespace
 
 void WorkerServer::registerHandler(const QString &operation, Handler handler)
@@ -949,6 +1091,14 @@ int WorkerServer::run(QIODevice *input, QIODevice *output, QIODevice *diagnostic
         registerHandler(QStringLiteral("ocr-searchable-pdf"),
                         [this](const Request &request, ProgressCallback progress) {
                             return ocrSearchablePdfOperation(
+                                request, std::move(progress),
+                                [this] { return isCancellationRequested(); });
+                        });
+    }
+    if (!m_handlers.contains(QStringLiteral("batch-operation"))) {
+        registerHandler(QStringLiteral("batch-operation"),
+                        [this](const Request &request, ProgressCallback progress) {
+                            return batchOperation(
                                 request, std::move(progress),
                                 [this] { return isCancellationRequested(); });
                         });
