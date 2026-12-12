@@ -97,6 +97,12 @@ Status WorkerProcess::start()
         return fail(ErrorCode::ResourceLimit,
                     QStringLiteral("Failed to apply the worker memory and process limits"), detail);
     }
+    if (!applyUiRestrictions()) {
+        const QString detail = win32ErrorMessage(GetLastError());
+        closeJob();
+        return fail(ErrorCode::General,
+                    QStringLiteral("Failed to apply the worker UI restrictions"), detail);
+    }
 #endif
 
     m_reader.clear();
@@ -449,6 +455,26 @@ bool WorkerProcess::applyJobLimits()
 #endif
 }
 
+bool WorkerProcess::applyUiRestrictions()
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle == nullptr) {
+        return false;
+    }
+    JOBOBJECT_BASIC_UI_RESTRICTIONS restrictions{};
+    restrictions.UIRestrictionsClass =
+        JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD
+        | JOB_OBJECT_UILIMIT_WRITECLIPBOARD | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
+        | JOB_OBJECT_UILIMIT_DISPLAYSETTINGS | JOB_OBJECT_UILIMIT_GLOBALATOMS
+        | JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS;
+    return SetInformationJobObject(static_cast<HANDLE>(m_jobHandle),
+                                   JobObjectBasicUIRestrictions,
+                                   &restrictions, sizeof(restrictions)) != FALSE;
+#else
+    return true;
+#endif
+}
+
 bool WorkerProcess::assignProcessToJob(QString *errorDetail)
 {
 #ifdef Q_OS_WIN
@@ -561,6 +587,24 @@ quint32 WorkerProcess::appliedActiveProcessLimit() const
         return 0;
     }
     return info.BasicLimitInformation.ActiveProcessLimit;
+#else
+    return 0;
+#endif
+}
+
+quint32 WorkerProcess::appliedUiRestrictions() const
+{
+#ifdef Q_OS_WIN
+    if (m_jobHandle == nullptr) {
+        return 0;
+    }
+    JOBOBJECT_BASIC_UI_RESTRICTIONS info{};
+    if (QueryInformationJobObject(static_cast<HANDLE>(m_jobHandle),
+                                  JobObjectBasicUIRestrictions,
+                                  &info, sizeof(info), nullptr) == FALSE) {
+        return 0;
+    }
+    return static_cast<quint32>(info.UIRestrictionsClass);
 #else
     return 0;
 #endif

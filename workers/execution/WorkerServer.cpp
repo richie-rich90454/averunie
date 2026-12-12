@@ -1110,8 +1110,10 @@ int WorkerServer::run(QIODevice *input, QIODevice *output, QIODevice *diagnostic
     for (;;) {
         const qint64 read = input->read(buffer.data(), static_cast<qint64>(buffer.size()));
         if (read < 0) {
-            logDiagnostic(diagnostics, QStringLiteral("Failed to read worker input"));
-            return 1;
+            // A closed stdin pipe surfaces as a read error from the CRT on
+            // Windows. That is an ordinary end of input, not a crash.
+            logDiagnostic(diagnostics, QStringLiteral("Worker input closed"));
+            break;
         }
         if (read == 0) {
             break;
@@ -1149,7 +1151,9 @@ int WorkerServer::run()
 #endif
 
     QFile input;
-    if (!input.open(stdin, QIODevice::ReadOnly)) {
+    // Unbuffered: a buffered read on a pipe waits for a full buffer, which
+    // would delay every request until the caller closes its end.
+    if (!input.open(stdin, QIODevice::ReadOnly | QIODevice::Unbuffered)) {
         return 2;
     }
     QFile output;

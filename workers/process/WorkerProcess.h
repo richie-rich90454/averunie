@@ -30,10 +30,19 @@ namespace averunie {
 /// shows up as a crashed/exited worker and is reported with ResourceLimit when
 /// the job's peak memory reaches the configured cap.
 ///
-/// Limits of this isolation: it does not drop privileges, restrict network
-/// access or sandbox the filesystem. Those require a restricted token, an
-/// AppContainer or a separate low-privilege account; the Job Object only bounds
-/// memory, process count and lifetime.
+/// The same job also carries JOBOBJECT_BASIC_UI_RESTRICTIONS. These are enforced
+/// by the kernel on USER objects: the worker cannot use the GUI's windows or
+/// clipboard, cannot change system parameters or display settings, cannot
+/// create global atoms or desktops and cannot shut the machine down. See
+/// appliedUiRestrictions() for the exact set.
+///
+/// Limits of this isolation: it does not sandbox the filesystem, block network
+/// access or drop privileges. The worker runs with the GUI's own token, so it
+/// can still read and write any file and reach any host the user can; the UI
+/// restrictions only keep it away from the GUI's windows, clipboard and system
+/// settings. Real isolation needs an AppContainer or a restricted token with a
+/// capability SID, plus filesystem ACLs (and a network capability set), none of
+/// which this class creates.
 class WorkerProcess : public QObject
 {
     Q_OBJECT
@@ -64,6 +73,23 @@ public:
     /// Active-process limit currently stored in the Job Object (1 means the
     /// worker cannot create children), or 0 when unavailable.
     [[nodiscard]] quint32 appliedActiveProcessLimit() const;
+
+    /// Bitmask of the Job Object UI restrictions actually applied to the worker
+    /// (JOBOBJECT_BASIC_UI_RESTRICTIONS.UIRestrictionsClass), or 0 when no job is
+    /// active or the platform has no Job Objects. The worker is launched with:
+    /// - JOB_OBJECT_UILIMIT_HANDLES: cannot use USER handles (windows, menus,
+    ///   hooks) owned by processes outside the job, so it cannot drive or
+    ///   inspect the GUI's windows.
+    /// - JOB_OBJECT_UILIMIT_READCLIPBOARD: cannot read the clipboard.
+    /// - JOB_OBJECT_UILIMIT_WRITECLIPBOARD: cannot write the clipboard.
+    /// - JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS: cannot change system-wide
+    ///   settings through SystemParametersInfo.
+    /// - JOB_OBJECT_UILIMIT_DISPLAYSETTINGS: cannot change display settings.
+    /// - JOB_OBJECT_UILIMIT_GLOBALATOMS: cannot add global atoms, so it cannot
+    ///   publish state that other processes could observe.
+    /// - JOB_OBJECT_UILIMIT_DESKTOP: cannot create or switch desktops.
+    /// - JOB_OBJECT_UILIMIT_EXITWINDOWS: cannot shut down or restart Windows.
+    [[nodiscard]] quint32 appliedUiRestrictions() const;
 
     /// True while the worker runs inside the Job Object. Always false on
     /// platforms without Job Objects.
@@ -117,6 +143,7 @@ private:
 
     bool createJob();
     bool applyJobLimits();
+    bool applyUiRestrictions();
     bool assignProcessToJob(QString *errorDetail = nullptr);
     void closeJob();
     [[nodiscard]] quint64 jobPeakMemory() const;
