@@ -2562,6 +2562,15 @@ void DocumentWorkspace::setPdfSearchIndex(int index)
 #endif
 }
 
+void DocumentWorkspace::focusSearch()
+{
+    if (m_searchField == nullptr) {
+        return;
+    }
+    m_searchField->setFocus(Qt::ShortcutFocusReason);
+    m_searchField->selectAll();
+}
+
 void DocumentWorkspace::goToPage(int pageIndex)
 {
     if (!m_hasDocument) {

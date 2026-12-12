@@ -85,6 +85,8 @@ public:
 
 public slots:
     void goToPage(int pageIndex);
+    /// Focuses the in-document search field.
+    void focusSearch();
     void nextPage();
     void previousPage();
     void zoomIn();

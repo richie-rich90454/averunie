@@ -709,6 +709,7 @@ void MainWindow::createMenus()
     QAction *zoomOutAction = goMenu->addAction(QStringLiteral("Zoom out"));
     QAction *fitWidthAction = goMenu->addAction(QStringLiteral("Fit width"));
     QAction *fitPageAction = goMenu->addAction(QStringLiteral("Fit page"));
+    QAction *findAction = goMenu->addAction(QStringLiteral("Find in document"));
     goMenu->addSeparator();
     QAction *ocrAction = goMenu->addAction(QStringLiteral("Text recognition workspace"));
     QAction *batchAction = goMenu->addAction(QStringLiteral("Batch workspace"));
@@ -721,6 +722,7 @@ void MainWindow::createMenus()
     catalog.registerAction(QStringLiteral("zoomOut"), zoomOutAction);
     catalog.registerAction(QStringLiteral("fitWidth"), fitWidthAction);
     catalog.registerAction(QStringLiteral("fitPage"), fitPageAction);
+    catalog.registerAction(QStringLiteral("search"), findAction);
     catalog.registerAction(QStringLiteral("startOcr"), ocrAction);
     catalog.registerAction(QStringLiteral("startBatch"), batchAction);
     catalog.registerAction(QStringLiteral("cancelOperation"), cancelAction);
@@ -732,6 +734,7 @@ void MainWindow::createMenus()
     connect(zoomOutAction, &QAction::triggered, m_workspace, &DocumentWorkspace::zoomOut);
     connect(fitWidthAction, &QAction::triggered, m_workspace, &DocumentWorkspace::fitWidth);
     connect(fitPageAction, &QAction::triggered, m_workspace, &DocumentWorkspace::fitPage);
+    connect(findAction, &QAction::triggered, m_workspace, &DocumentWorkspace::focusSearch);
     connect(ocrAction, &QAction::triggered, this, [this]() { showSection(Section::Ocr); });
     connect(batchAction, &QAction::triggered, this, [this]() { showSection(Section::Batch); });
     connect(cancelAction, &QAction::triggered, this, &MainWindow::cancelRunningOperation);
