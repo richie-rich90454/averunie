@@ -78,6 +78,61 @@ void writeOutput(QPDF &pdf, const QString &path)
     writer.write();
 }
 
+QVector<DocumentSnapshot> snapshotAll(const QStringList &paths)
+{
+    QVector<DocumentSnapshot> snapshots;
+    snapshots.reserve(paths.size());
+    for (const QString &path : paths) {
+        const auto snapshot = DocumentPreservation::snapshot(path);
+        if (snapshot) {
+            snapshots.append(*snapshot);
+        } else {
+            DocumentSnapshot failed;
+            failed.path = QFileInfo(path).absoluteFilePath();
+            failed.opened = false;
+            snapshots.append(failed);
+        }
+    }
+    return snapshots;
+}
+
+/// Folds several input snapshots into one, so a merge can be compared with its
+/// single output.
+DocumentSnapshot combineSnapshots(const QVector<DocumentSnapshot> &snapshots)
+{
+    DocumentSnapshot combined;
+    combined.opened = !snapshots.isEmpty();
+    combined.pageCount = 0;
+    bool metadataTaken = false;
+    for (const DocumentSnapshot &snapshot : snapshots) {
+        combined.opened = combined.opened && snapshot.opened;
+        combined.pageCount += std::max(snapshot.pageCount, 0);
+        combined.pageSizes += snapshot.pageSizes;
+        combined.pageContentHashes += snapshot.pageContentHashes;
+        combined.outlineEntryCount += snapshot.outlineEntryCount;
+        combined.linkAnnotationCount += snapshot.linkAnnotationCount;
+        combined.formFieldNames += snapshot.formFieldNames;
+        combined.annotationKeys += snapshot.annotationKeys;
+        combined.attachmentNames += snapshot.attachmentNames;
+        combined.signatureFieldNames += snapshot.signatureFieldNames;
+        if (combined.documentLanguage.isEmpty()) {
+            combined.documentLanguage = snapshot.documentLanguage;
+        }
+        if (!metadataTaken && snapshot.opened) {
+            combined.metadata = snapshot.metadata;
+            metadataTaken = true;
+        }
+        if (combined.encryption == PdfEncryptionState::Unknown) {
+            combined.encryption = snapshot.encryption;
+        }
+    }
+    if (!snapshots.isEmpty()) {
+        combined.path = snapshots.first().path;
+    }
+    return combined;
+}
+
+
 void rotatePage(PageHelper &page, int degrees)
 {
     QPDFObjectHandle dictionary = page.getObjectHandle();
@@ -256,6 +311,46 @@ Result<int> PdfOperations::pageCount(const QString &path)
 #endif
 }
 
+void PdfOperations::recordPreservation(PageOperation operation,
+                                       const QVector<DocumentSnapshot> &inputs,
+                                       const QStringList &outputs,
+                                       const QVector<int> &expectedPageCounts)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(operation);
+    Q_UNUSED(inputs);
+    Q_UNUSED(outputs);
+    Q_UNUSED(expectedPageCounts);
+#else
+    const DocumentSnapshot before = combineSnapshots(inputs);
+    for (int index = 0; index < outputs.size(); ++index) {
+        OperationPreservation report;
+        report.operation = operation;
+        for (const DocumentSnapshot &input : inputs) {
+            report.inputPaths << input.path;
+        }
+        report.outputPaths << outputs.at(index);
+
+        PreservationExpectation expectation;
+        expectation.operation = pageOperationName(operation);
+        expectation.expectedPageCount = expectedPageCounts.value(index, -1);
+
+        const auto after = DocumentPreservation::snapshot(outputs.at(index));
+        if (after) {
+            report.diff = DocumentPreservation::compare(before, *after, expectation);
+        } else {
+            report.diff.operation = expectation.operation;
+            report.diff.checked = false;
+            report.diff.findings.append(PreservationFinding{
+                QStringLiteral("Document"), PreservationState::Changed, QString(), QString(),
+                QStringLiteral("The output could not be inspected: %1")
+                    .arg(after.error().toString())});
+        }
+        m_preservationReports.append(report);
+    }
+#endif
+}
+
 Status PdfOperations::merge(const MergeRequest &request)
 {
 #ifndef AVERUNIE_HAVE_QPDF
@@ -266,6 +361,7 @@ Status PdfOperations::merge(const MergeRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         for (const QString &input : request.inputs) {
             if (!QFileInfo(input).isFile()) {
                 return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), input);
@@ -302,6 +398,12 @@ Status PdfOperations::merge(const MergeRequest &request)
         }
 
         writeOutput(output, request.outputPath);
+        const QVector<DocumentSnapshot> inputs = snapshotAll(request.inputs);
+        int expectedPages = 0;
+        for (const DocumentSnapshot &input : inputs) {
+            expectedPages += std::max(input.pageCount, 0);
+        }
+        recordPreservation(PageOperation::Merge, inputs, {request.outputPath}, {expectedPages});
         return {};
     });
 #endif
@@ -317,6 +419,7 @@ Result<QStringList> PdfOperations::split(const SplitRequest &request)
         return std::unexpected(status.error());
     }
     return guard<QStringList>([this, &request]() -> Result<QStringList> {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -335,6 +438,7 @@ Result<QStringList> PdfOperations::split(const SplitRequest &request)
 
         const QFileInfo inputInfo(request.inputPath);
         const QString baseName = inputInfo.completeBaseName();
+        const QVector<DocumentSnapshot> inputs = snapshotAll({request.inputPath});
         QStringList created;
         for (int start = 0; start < total; start += request.pagesPerFile) {
             if (m_cancelRequested.load()) {
@@ -352,6 +456,7 @@ Result<QStringList> PdfOperations::split(const SplitRequest &request)
             const QString suffix = QStringLiteral("_pages_%1-%2.pdf").arg(start + 1).arg(end);
             const QString path = uniqueOutputPath(directory, baseName, suffix);
             writeOutput(output, path);
+            recordPreservation(PageOperation::Split, inputs, {path}, {end - start});
             created.append(path);
         }
         return created;
@@ -369,6 +474,7 @@ Status PdfOperations::extract(const ExtractRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -395,6 +501,8 @@ Status PdfOperations::extract(const ExtractRequest &request)
             outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
         }
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::Extract, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {request.range.count()});
         return {};
     });
 #endif
@@ -410,6 +518,7 @@ Status PdfOperations::reorder(const ReorderRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -450,6 +559,8 @@ Status PdfOperations::reorder(const ReorderRequest &request)
             outputPages.addPage(pages.at(static_cast<std::size_t>(page - 1)), false);
         }
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::Reorder, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {total});
         return {};
     });
 #endif
@@ -465,6 +576,7 @@ Status PdfOperations::rotate(const RotateRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -498,6 +610,8 @@ Status PdfOperations::rotate(const RotateRequest &request)
             rotatePage(page, request.degrees);
         }
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::Rotate, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {total});
         return {};
     });
 #endif
@@ -513,6 +627,7 @@ Status PdfOperations::removePages(const DeleteRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -546,6 +661,8 @@ Status PdfOperations::removePages(const DeleteRequest &request)
             outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
         }
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::Delete, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {total - request.range.count()});
         return {};
     });
 #endif
@@ -561,6 +678,7 @@ Status PdfOperations::duplicate(const DuplicateRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -596,6 +714,8 @@ Status PdfOperations::duplicate(const DuplicateRequest &request)
             }
         }
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::Duplicate, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {total + request.range.count() * request.copies});
         return {};
     });
 #endif
@@ -611,6 +731,7 @@ Status PdfOperations::insertBlank(const InsertBlankRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -666,6 +787,9 @@ Status PdfOperations::insertBlank(const InsertBlankRequest &request)
         }
 
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::InsertBlank, snapshotAll({request.inputPath}),
+                           {request.outputPath},
+                           {total + static_cast<int>(request.beforePages.size()) * request.count});
         return {};
     });
 #endif
@@ -681,6 +805,7 @@ Status PdfOperations::reverse(const ReverseRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -722,6 +847,8 @@ Status PdfOperations::reverse(const ReverseRequest &request)
             outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
         }
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::Reverse, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {total});
         return {};
     });
 #endif
@@ -737,6 +864,7 @@ Status PdfOperations::crop(const CropRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -770,6 +898,8 @@ Status PdfOperations::crop(const CropRequest &request)
             cropPage(page, request.margins);
         }
         writeOutput(output, request.outputPath);
+        recordPreservation(PageOperation::Crop, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {total});
         return {};
     });
 #endif
@@ -785,6 +915,7 @@ Status PdfOperations::setPageLabels(const SetPageLabelsRequest &request)
         return status;
     }
     return guard<void>([this, &request]() -> Status {
+        m_preservationReports.clear();
         if (!QFileInfo(request.inputPath).isFile()) {
             return fail(ErrorCode::FileNotFound, QStringLiteral("Input file not found"), request.inputPath);
         }
@@ -816,6 +947,8 @@ Status PdfOperations::setPageLabels(const SetPageLabelsRequest &request)
             return canceled();
         }
         writeOutput(source, request.outputPath);
+        recordPreservation(PageOperation::PageLabels, snapshotAll({request.inputPath}),
+                           {request.outputPath}, {total});
 
         // Reopen the written file instead of trusting the writer.
         QPDF check;

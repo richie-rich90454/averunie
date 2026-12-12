@@ -1,5 +1,6 @@
 #include "DocumentPreservation.h"
 
+#include <QCryptographicHash>
 #include <QFileInfo>
 #include <QHash>
 #include <QSet>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #ifdef AVERUNIE_HAVE_QPDF
+#include <qpdf/Buffer.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
@@ -46,7 +48,8 @@ QHash<QString, int> nameCounts(const QStringList &names)
 
 void compareNameLists(const QString &item, const QStringList &before, const QStringList &after,
                       PreservationDiff &diff, const QString &lostExplanation,
-                      const QString &addedExplanation)
+                      const QString &addedExplanation,
+                      PreservationState additionState = PreservationState::Changed)
 {
     const QHash<QString, int> beforeCounts = nameCounts(before);
     const QHash<QString, int> afterCounts = nameCounts(after);
@@ -75,7 +78,7 @@ void compareNameLists(const QString &item, const QStringList &before, const QStr
         } else if (newCount > oldCount) {
             anyDifference = true;
             diff.findings.append(PreservationFinding{item,
-                                                     PreservationState::Changed,
+                                                     additionState,
                                                      QString::number(oldCount),
                                                      QString::number(newCount),
                                                      addedExplanation.arg(key)});
@@ -123,6 +126,38 @@ QSizeF pageSize(QPDFObjectHandle page)
     const double y1 = box.getArrayItem(3).getNumericValue();
     return QSizeF(qAbs(x1 - x0), qAbs(y1 - y0));
 }
+
+/// Decoded /Contents bytes of one page, hashed. Recompression keeps the
+/// decoded stream identical, so an equal hash proves the page body survived.
+QByteArray pageContentHash(QPDFObjectHandle page)
+{
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    const auto add = [&hash](QPDFObjectHandle stream) {
+        if (!stream.isStream()) {
+            return;
+        }
+        const std::shared_ptr<Buffer> buffer = stream.getStreamData();
+        if (!buffer) {
+            return;
+        }
+        hash.addData(QByteArrayView(reinterpret_cast<const char *>(buffer->getBuffer()),
+                                    static_cast<qsizetype>(buffer->getSize())));
+    };
+    try {
+        const QPDFObjectHandle contents = page.getKey("/Contents");
+        if (contents.isArray()) {
+            for (int index = 0; index < contents.getArrayNItems(); ++index) {
+                add(contents.getArrayItem(index));
+            }
+        } else {
+            add(contents);
+        }
+    } catch (const std::exception &) {
+        return {};
+    }
+    return hash.result();
+}
+
 
 int countOutlineItems(QPDFObjectHandle first, int depth)
 {
@@ -255,6 +290,8 @@ QString preservationStateName(PreservationState state)
         return QStringLiteral("Preserved");
     case PreservationState::Changed:
         return QStringLiteral("Changed");
+    case PreservationState::Expected:
+        return QStringLiteral("Expected");
     case PreservationState::Lost:
         return QStringLiteral("Lost");
     }
@@ -285,6 +322,11 @@ bool PreservationDiff::hasLosses() const
     return count(PreservationState::Lost) > 0;
 }
 
+bool PreservationDiff::hasUnexpectedLosses() const
+{
+    return hasLosses();
+}
+
 bool PreservationDiff::pagesLost() const
 {
     return std::any_of(findings.cbegin(), findings.cend(), [](const PreservationFinding &finding) {
@@ -312,11 +354,81 @@ QStringList PreservationDiff::problems() const
 {
     QStringList lines;
     for (const PreservationFinding &finding : findings) {
-        if (finding.state != PreservationState::Preserved) {
+        if (finding.state != PreservationState::Preserved
+            && finding.state != PreservationState::Expected) {
             lines << finding.summaryLine();
         }
     }
     return lines;
+}
+
+QStringList PreservationDiff::warnings() const
+{
+    QStringList lines;
+    if (!checked) {
+        lines << QStringLiteral("Preservation was not checked: one of the documents could not be opened.");
+        return lines;
+    }
+    for (const PreservationFinding &finding : findings) {
+        if (finding.state == PreservationState::Lost) {
+            lines << finding.summaryLine();
+        }
+    }
+    return lines;
+}
+
+PreservationSummary PreservationDiff::summaryStruct() const
+{
+    PreservationSummary summary;
+    summary.checked = checked;
+    summary.operation = operation;
+    summary.pagesBefore = pagesBefore;
+    summary.pagesAfter = pagesAfter;
+    summary.preserved = count(PreservationState::Preserved);
+    summary.changed = count(PreservationState::Changed);
+    summary.expected = count(PreservationState::Expected);
+    summary.lost = count(PreservationState::Lost);
+    for (const PreservationFinding &finding : findings) {
+        switch (finding.state) {
+        case PreservationState::Preserved:
+            break;
+        case PreservationState::Changed:
+            summary.changedItems << finding.item;
+            break;
+        case PreservationState::Expected:
+            if (finding.item == QLatin1String("Pages")) {
+                summary.pagesExpected = true;
+            }
+            break;
+        case PreservationState::Lost:
+            summary.lostItems << finding.item;
+            if (finding.item == QLatin1String("Pages")) {
+                summary.pagesLost = true;
+            }
+            break;
+        }
+    }
+    summary.warnings = warnings();
+
+    const QString operationText = operation.isEmpty()
+        ? QStringLiteral("Document")
+        : operation;
+    summary.headline = QStringLiteral("%1: %2 preserved, %3 changed, %4 expected, %5 lost.")
+                           .arg(operationText)
+                           .arg(summary.preserved)
+                           .arg(summary.changed)
+                           .arg(summary.expected)
+                           .arg(summary.lost);
+    summary.lines << summary.headline;
+    for (const PreservationFinding &finding : findings) {
+        if (finding.state != PreservationState::Preserved) {
+            summary.lines << finding.summaryLine();
+        }
+    }
+    if (summary.warnings.isEmpty() && checked) {
+        summary.lines << QStringLiteral("No unexpected losses.");
+    }
+    return summary;
 }
 
 QString PreservationDiff::summary() const
@@ -324,12 +436,14 @@ QString PreservationDiff::summary() const
     if (!checked) {
         return QStringLiteral("Preservation: not checked.");
     }
+    const PreservationSummary structured = summaryStruct();
     QStringList parts;
-    parts << QStringLiteral("Preservation: %1 changed, %2 lost.")
-                 .arg(count(PreservationState::Changed))
-                 .arg(count(PreservationState::Lost));
+    parts << QStringLiteral("Preservation: %1 changed, %2 expected, %3 lost.")
+                 .arg(structured.changed)
+                 .arg(structured.expected)
+                 .arg(structured.lost);
     parts += problems();
-    if (!hasChanges()) {
+    if (!hasChanges() && structured.expected == 0) {
         parts << QStringLiteral("All inspected items were preserved.");
     }
     return parts.join(QLatin1Char(' '));
@@ -349,7 +463,8 @@ QString DocumentPreservation::unavailableReason()
     return QStringLiteral("This build was compiled without qpdf, so document preservation cannot be inspected.");
 }
 
-Result<DocumentSnapshot> DocumentPreservation::snapshot(const QString &path, const QString &password)
+Result<DocumentSnapshot> DocumentPreservation::snapshot(const QString &path, const QString &password,
+                                                      const SnapshotOptions &options)
 {
     if (path.trimmed().isEmpty()) {
         return fail(QStringLiteral("No PDF"), QStringLiteral("Choose a PDF to inspect."));
@@ -360,6 +475,7 @@ Result<DocumentSnapshot> DocumentPreservation::snapshot(const QString &path, con
 
 #ifndef AVERUNIE_HAVE_QPDF
     Q_UNUSED(password);
+    Q_UNUSED(options);
     return fail(ErrorCode::ExternalToolUnavailable,
                 QStringLiteral("Preservation inspection is not available"),
                 unavailableReason());
@@ -396,6 +512,9 @@ Result<DocumentSnapshot> DocumentPreservation::snapshot(const QString &path, con
         for (int index = 0; index < snapshot.pageCount; ++index) {
             const QPDFObjectHandle page = allPages[static_cast<std::size_t>(index)].getObjectHandle();
             snapshot.pageSizes.append(pageSize(page));
+            if (options.includePageContent) {
+                snapshot.pageContentHashes.append(pageContentHash(page));
+            }
             collectAnnotations(page, index, snapshot.linkAnnotationCount,
                                snapshot.annotationKeys);
         }
@@ -420,7 +539,17 @@ Result<DocumentSnapshot> DocumentPreservation::snapshot(const QString &path, con
 PreservationDiff DocumentPreservation::compare(const DocumentSnapshot &before,
                                                const DocumentSnapshot &after)
 {
+    return compare(before, after, PreservationExpectation{});
+}
+
+PreservationDiff DocumentPreservation::compare(const DocumentSnapshot &before,
+                                               const DocumentSnapshot &after,
+                                               const PreservationExpectation &expectation)
+{
     PreservationDiff diff;
+    diff.operation = expectation.operation;
+    diff.pagesBefore = before.pageCount;
+    diff.pagesAfter = after.pageCount;
     diff.checked = before.opened && after.opened;
     if (!diff.checked) {
         diff.findings.append(PreservationFinding{QStringLiteral("Document"),
@@ -437,6 +566,22 @@ PreservationDiff DocumentPreservation::compare(const DocumentSnapshot &before,
                                                  QString::number(before.pageCount),
                                                  QString::number(after.pageCount),
                                                  QString()});
+    } else if (expectation.expectedPageCount >= 0
+               && after.pageCount == expectation.expectedPageCount) {
+        const int difference = after.pageCount - before.pageCount;
+        const QString operationText = expectation.operation.isEmpty()
+            ? QStringLiteral("page operation")
+            : expectation.operation;
+        diff.findings.append(PreservationFinding{
+            QStringLiteral("Pages"), PreservationState::Expected,
+            QString::number(before.pageCount), QString::number(after.pageCount),
+            difference < 0
+                ? QStringLiteral("%1 page(s) were removed by the %2 as requested.")
+                      .arg(-difference)
+                      .arg(operationText)
+                : QStringLiteral("%1 page(s) were added by the %2 as requested.")
+                      .arg(difference)
+                      .arg(operationText)});
     } else if (after.pageCount < before.pageCount) {
         diff.findings.append(PreservationFinding{
             QStringLiteral("Pages"), PreservationState::Lost,
@@ -472,6 +617,36 @@ PreservationDiff DocumentPreservation::compare(const DocumentSnapshot &before,
                                                  QStringLiteral("%1 page(s)").arg(commonPages),
                                                  QStringLiteral("%1 page(s)").arg(commonPages),
                                                  QString()});
+    }
+
+    if (expectation.checkPageContent) {
+        const bool comparable = before.pageContentHashes.size() == before.pageCount
+            && after.pageContentHashes.size() == after.pageCount
+            && before.pageContentHashes.size() == after.pageContentHashes.size();
+        if (!comparable) {
+            diff.findings.append(PreservationFinding{
+                QStringLiteral("Page content"), PreservationState::Changed,
+                QString::number(before.pageContentHashes.size()),
+                QString::number(after.pageContentHashes.size()),
+                QStringLiteral("The page content could not be compared because the page counts differ or content hashing was unavailable.")});
+        } else {
+            bool contentDiffers = false;
+            for (int index = 0; index < before.pageContentHashes.size(); ++index) {
+                if (before.pageContentHashes.at(index) != after.pageContentHashes.at(index)) {
+                    contentDiffers = true;
+                    diff.findings.append(PreservationFinding{
+                        QStringLiteral("Page %1 content").arg(index + 1),
+                        PreservationState::Changed, QString(), QString(),
+                        QStringLiteral("The decoded page content changed.")});
+                }
+            }
+            if (!contentDiffers) {
+                diff.findings.append(PreservationFinding{
+                    QStringLiteral("Page content"), PreservationState::Preserved,
+                    QStringLiteral("%1 page(s)").arg(before.pageCount),
+                    QStringLiteral("%1 page(s)").arg(after.pageCount), QString()});
+            }
+        }
     }
 
     if (before.outlineEntryCount == after.outlineEntryCount) {
@@ -524,7 +699,11 @@ PreservationDiff DocumentPreservation::compare(const DocumentSnapshot &before,
 
     compareNameLists(QStringLiteral("Annotations"), before.annotationKeys, after.annotationKeys,
                      diff, QStringLiteral("The annotation \"%1\" is missing from the output."),
-                     QStringLiteral("The output has an additional annotation \"%1\"."));
+                     expectation.expectAnnotationAdditions
+                         ? QStringLiteral("The annotation \"%1\" was added by the operation.")
+                         : QStringLiteral("The output has an additional annotation \"%1\"."),
+                     expectation.expectAnnotationAdditions ? PreservationState::Expected
+                                                           : PreservationState::Changed);
 
     compareNameLists(QStringLiteral("Attachments"), before.attachmentNames, after.attachmentNames,
                      diff, QStringLiteral("The attachment \"%1\" is missing from the output."),
