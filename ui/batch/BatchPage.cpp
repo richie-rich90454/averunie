@@ -14,6 +14,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -21,6 +22,8 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QSaveFile>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QStandardItemModel>
 #include <QTableView>
@@ -260,6 +263,41 @@ void BatchPage::buildUi()
     sourceRow->addWidget(m_concurrencySpin);
     layout->addLayout(sourceRow);
 
+    auto *resourceRow = new QHBoxLayout();
+    m_memorySpin = new QSpinBox(this);
+    m_memorySpin->setRange(0, 65536);
+    m_memorySpin->setSuffix(tr(" MB"));
+    m_memorySpin->setSpecialValueText(tr("Unlimited"));
+    m_memorySpin->setValue(m_scheduler->memoryBudgetMb());
+    m_memorySpin->setToolTip(
+        tr("Advisory budget for the declared memory estimates of running jobs."));
+    m_memorySpin->setAccessibleName(tr("Memory budget"));
+    m_dpiSpin = new QSpinBox(this);
+    m_dpiSpin->setRange(72, 600);
+    m_dpiSpin->setSuffix(tr(" DPI"));
+    m_dpiSpin->setValue(m_scheduler->maxRenderDpi());
+    m_dpiSpin->setToolTip(tr("Maximum resolution used to render PDF pages."));
+    m_dpiSpin->setAccessibleName(tr("Maximum render resolution"));
+    m_timeoutSpin = new QSpinBox(this);
+    m_timeoutSpin->setRange(0, 86400);
+    m_timeoutSpin->setSuffix(tr(" s"));
+    m_timeoutSpin->setSpecialValueText(tr("No limit"));
+    m_timeoutSpin->setValue(m_scheduler->itemTimeoutMs() / 1000);
+    m_timeoutSpin->setToolTip(
+        tr("Maximum processing time per item before it is cancelled and marked failed."));
+    m_timeoutSpin->setAccessibleName(tr("Maximum processing time"));
+
+    resourceRow->addWidget(new QLabel(tr("Memory budget"), this));
+    resourceRow->addWidget(m_memorySpin);
+    resourceRow->addSpacing(8);
+    resourceRow->addWidget(new QLabel(tr("Render DPI"), this));
+    resourceRow->addWidget(m_dpiSpin);
+    resourceRow->addSpacing(8);
+    resourceRow->addWidget(new QLabel(tr("Time limit"), this));
+    resourceRow->addWidget(m_timeoutSpin);
+    resourceRow->addStretch(1);
+    layout->addLayout(resourceRow);
+
     auto *controlRow = new QHBoxLayout();
     m_startButton = new QPushButton(tr("Start"), this);
     m_pauseButton = new QPushButton(tr("Pause"), this);
@@ -333,6 +371,12 @@ void BatchPage::buildUi()
     });
     connect(m_concurrencySpin, &QSpinBox::valueChanged, m_scheduler,
             &BatchScheduler::setConcurrency);
+    connect(m_memorySpin, &QSpinBox::valueChanged, m_scheduler,
+            &BatchScheduler::setMemoryBudgetMb);
+    connect(m_dpiSpin, &QSpinBox::valueChanged, m_scheduler,
+            &BatchScheduler::setMaxRenderDpi);
+    connect(m_timeoutSpin, &QSpinBox::valueChanged, m_scheduler,
+            [this](int seconds) { m_scheduler->setItemTimeoutMs(seconds * 1000); });
     connect(m_operationCombo, &QComboBox::currentIndexChanged, this,
             [this](int) { updateOperationDetails(); });
     connect(m_startButton, &QPushButton::clicked, this, [this] {
@@ -389,9 +433,13 @@ void BatchPage::buildUi()
         if (QFileInfo(path).suffix().isEmpty()) {
             path += QStringLiteral(".json");
         }
-        const Status status = m_queue->save(path);
-        if (!status) {
-            QMessageBox::warning(this, tr("Save queue"), status.error().toString());
+        QSaveFile file(path);
+        const QByteArray data =
+            QJsonDocument(queueJsonWithLimits()).toJson(QJsonDocument::Indented);
+        if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size()
+            || !file.commit()) {
+            QMessageBox::warning(this, tr("Save queue"),
+                                 tr("Could not write %1: %2").arg(path, file.errorString()));
         }
     });
     connect(m_loadQueueButton, &QPushButton::clicked, this, [this] {
@@ -402,9 +450,20 @@ void BatchPage::buildUi()
         if (path.isEmpty()) {
             return;
         }
-        const Status status = m_queue->load(path);
-        if (!status) {
-            QMessageBox::warning(this, tr("Load queue"), status.error().toString());
+        QFile file(path);
+        QJsonParseError error;
+        if (!file.open(QIODevice::ReadOnly)) {
+            QMessageBox::warning(this, tr("Load queue"), file.errorString());
+            return;
+        }
+        const QJsonDocument document = QJsonDocument::fromJson(file.readAll(), &error);
+        if (error.error != QJsonParseError::NoError || !document.isObject()) {
+            QMessageBox::warning(this, tr("Load queue"),
+                                 tr("Invalid queue file: %1").arg(error.errorString()));
+            return;
+        }
+        if (!applyQueueJson(document.object())) {
+            QMessageBox::warning(this, tr("Load queue"), tr("The queue could not be loaded."));
         }
         updateOverallProgress();
         updateActionState();
@@ -545,18 +604,52 @@ QString BatchPage::outputDirectory() const
     return m_outputEdit->text().trimmed();
 }
 
+void BatchPage::syncLimitControls()
+{
+    const BatchResourceLimits limits = m_scheduler->resourceLimits();
+    const QSignalBlocker concurrencyBlocker(m_concurrencySpin);
+    const QSignalBlocker memoryBlocker(m_memorySpin);
+    const QSignalBlocker dpiBlocker(m_dpiSpin);
+    const QSignalBlocker timeoutBlocker(m_timeoutSpin);
+    m_concurrencySpin->setValue(limits.concurrency);
+    m_memorySpin->setValue(limits.memoryBudgetMb);
+    m_dpiSpin->setValue(limits.maxRenderDpi);
+    m_timeoutSpin->setValue(limits.itemTimeoutMs / 1000);
+}
+
+QJsonObject BatchPage::queueJsonWithLimits() const
+{
+    QJsonObject object = m_queue->toJson();
+    object.insert(QStringLiteral("resourceLimits"), m_scheduler->resourceLimits().toJson());
+    return object;
+}
+
+bool BatchPage::applyQueueJson(const QJsonObject &object)
+{
+    const QJsonValue limitsValue = object.value(QStringLiteral("resourceLimits"));
+    if (limitsValue.isObject()) {
+        m_scheduler->applyResourceLimits(
+            BatchResourceLimits::fromJson(limitsValue.toObject()));
+        syncLimitControls();
+    }
+    m_queue->fromJson(object);
+    return true;
+}
+
 void BatchPage::ensureProcessor()
 {
     if (m_processorOverride) {
         return;
     }
     const QString output = outputDirectory();
+    const int renderDpi = m_scheduler->maxRenderDpi();
     m_scheduler->setProcessor(trackPartialOutputs(
-        [output, workerOcr = m_workerOcr](BatchItem &item,
+        [output, renderDpi, workerOcr = m_workerOcr](BatchItem &item,
                                           BatchScheduler::ProgressCallback progress,
                                           std::stop_token token) -> Result<QString> {
             BatchOperationProcessor::Options options;
             options.workerOcr = workerOcr;
+            options.renderDpi = renderDpi;
             const BatchScheduler::Processor processor =
                 BatchOperationProcessor::create(item.operationId, output, options);
             return processor(item, progress, token);
@@ -625,15 +718,30 @@ void BatchPage::addDirectory(const QString &path)
 bool BatchPage::saveReport(const QString &path)
 {
     const BatchReport report = BatchReport::aggregate(m_queue->items());
+    const BatchResourceLimits limits = m_scheduler->resourceLimits();
     QByteArray bytes;
     if (QFileInfo(path).suffix().compare(QStringLiteral("json"), Qt::CaseInsensitive) == 0) {
         QJsonObject object = report.toJson();
+        object.insert(QStringLiteral("resourceLimits"), limits.toJson());
         if (m_lastRecovery) {
             object.insert(QStringLiteral("recovery"), recoveryReportJson(*m_lastRecovery));
         }
         bytes = QJsonDocument(object).toJson(QJsonDocument::Indented);
     } else {
         QString markdown = report.toMarkdown();
+        markdown += QStringLiteral("\n## Resource limits\n\n");
+        markdown += QStringLiteral("| Limit | Value |\n");
+        markdown += QStringLiteral("| --- | --- |\n");
+        markdown += QStringLiteral("| Concurrent jobs | %1 |\n").arg(limits.concurrency);
+        markdown += QStringLiteral("| Memory budget | %1 |\n")
+                        .arg(limits.memoryBudgetMb > 0
+                                 ? QStringLiteral("%1 MB").arg(limits.memoryBudgetMb)
+                                 : QStringLiteral("Unlimited"));
+        markdown += QStringLiteral("| Render DPI cap | %1 |\n").arg(limits.maxRenderDpi);
+        markdown += QStringLiteral("| Time limit | %1 |\n")
+                        .arg(limits.itemTimeoutMs > 0
+                                 ? QStringLiteral("%1 s").arg(limits.itemTimeoutMs / 1000)
+                                 : QStringLiteral("No limit"));
         if (m_lastRecovery) {
             markdown += QStringLiteral("\n") + recoveryReportMarkdown(*m_lastRecovery);
         }

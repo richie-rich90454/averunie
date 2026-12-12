@@ -70,6 +70,9 @@ private:
     void updateActionState();
     void updateItemDetails();
     void ensureProcessor();
+    void syncLimitControls();
+    [[nodiscard]] QJsonObject queueJsonWithLimits() const;
+    bool applyQueueJson(const QJsonObject &object);
     [[nodiscard]] QString currentOperationId() const;
     [[nodiscard]] QString outputDirectory() const;
 
@@ -112,6 +115,9 @@ private:
     QLabel *m_operationInfoLabel = nullptr;
     QLineEdit *m_outputEdit = nullptr;
     QSpinBox *m_concurrencySpin = nullptr;
+    QSpinBox *m_memorySpin = nullptr;
+    QSpinBox *m_dpiSpin = nullptr;
+    QSpinBox *m_timeoutSpin = nullptr;
     QProgressBar *m_overallProgress = nullptr;
     QLabel *m_overallLabel = nullptr;
     QPlainTextEdit *m_detailsView = nullptr;
