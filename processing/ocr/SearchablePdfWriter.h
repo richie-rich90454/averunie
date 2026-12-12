@@ -97,13 +97,21 @@ public:
     /// InvalidDocument error for empty input.
     static Result<SearchablePdfResult> write(const QString &outputPath,
                                              const QVector<PageInput> &pages,
-                                             const Options &options = Options());
+                                             const Options &options);
+    /// Same, with the default options. A separate overload is used instead of a
+    /// default argument because GCC rejects a braced default for a nested type
+    /// with default member initializers inside its own enclosing class.
+    static Result<SearchablePdfResult> write(const QString &outputPath,
+                                             const QVector<PageInput> &pages);
 
     /// Convenience overload for a single page.
     static Result<SearchablePdfResult> write(const QString &outputPath,
                                              const QImage &pageImage,
                                              const OcrPageResult &ocrPage,
-                                             const Options &options = Options());
+                                             const Options &options);
+    static Result<SearchablePdfResult> write(const QString &outputPath,
+                                             const QImage &pageImage,
+                                             const OcrPageResult &ocrPage);
 };
 
 } // namespace averunie

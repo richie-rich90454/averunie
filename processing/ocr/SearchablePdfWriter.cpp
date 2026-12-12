@@ -985,4 +985,17 @@ Result<SearchablePdfResult> SearchablePdfWriter::write(const QString &outputPath
     return write(outputPath, QVector<PageInput>{PageInput{pageImage, ocrPage}}, options);
 }
 
+Result<SearchablePdfResult> SearchablePdfWriter::write(const QString &outputPath,
+                                                       const QVector<PageInput> &pages)
+{
+    return write(outputPath, pages, Options{});
+}
+
+Result<SearchablePdfResult> SearchablePdfWriter::write(const QString &outputPath,
+                                                       const QImage &pageImage,
+                                                       const OcrPageResult &ocrPage)
+{
+    return write(outputPath, pageImage, ocrPage, Options{});
+}
+
 } // namespace averunie
