@@ -9,35 +9,34 @@ marked as such.
 ## Method and environment
 
 - Repository: `C:\Users\rjian\Desktop\averunie`, Windows 11 x64, git checkout at
-  `3ee1bd7` ("feat(pdf): verify preservation across operations and annotation
-  writing"). This audit covers the committed HEAD; the working tree was clean
+  `206de17` ("test(ocr): skip layout recognition under the offscreen
+  platform"). This audit covers the committed HEAD; the working tree was clean
   at audit time. This audit owns only this document; it did not modify source
-  or `CMakeLists.txt`. It re-read the diffs of `ffc4055` (heading, table-header,
-  and link-description persistence), `2127cad` (expected page changes in
-  preservation diffs), and `3ee1bd7` (preservation across writers), and
-  verified the claims below against the code and tests. It did not rebuild or
-  re-run the suite at this HEAD.
+  or `CMakeLists.txt`. It re-read the diffs of the four commits after the
+  previous audit: `bc7e286` (page operations preserve catalog structure and
+  report preservation losses in the UI), `d363617` (OCR layout metrics and
+  honest skips), `56eeeb4` (thumbnail-cache GUI test), and `206de17` (offscreen
+  skip), and verified the claims below against the code and tests. It did not
+  rebuild or re-run the suite at this HEAD.
 - Toolchain: MSVC 14.50 (Visual Studio 18 Community, `cl.exe`), Ninja, CMake
   4.x, Qt 6.12.1 (`msvc2022_64`) from `.deps/Qt`. PLAN names MSVC 2022 / v143;
   the installed toolset is newer, but it is still one MSVC toolchain (no
   MinGW/MSVC mixing).
 - **A Debug build tree exists at `build/final`** (Qt shared, ONNX off,
   `CMAKE_BUILD_TYPE=Debug`). Its cache was configured on 2026-12-12 10:06, but
-  Ninja regenerated the test file at 11:43:36 at this HEAD; `ctest -N` reads 64
+  Ninja regenerated the test file at 12:35:33 at this HEAD; `ctest -N` reads 65
   registered tests from it (see the registration line below). This audit did
   not re-run the suite. The local suite result reported for the change set
-  that closed these items is **64/64 passed**. Registration grew by one
-  executable (see below). The earlier local run required
-  `TESSDATA_PREFIX=models/tesseract`: without it,
-  `averunie_ocr_layout_pipeline_test` fails because Tesseract cannot load
-  `eng`/`osd` data (it calls `engine.isAvailable()` but does not skip when the
-  language data is missing), while the other OCR tests skip or locate their
-  data differently. The ONNX Runtime session suite is Release-only and is not
-  part of this count.
+  that closed these items is **65/65 passed**. Registration grew by one
+  executable (see below). `averunie_ocr_layout_pipeline_test` now skips when
+  Tesseract language data or a font is unavailable, and under the offscreen
+  platform (`d363617`, `206de17`), so `TESSDATA_PREFIX` is no longer required
+  for it to pass; it finds `models/tesseract` itself when present. The ONNX
+  Runtime session suite is Release-only and is not part of this count.
 - The hosted GitHub Actions workflows for Windows, Linux, and macOS all
-  completed successfully at this HEAD (queried with `gh run list`):
-  Windows run `48927182716` (7m55s), macOS run `48927182652` (3m20s), Linux
-  run `48927182604` (4m36s), all `push` on `main` for `3ee1bd7`. The hosted jobs
+  completed successfully at this HEAD (queried with `gh run list`/`gh run
+  view`): Windows run `48931934207` (7m43s), macOS run `48931934191` (5m32s),
+  Linux run `48931934212` (5m06s), all `success` on `206de17`. The hosted jobs
   install Qt but not the vcpkg engines, so engine-dependent tests take their
   "engine unavailable" paths there; a CI pass does not by itself validate
   Tesseract or ONNX behavior.
@@ -55,17 +54,16 @@ marked as such.
   bundled at `models/onnx/default` (PaddleOCR PP-OCRv5 mobile recognition,
   Apache-2.0, `model.onnx` 16.5 MB, `charset.txt`, `model.json`, `LICENSE`).
   The real session adapter and `averunie_onnx_session_test` are Release-only.
-- **Test registration at HEAD: 64 CTest entries** (the Debug build tree's
-  `CTestTestfile.cmake`, regenerated 11:43:36): 50 unit tests in
+- **Test registration at HEAD: 65 CTest entries** (the Debug build tree's
+  `CTestTestfile.cmake`, regenerated 12:35:33): 50 unit tests in
   `tests/CMakeLists.txt` (including the print-pipeline test when Qt PrintSupport
   is found), 2 integration tests, 2 regression tests, 1 OCR evaluation test, and
-  9 Qt Test GUI suites (`tests/gui/CMakeLists.txt`: MainWindow, ThemeManager,
+  10 Qt Test GUI suites (`tests/gui/CMakeLists.txt`: MainWindow, ThemeManager,
   AccessibilitySmoke, HighContrastTheme, SpreadView, SecurityTools, PDF
-  workspace, Rotation, SignaturesPanel). `3ee1bd7` registered one new executable,
-  `averunie_preservation_across_writers_test` (12 cases), and `ffc4055` added
-  three cases to the existing `averunie_pdf_remediation_writer_test` (now 11
-  cases), so the entry count grew from 63 to 64. The reported local run is
-  **64 passed** (section "Verified test run"); this audit did not re-run it. The
+  workspace, Rotation, SignaturesPanel, ThumbnailCache). `56eeeb4` registered
+  one new executable, `averunie_gui_thumbnail_cache_test` (4 cases), so the
+  entry count grew from 64 to 65. The reported local run is **65 passed**
+  (section "Verified test run"); this audit did not re-run it. The
   ONNX Runtime session suite is Release-only, so it is not part of the Debug
   count.
 - Portable package: `dist/Averunie-x64-portable` and its ZIP (78.1 MB; 74.5 MiB), rebuilt
@@ -111,7 +109,7 @@ part is code work and which part is an environment limit.
 | C++23, Qt 6 Widgets, CMake, Ninja, MSVC x64 | Implemented | `CMakeLists.txt` (`CXX_STANDARD 23`, `cmake_minimum_required 3.28`), `CMakePresets.json`, `cmake/CompilerOptions.cmake`. | Toolset is MSVC 14.50/VS 18, not the v143 toolset named by PLAN. |
 | Qt modules: Core, Gui, Widgets, PDF, PDF Widgets, PrintSupport, Svg, Test; exclude Quick/QML/WebEngine/Network/SQL | Implemented (source) | Only allowed modules appear in target link lines; no excluded module is referenced in first-party code. | Qt Network is still deployed in the portable package (see section 1); no QML/Quick/WebEngine/SQL is present. |
 | Stack: Qt PDF rendering; qpdf manipulation; Tesseract primary OCR; ONNX secondary OCR; Leptonica image processing; Minizip-ng; QXmlStreamReader; QPdfWriter; SQLite C API | Implemented (with limits) | Qt PDF (`QPdfDocument/QPdfView/QPdfSearchModel/QPdfPageNavigator`), qpdf across `pdf/`, Tesseract in `processing/ocr/OcrEngine.cpp`, ONNX in `processing/ocr/OnnxOcrProvider.cpp` (linked in Release), Minizip-ng in `formats/archive`, `SecureXmlReader` over `QXmlStreamReader`, `QPdfWriter` in `DocumentExporter`, SQLite C API in `storage/database`. | ONNX is Release-only (Debug registry assertion, see the environment section). Leptonica is included by `OcrEngine.cpp` but no `pix*` API is used; preprocessing is QImage-only (`ImagePreprocessor`). |
-| GoogleTest, Qt Test, Google Benchmark | Implemented | GoogleTest 1.15 vendored at `third_party/googletest`; nine Qt Test GUI suites; `tests/performance/CMakeLists.txt` adds `averunie_google_benchmarks` from `GoogleBenchmarkMain.cpp` when `find_package(benchmark CONFIG QUIET)` succeeds. | Benchmarks are opt-in (`AVERUNIE_BUILD_BENCHMARKS`, default OFF) and their coverage is still narrow (see section 15). |
+| GoogleTest, Qt Test, Google Benchmark | Implemented | GoogleTest 1.15 vendored at `third_party/googletest`; ten Qt Test GUI suites; `tests/performance/CMakeLists.txt` adds `averunie_google_benchmarks` from `GoogleBenchmarkMain.cpp` when `find_package(benchmark CONFIG QUIET)` succeeds. | Benchmarks are opt-in (`AVERUNIE_BUILD_BENCHMARKS`, default OFF) and their coverage is still narrow (see section 15). |
 | No Rust/Go/Java/C#/Python/JS runtime in the application | Implemented | All first-party code is C/C++; tests declare `LANGUAGES C CXX`. | None found. |
 | One compiler toolchain per platform | Implemented | Single MSVC toolchain; vendored and vcpkg dependencies are MSVC-built. | None observed on Windows. |
 | C++ requirements: RAII, `std::expected`, `std::span`, `std::string_view`, `std::filesystem`, `std::stop_token`, logic separated from widgets | Partially implemented | `Result<T>` is `std::expected` (`core/errors/Result.h`); `std::stop_token` is used across the processing/worker code; engines and the domain layer are widget-free. | `std::span`, `std::string_view`, and `std::filesystem` are used only sporadically. The checklist is followed where it matters, not uniformly. |
@@ -123,13 +121,13 @@ part is code work and which part is an environment limit.
 | Qt 6.12.1 LTS baseline; no automatic upgrades | Implemented | `find_package(Qt6 6.12 REQUIRED ...)`; installed tree is 6.12.1. | Exact patch is not pinned beyond the 6.12 minor; PLAN allows later patches after regression testing. |
 | Widget architecture: QMainWindow, QSplitter, QStackedWidget, model/view, no widget-per-row | Implemented | `ui/shell/MainWindow` (QMainWindow, navigation rail, page stack, document `QTabBar`), `ui/workspace/DocumentWorkspace` (QSplitter, inspector tabs), table views for batch/findings. | None found. |
 | Normal QPainter rendering, no custom GPU | Implemented | `PdfSpreadView`/`DocumentWorkspace` use Qt widgets and QPainter. | None found. |
-| PDF rendering lazy and page-oriented | Partially implemented | `QPdfView` renders lazily; thumbnails render one at a time on a zero-delay timer into a dedicated 32 MB `PageCache`; a generation counter and document-path check discard renders that finish after a document switch (`DocumentWorkspace::renderNextThumbnail`, `cancelThumbnailRendering`). | The full-page viewer cache and its render scheduling remain QPdfView's internal ones; large-page-dimension safety is not demonstrated by an Averunie test. |
+| PDF rendering lazy and page-oriented | Partially implemented | `QPdfView` renders lazily; thumbnails render one at a time on a zero-delay timer into a dedicated 32 MB `PageCache`; a generation counter and document-path check discard renders that finish after a document switch (`DocumentWorkspace::renderNextThumbnail`, `cancelThumbnailRendering`). `ThumbnailCacheTest` (4 GUI cases) verifies the bounded lazy window, scroll retention/release, stale-render discard on document switch, and teardown. | The full-page viewer cache and its render scheduling remain QPdfView's internal ones (no public Averunie control); large-page-dimension safety is not demonstrated by an Averunie test. |
 
 ## 4. Build and dependencies (PLAN 6-7)
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| CMake >= 3.28, Ninja, C++23, presets, CTest | Implemented | `CMakeLists.txt:1`, `CMakePresets.json`, Ninja build tree at `build/final`, CTest registers 64 tests at HEAD (64 passed locally with `TESSDATA_PREFIX` set). | None. |
+| CMake >= 3.28, Ninja, C++23, presets, CTest | Implemented | `CMakeLists.txt:1`, `CMakePresets.json`, Ninja build tree at `build/final`, CTest registers 65 tests at HEAD (65 passed locally). | None. |
 | Reproducible pinned dependency versions; no automatic fetch in a normal build | Partially implemented | `licenses/dependencies.json` pins qpdf 12.4.2, Tesseract 5.5.5, Leptonica 1.87.0, Qt 6.12.1, and the PP-OCRv5 model; GoogleTest is vendored. | ONNX Runtime is recorded as `unpinned` (the installed tree has 1.32.0); the manifest still says zlib 1.3.1 and Minizip-ng 4.0.10 while the installed tree has zlib 1.4 and Minizip-ng 4.1.0; Qt is obtained from the online repository without a hash pin; the GoogleTest FetchContent fallback still exists in `tests/CMakeLists.txt`. |
 | Repository includes dependency manifest, version records, build/packaging/testing/license-audit scripts | Implemented | `licenses/dependencies.json`, `tools/build/*.ps1`, `tools/package/*`, `tools/license-audit/*`, `tools/performance/*`, presets, and CTest. | No dedicated dependency manifest outside the license manifest. |
 | Windows flags (`/W4`, `/permissive-`, `/utf-8`, `/EHsc`, `/O2`), PDBs, ASan preset | Implemented | `cmake/CompilerOptions.cmake`; the `windows-sanitized` preset uses `/fsanitize=address`. | `/std:c++23` comes from `CMAKE_CXX_STANDARD 23` rather than a literal flag. |
@@ -159,14 +157,14 @@ part is code work and which part is an environment limit.
 |---|---|---|---|
 | Open, render, navigate, thumbnails, search, select/copy text, zoom, fit page/width, continuous/single/two-page, bookmarks, outline, metadata, print, encrypted open | Partially implemented | `DocumentWorkspace` (QPdfView, search model, thumbnail strip, page spin, fit/zoom, layouts, print via `PrintPipeline`), `PdfSpreadView`, outline/bookmark panels, password prompt; `SpreadViewTest` covers spread navigation, shared search, and keyboard navigation. PDF file output uses `QPdfWriter`, so it does not contact the printer subsystem (`PrintPipeline::printPdfToFile`, `PrintPipelineTest`). | Reading-mode controls beyond layout are limited. |
 | Page rotation | Implemented | `DocumentWorkspace::rotateViewLeft/Right` rotate the view by writing a qpdf-rotated **temporary** copy and reloading it (`applyViewRotation`, `DocumentWorkspace.cpp:1675-1761`); the angle is cumulative from the original; reset and document close delete the temp files. `RotationTest` verifies accumulation, reset, and temp-file cleanup, and hashes the source to prove it is unchanged. A separate button still opens PDF tools for a permanent rotation. | The rotated view is a temporary file, not an in-place edit of the open document; annotation authoring is disabled while rotated (the UI says so). |
-| Viewer performance: visible pages first, bounded page cache, separate thumbnail cache, cancel obsolete jobs, large-page safety | Partially implemented | QPdfView lazy rendering. Thumbnails use their own bounded LRU (`kThumbnailCacheBudgetBytes` = 32 MB) instead of the default 128 MB page budget; the queue is re-sorted nearest-to-current-page on every page change (`prioritizeThumbnailQueue`); queued renders outside the visible range plus `kThumbnailRetentionMargin` (6) rows are dropped; and a generation counter plus document-path check discard a render that completes after a document switch (`DocumentWorkspace.cpp`). `PageCache` is a tested byte-bounded LRU (`PageCacheTest`, 15 cases including `PageAndThumbnailCachesAreSeparate`), and printing creates its own instance (`PrintPipeline.cpp:177`). The retention policy is documented in `DocumentWorkspace.h`. | No test exercises the generation guard or the prioritization directly (only `PdfWorkspaceTest` checks the thumbnail list exists). The full-page cache and its render cancellation are QPdfView's internal ones; large-page-dimension safety is delegated to Qt PDF. |
+| Viewer performance: visible pages first, bounded page cache, separate thumbnail cache, cancel obsolete jobs, large-page safety | Partially implemented | QPdfView lazy rendering. Thumbnails use their own bounded LRU (`kThumbnailCacheBudgetBytes` = 32 MB) instead of the default 128 MB page budget; the queue is re-sorted nearest-to-current-page on every page change (`prioritizeThumbnailQueue`); queued renders outside the visible range plus `kThumbnailRetentionMargin` (6) rows are dropped; and a generation counter plus document-path check discard a render that completes after a document switch (`DocumentWorkspace.cpp`). `PageCache` is a tested byte-bounded LRU (`PageCacheTest`, 15 cases including `PageAndThumbnailCachesAreSeparate`), and printing creates its own instance (`PrintPipeline.cpp:177`). The retention policy is documented in `DocumentWorkspace.h`. `ThumbnailCacheTest` (4 cases) now exercises the bounded window, scroll-driven release, the generation guard across a document switch, and cache teardown. | The queue's nearest-first prioritization is still not asserted directly (the GUI test observes its bounded window, not the order). The full-page cache and its render cancellation are QPdfView's internal ones; large-page-dimension safety is delegated to Qt PDF. |
 | Navigation: page number, thumbnail, outline, search result, prev/next, keyboard, highlight | Implemented | Page spin, thumbnail list, outline panel, search model, next/previous actions, `ShortcutCatalog` bindings, search highlighting; `SpreadViewTest::keyboardNavigationWorks`. | None found. |
 
 ## 7. PDF operations (PLAN 11)
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Page operations: merge, split, extract, reorder, rotate, delete, duplicate, insert blank, reverse, ranges, individual pages, crop | Implemented | `PdfOperationTypes` (10 page operations) and `PdfOperations`; all are in `PdfToolsPage` with `PagePreviewDialog` previews; `PdfEngineTest` (15 tests) exercises them against real qpdf. Every operation (and page-label writing) now snapshots its inputs and outputs and records an `OperationPreservation` diff with planned page changes classified `Expected` (`PdfOperations.cpp:406-950`, `DocumentPreservation::compare`), covered by `PreservationAcrossWritersTest` (12 cases: the 10 page operations, annotation writing, and an unexpected-loss case). | The preservation reports are API-only (`PdfOperations::lastPreservationReports`); no UI surfaces them yet. Losses are detected, not prevented: `PreservationAcrossWritersTest.UnexpectedOutlineLossIsReported` proves a rotate currently drops outline entries and only reports it. Preview fidelity is otherwise untested. |
+| Page operations: merge, split, extract, reorder, rotate, delete, duplicate, insert blank, reverse, ranges, individual pages, crop | Implemented | `PdfOperationTypes` (10 page operations) and `PdfOperations`; all are in `PdfToolsPage` with `PagePreviewDialog` previews; `PdfEngineTest` (15 tests) exercises them against real qpdf. Every operation (and page-label writing) snapshots its inputs and outputs and records an `OperationPreservation` diff with planned page changes classified `Expected` (`PdfOperations.cpp`, `DocumentPreservation::compare`). `bc7e286` rewrote Rotate, Reorder, Reverse, Crop, Duplicate, and Insert blank to reorder/rotate/crop pages inside the source document instead of rebuilding an empty one, so catalog-level structure (outline, links, forms, annotations, attachments, language, metadata) survives; page-bound losses after page removal are reclassified `Expected` with a reason while attachments/language/metadata stay `Lost`. The operation tab now shows a Preservation report box with summary, warnings and expandable details (`PdfToolsPage::showPreservationReports`). `PreservationAcrossWritersTest` has 13 cases, including `RotatePreservesDocumentStructure` and `DeleteClassifiesPageBoundLossesAsExpected`. | Merge still builds a new document from pages only (`PdfOperations::merge` starts from `emptyPDF` and calls `addPage`), so input outlines, attachments, language and metadata are not carried into the merged output; a subagent is working on outline merging. Preview fidelity is otherwise untested. |
 | Change page labels where supported | Implemented | `PdfOperations::setPageLabels()` (`PdfOperations.cpp:778`) writes a `/PageLabels` number tree to a new file, reopens the output with qpdf, checks the page count, and reads the labels back through `PageLabelReader` (range count and each range compared) before reporting success. `PdfToolsPage.cpp:1621` exposes it; `PageLabels` also reads and formats labels for the viewer, and `AttachmentsTest` covers the reader. | No visual label preview beyond the resulting page list; non-contiguous custom styles are limited to what `PageLabelRange` models. |
 | Metadata inspection/editing (title, author, subject, keywords, creator, producer, dates, language) and separate removal | Partially implemented | `PdfMetadataInspector`, `PdfMetadataEditor` (Info dictionary + XMP), `PdfToolsPage` Metadata tab, `PdfMetadataTest` (19 tests). | Document language is not a `PdfInfoField` (the enum has 8 fields, no Language). Removal exists through the editor and compression options. |
 | Password protection: open encrypted, encrypt output, user/owner passwords, remove encryption, never log passwords | Implemented | `pdf/security/PdfEncryption.{h,cpp}`, encryption/decryption controls in `PdfToolsPage`, `PdfEncryptionTest` (8 tests). | Permission choices are exposed; credentials are never stored or logged. |
@@ -187,13 +185,13 @@ part is code work and which part is an environment limit.
 | Web optimization / linearization with explanation | Implemented | Linearize toggle and status text in `PdfToolsPage`; qpdf `setLinearization`. | None. |
 | Custom compression (quality, DPIs, object streams, recompression, linearization, metadata) | Implemented | `CompressionSettings` custom fields validated and exposed. | Image fields only take effect with Ghostscript. |
 | Compression report (sizes, delta, percent, images, settings, lossy, validation, larger-output honesty) | Implemented | `CompressionReport::{sizeSummary,percentSummary,imageSummary,toPlainText}`; never claims a reduction when the output is larger. | Image counts are "not reported by the engine" for Ghostscript and 0 for qpdf. |
-| Safeguards: separate output, validate, page count, dimensions, opens, preserve bookmarks/links/forms/annotations, signature warning, before/after comparison | Partially implemented | `CompressionRequest::validate()` rejects input==output; `PdfValidator` checks existence/open/page count/page sizes; `PagePreviewDialog` shows the page sequence. `DocumentPreservation` snapshots the input and re-inspects the output, classifying pages, outline, links, forms, annotations, attachments, language, metadata, signatures, and encryption as preserved/changed/expected/lost; signed input is refused unless `allowSignatureInvalidation` is set after a UI confirmation (`DocumentWorkspace.cpp:1249-1269`), and the report warns when a signature was invalidated. `PreservationTest` covers refusal, confirmed loss, and structure preservation. The same comparison now runs for every page operation (`PdfOperations`) and for annotation writing (`PdfAnnotationWriter`). | No visual before/after image comparison. The page-operation preservation reports are not surfaced in the UI, and the annotation writer's warnings are not shown in the panel. Detected losses (for example outline entries dropped by rotate) are reported, not prevented. |
+| Safeguards: separate output, validate, page count, dimensions, opens, preserve bookmarks/links/forms/annotations, signature warning, before/after comparison | Partially implemented | `CompressionRequest::validate()` rejects input==output; `PdfValidator` checks existence/open/page count/page sizes; `PagePreviewDialog` shows the page sequence. `DocumentPreservation` snapshots the input and re-inspects the output, classifying pages, outline, links, forms, annotations, attachments, language, metadata, signatures, and encryption as preserved/changed/expected/lost; signed input is refused unless `allowSignatureInvalidation` is set after a UI confirmation (`DocumentWorkspace.cpp:1249-1269`), and the report warns when a signature was invalidated. `PreservationTest` covers refusal, confirmed loss, and structure preservation. The same comparison now runs for every page operation (`PdfOperations`) and for annotation writing (`PdfAnnotationWriter`). | No visual before/after image comparison. The page-operation preservation reports are now shown in the PDF-tools operation tab (`bc7e286`), but the annotation writer's warnings are still only in its post-write dialog. Merge still drops input outlines (see section 7); otherwise the page-order operations keep catalog structure. |
 
 ## 9. OCR and reconstruction (PLAN 14)
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Pipeline: extraction, normalization, orientation, deskew, layout, engine choice, recognition, boxes, confidence, model, export | Implemented | `OcrPage` renders PDF pages, `ImagePreprocessor` (including orientation), `OcrEngine` (OSD + heuristic orientation, Tesseract, ONNX provider), `OcrCorrection`, `SearchablePdfWriter`, worker OCR handlers (`ocr-text`, `ocr-searchable-pdf`). `OcrEngine::recognize` runs `LayoutAnalysis::analyze` after recognition whenever the provider did not already return blocks, so every recognition result carries canonical `Block`s with reading order in `OcrPageResult` (`OcrEngine.cpp:399-411`, `OcrTypes.h`). `LayoutAnalysisTest` (9 tests) covers the analyzer and `OcrLayoutPipelineTest` covers the end-to-end recognition path. | The layout analyzer is heuristic (word geometry, column split, heading height); there is no layout-detection accuracy metric. |
+| Pipeline: extraction, normalization, orientation, deskew, layout, engine choice, recognition, boxes, confidence, model, export | Implemented | `OcrPage` renders PDF pages, `ImagePreprocessor` (including orientation), `OcrEngine` (OSD + heuristic orientation, Tesseract, ONNX provider), `OcrCorrection`, `SearchablePdfWriter`, worker OCR handlers (`ocr-text`, `ocr-searchable-pdf`). `OcrEngine::recognize` runs `LayoutAnalysis::analyze` after recognition whenever the provider did not already return blocks, so every recognition result carries canonical `Block`s with reading order in `OcrPageResult` (`OcrEngine.cpp:399-411`, `OcrTypes.h`). `LayoutAnalysisTest` (9 tests) covers the analyzer and `OcrLayoutPipelineTest` covers the end-to-end recognition path, printing text coverage and reading-order metrics for a two-column page and a 90-degree-rotated page and skipping when language data, a font, or the offscreen platform prevents recognition (`d363617`, `206de17`). | The layout analyzer is heuristic (word geometry, column split, heading height); coverage and adjacent-pair reading order are measured, but there is no ground-truth layout-accuracy metric. |
 | Preprocessing: orientation, deskew, rotation, noise, contrast, grayscale, adaptive threshold, background cleanup, crop, resolution normalization; keep original | Implemented | `ImagePreprocessor` provides all of these: grayscale, global/adaptive threshold, median denoise, contrast stretch, skew estimate, deskew/rotation, resolution normalization, automatic orientation, background flattening, speckle removal, and bounded content cropping. The original image is kept. `ImageCleanupTest` (7) and `OcrPreprocessorTest` cover the steps. | Leptonica is not used directly (all steps are QImage-based), but no PLAN 14.1 capability is missing. |
 | OCR output: text, words, lines, paragraphs, boxes, confidence, language, reading order | Implemented | Words, lines, boxes, confidence, language, aggregated text, orientation degrees/confidence, and canonical `blocks` with paragraph grouping and reading order in `OcrPageResult` (`OcrTypes.h`); `LayoutAnalysis` derives the blocks from words. | Paragraph grouping and reading order are heuristic; the OCR evaluation measures text and box accuracy, not layout accuracy. When orientation correction rotates the page before recognition, the boxes are normalized to the rotated image and are not remapped back to the caller's image (no test covers that case). |
 | Modular language packs for 8 priority languages; no auto-download | Implemented | `LanguagePacks` (priority codes, discovery, header validation, offline import), `LanguagePackPanel`; `eng.traineddata` and `osd.traineddata` are committed. | Other languages are user-installed, as required. |
@@ -316,13 +314,13 @@ part is code work and which part is an environment limit.
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Unit tests for models, metadata, compression config, OCR handling, geometry, accessibility rules, format ID, storage, export | Implemented | 50 unit test executables covering these areas (including ONNX provider, signature verifier, orientation, layout analysis, OCR layout pipeline, reading-order wiring, reading-order/heading/table/link PDF writing, image cleanup, preservation across writers, accessibility depth, EPUB fidelity, and form inheritance). 64 CTest entries are registered at HEAD; the reported local run is 64 passed (with `TESSDATA_PREFIX` set), which this audit did not re-run. | Geometry transformations are covered indirectly rather than by a dedicated suite. |
+| Unit tests for models, metadata, compression config, OCR handling, geometry, accessibility rules, format ID, storage, export | Implemented | 50 unit test executables covering these areas (including ONNX provider, signature verifier, orientation, layout analysis, OCR layout pipeline, reading-order wiring, reading-order/heading/table/link PDF writing, image cleanup, preservation across writers, accessibility depth, EPUB fidelity, and form inheritance). 65 CTest entries are registered at HEAD; the reported local run is 65 passed, which this audit did not re-run. | Geometry transformations are covered indirectly rather than by a dedicated suite. |
 | Integration tests: PDF open/render/compress/OCR/searchable/Office/batch/export/portable | Partially implemented | `PdfEngineTest` (15), `FormFillingTest` (6), `OfficeDocumentIntegrationTest` (14), `BatchOperationsTest` (12 passed + 1 skipped), `SearchablePdfWriterTest`, `PrintPipelineTest` (11), `PreservationTest` (6), `PreservationAcrossWritersTest` (12), `EpubFidelityTest`. | No portable-storage integration test and no end-to-end GUI/batch test. |
 | Regression corpus of real-world documents (legally redistributable) | Partially implemented | `tests/corpus` has committed fixtures plus runtime-generated PDF/DOCX/XLSX/PPTX/ODT/EPUB/PNG; `CorpusDocumentsTest` (3 tests) opens each through the registry; every file's origin/license is documented. | It is a small synthetic/sample corpus, not scanned textbooks, multi-column, mathematical, encrypted, large, or multilingual real-world documents. |
 | OCR evaluation (CER/WER/layout/box/language accuracy) | Partially implemented | `tests/evaluation/OcrAccuracyTest.cpp` measures CER, WER, and box IoU on rendered samples at 12/18/24 pt and 96/150 DPI. **The recorded run at `1723ab3` passed** (this audit did not re-run it, and the OCR code is unchanged since): CER 0.0000 in 23 of 24 cases (worst CER 0.0172 / WER 0.0833) and mean box IoU 0.602-0.683 against thresholds of 0.3-0.55. The earlier IoU failure does not reproduce; `OcrOptions::preprocessCrop` defaults to false and OCR forces it off (`OcrEngine.cpp:142`, commit `1fe6100`), so boxes stay normalized to the caller's page for unrotated input. | Synthetic clean renders only, English only; no layout-detection or language-specific accuracy metric; no scanned-document corpus. The hosted CI does not install Tesseract, so this test skips there. |
 | PDF compression evaluation (size, quality, text/page/metadata/bookmark/annotation/form/signature preservation) | Partially implemented | `PdfEngineTest` checks lossless size, balanced non-lossiness, validation; `PreservationTest` checks that lossless compression preserves the injected structure, that signed input is refused without the flag and reports signature loss with it, and that page loss is classified. | No visual-quality metric and no preservation check for Ghostscript output beyond the shared snapshot comparison. |
 | Accessibility evaluation with positive/negative/edge cases per rule | Partially implemented | `AccessibilityEngineTest` (9), `ContrastAnalyzerTest` (8), `PdfStructureTest` (18), `RemediationEngineTest` (6), `AccessibilityDepthTest` (7, including reading-order pass/fail/uncertain/no-geometry and contrast remediation), `ReadingOrderWiringTest` (5, including structure-to-hint mapping, UI hint propagation, and remediation undo). | Not every rule has positive/negative/edge coverage; no known-limitations fixture per rule. |
-| GUI testing: keyboard, resize, high DPI, dark/light, large docs, dialogs, cancellation, errors | Partially implemented | Nine Qt Test suites: MainWindow, ThemeManager, AccessibilitySmoke, HighContrastTheme, SpreadView (keyboard), SecurityTools, PDF workspace, Rotation (view rotation and temp cleanup), SignaturesPanel (verification table and accessible names). | No high-DPI, large-document, dialog, cancellation, or error GUI tests. |
+| GUI testing: keyboard, resize, high DPI, dark/light, large docs, dialogs, cancellation, errors | Partially implemented | Ten Qt Test suites: MainWindow, ThemeManager, AccessibilitySmoke, HighContrastTheme, SpreadView (keyboard), SecurityTools, PDF workspace, Rotation (view rotation and temp cleanup), SignaturesPanel (verification table and accessible names), ThumbnailCache (80-page bounded lazy window, scroll release, document-switch generation guard, teardown). | No high-DPI, dialog, cancellation, or error-path GUI tests; ThumbnailCache uses an 80-page document but no very-large-document stress. |
 | Fuzzing: PDF boundaries, XML, ZIP, image decoders, OCR normalization | Partially implemented | `tests/fuzz` targets for zip, xml, detect, text with a corpus; MSVC deterministic driver and Clang libFuzzer. | No image-decoder or OCR-normalization targets; no PDF-structure fuzzer beyond magic-byte detection. |
 
 ## 22. Licensing (PLAN 31)
@@ -397,7 +395,7 @@ part is code work and which part is an environment limit.
 | 17 Memory efficiency over abstraction | Partially implemented | Bounded caches and lazy rendering exist; no mmap, and the document model materializes all pages. |
 | 18 Correctness over superficial performance | Implemented | Validation, no-overwrite, honest reports. |
 | 19 No freezing the UI | Implemented | OCR/PDF/batch/search/signature verification run off the GUI thread. |
-| 20 Extensive regression tests | Partially implemented | 64 CTest entries (64 passed locally with `TESSDATA_PREFIX` set) and a real OCR evaluation exist, but the regression corpus is small. |
+| 20 Extensive regression tests | Partially implemented | 65 CTest entries (65 passed locally) and a real OCR evaluation exist, but the regression corpus is small. |
 
 ---
 
@@ -412,6 +410,7 @@ this audit to be considered complete.
 | 1 | Fully static linking | Qt is installed shared-only here (`QT_FEATURE_shared=ON`; only `.deps/Qt/6.12.1/msvc2022_64` with DLLs). A static Qt base was built once (`tools/deps/build-qt-static.ps1`, documented in commit `826523b`), but Qt PDF could not be built statically: there is no Qt PDF source package in the official submodule releases, and it depends on PDFium, which needs a Chromium toolchain. | A Qt PDF static build plus PDFium built with the matching MSVC toolchain (or an officially supported static Qt PDF binary). PLAN prefers dynamic Qt under LGPL anyway, so this is only needed if a truly single-file binary is required. |
 | 2 | Office layout rendering | High-fidelity Office layout requires LibreOffice, which is not bundled and was not verified installed here. `LibreOfficeConverter` is implemented and unit-tested, but the layout path cannot run without the external program. | A user-installed LibreOffice (configured in Settings) for layout conversion. Structural extraction (`DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`) works without it. |
 | 3 | ONNX Debug-only registry assertion | The vcpkg static ONNX Runtime package pulls in ONNX schema code that collides with the runtime's own registry in Debug static builds (`SchemasRegisterer` assertion; 659 schemas exposed, 818 expected). The same session test builds and passes in Release, where ONNX Runtime is enabled. This is a packaging/static-link conflict, not an Averunie adapter defect. | A consistent ONNX Runtime package (or the official prebuilt) for Debug, or accepting that ONNX is Release-only. Release is the shipped configuration. |
+| 4 | QPdfView internal cache control | The full-page viewer cache, its memory budget, and its render scheduling belong to QPdfView/QPdfDocument internals, which expose no public API for cache sizing or job cancellation. Averunie already owns separate bounded thumbnail and print caches and documents its retention policy, but it cannot reprogram the viewer's own cache without patching Qt. | A supported Qt API (or a maintained Qt PDF patch) for page-cache limits and render cancellation; until then this is delegated to Qt PDF. PLAN prefers Qt PDF rather than a separate PDFium build, so this is an accepted boundary. |
 
 Other environment notes that do not need a separate acceptance decision:
 the installed MSVC 14.50 toolset differs from PLAN's v143 baseline; the
@@ -422,9 +421,10 @@ and certificate-trust verification depends on the operating system trust store.
 ### Unfinished code versus environmental limits
 
 The following are **environment-limited**: static linking (1), Office layout
-rendering (2), ONNX in Debug (3), the MSVC-toolset difference, the external
-manifest, the missing TIFF plugin, and the uninstalled Ghostscript/LibreOffice.
-Linux and macOS are no longer in this list: their hosted CI runs passed.
+rendering (2), ONNX in Debug (3), QPdfView's internal cache control (4), the
+MSVC-toolset difference, the external manifest, the missing TIFF plugin, and
+the uninstalled Ghostscript/LibreOffice. Linux and macOS are no longer in this
+list: their hosted CI runs passed.
 
 The following are **unfinished code work** and are not excused by the
 environment: the gaps listed in the next section.
@@ -433,22 +433,21 @@ environment: the gaps listed in the next section.
 
 ## Verified test run
 
-This audit did not rebuild or re-run the suite at `3ee1bd7`. The `build/final`
+This audit did not rebuild or re-run the suite at `206de17`. The `build/final`
 Debug cache was configured at 2026-12-12 10:06, but its `CTestTestfile.cmake`
-was regenerated at 11:43:36 at this HEAD and registers 64 tests, including
-`averunie_preservation_across_writers_test` (#32).
+was regenerated at 12:35:33 at this HEAD and registers 65 tests, including
+`averunie_gui_thumbnail_cache_test` (#65).
 
 The local suite result reported for the change set that closed these items is
-**64/64 passed**. The registration count is 64 CTest entries (50 unit, 2
-integration, 2 regression, 1 OCR evaluation, 9 Qt Test GUI suites):
-`3ee1bd7` added the `averunie_preservation_across_writers_test` executable
-(12 cases) and `ffc4055` added three cases to the existing
-`averunie_pdf_remediation_writer_test` (now 11 cases). The earlier run needed
-`TESSDATA_PREFIX=models/tesseract`: without it,
-`averunie_ocr_layout_pipeline_test` (`OcrLayoutPipeline.RecognizedPagesCarryReadingOrderBlocks`)
-fails because Tesseract cannot load `eng`/`osd` data. `OcrAccuracyTest` skips
-when the data is absent; the layout-pipeline test does not, which is a test
-robustness gap rather than an OCR defect.
+**65/65 passed**. The registration count is 65 CTest entries (50 unit, 2
+integration, 2 regression, 1 OCR evaluation, 10 Qt Test GUI suites):
+`56eeeb4` added the `averunie_gui_thumbnail_cache_test` executable (4 cases),
+growing the count from 64 to 65. `averunie_ocr_layout_pipeline_test` now skips
+when Tesseract language data or a font is unavailable, and under the offscreen
+platform (`d363617`, `206de17`), so `TESSDATA_PREFIX` is no longer required for
+it to pass; it locates `models/tesseract` itself when present. Its two cases now
+print and assert text coverage and adjacent-pair reading order for a
+two-column page and a corrected 90-degree page.
 
 At the earlier HEAD (`1723ab3`; the OCR code is unchanged since), `averunie_ocr_accuracy_test` passed: across the 24 sample/size/DPI
 cases, CER was 0.0000 in 23 (worst 0.0172 / WER 0.0833) and mean word-box IoU
@@ -498,12 +497,13 @@ run on this machine.
 ### Hosted CI verification on all three platforms (December 12, 2026)
 
 The GitHub Actions workflows ran on the hosted runners for this HEAD
-(`3ee1bd7`) and all three completed successfully (queried with `gh run list`):
+(`206de17`) and all three completed successfully (queried with `gh run
+list`/`gh run view`):
 
 ```
-completed  success  Windows  main  push  48927182716  7m55s
-completed  success  macOS    main  push  48927182652  3m20s
-completed  success  Linux    main  push  48927182604  4m36s
+success  Windows  206de17  48931934207  7m43s
+success  macOS    206de17  48931934191  5m32s
+success  Linux    206de17  48931934212  5m06s
 ```
 
 The macOS job was the first macOS build and test run of the project on an
@@ -515,9 +515,12 @@ comparisons that did not account for the `/var` -> `/private/var` symlink in
 temporary directories.
 
 With that, macOS runtime verification is no longer environment-limited. The
-remaining environment-limited items are fully static linking (Qt is shared-only
-and Qt PDF needs PDFium), Office layout rendering through an external
-LibreOffice, and the ONNX Debug-only registry assertion (Release works).
+remaining environment-limited items are listed in "Environment-limited items
+requiring user acceptance" above: fully static linking (Qt is shared-only and
+Qt PDF needs PDFium), Office layout rendering through an external LibreOffice,
+the ONNX Debug-only registry assertion (Release works), and control of
+QPdfView's internal full-page cache and render scheduling, which has no public
+API.
 
 ---
 
@@ -526,21 +529,23 @@ LibreOffice, and the ONNX Debug-only registry assertion (Release works).
 Ordered by user impact and risk. All of these are code or documentation work
 that can be done on this machine; none requires the environment-limited assets.
 
-1. **Surface and prevent preservation losses.** The page-operation
-   preservation reports are API-only (the annotation writer's summary is shown
-   in its dialog), and detected losses are not prevented:
-   `PreservationAcrossWritersTest.UnexpectedOutlineLossIsReported` shows a
-   rotate dropping outline entries while only reporting it. Show the page-op
-   reports in the PDF-tools UI, fix the losses, and add the visual before/after
-   comparison that compression still lacks.
+1. **Merge structure carry-over and visual comparison.** Merge still rebuilds
+   the output from pages only (`PdfOperations::merge`), so input outlines,
+   attachments, language and metadata do not reach the merged file; outline
+   merging is in progress. Add the visual before/after comparison that
+   compression still lacks and show the annotation writer's warnings in its
+   panel. (Page-operation reports are now in the UI and the in-place operations
+   preserve catalog structure.)
 2. **Viewer memory and render control.** The full-page cache and its render
-   scheduling are still QPdfView's; there is no memory-mapped read and no
-   separate OCR or structure cache, and no test covers the thumbnail generation
-   guard or priority queue.
-3. **Test robustness and layout metrics.** `OcrLayoutPipelineTest` should skip
-   (like `OcrAccuracyTest`) when Tesseract language data is unavailable instead
-   of failing; add a layout-detection metric and a test for orientation-rotated
-   pages, whose word boxes are currently left in the rotated image space.
+   scheduling remain QPdfView's (environment-limited, no public API). The
+   achievable part: memory-mapped reading, separate OCR/structure caches, and a
+   direct assertion of the thumbnail queue's nearest-first order (its bounded
+   window and generation guard are now covered by `ThumbnailCacheTest`).
+3. **Orientation box remapping and layout ground truth.** When orientation
+   correction rotates the page before recognition, word boxes stay in the
+   rotated image space and no test covers the remap. Add that test and a
+   ground-truth layout metric beyond the new coverage/reading-order measures.
+   (Honest skips are now implemented by `d363617`/`206de17`.)
 4. **Remediation depth.** The PDF writer only corrects existing tagged
    structure: it does not tag untagged content or create missing headings, table
    cells, or links, contrast is not written, and the UI maps a block to an MCID
@@ -558,8 +563,9 @@ that can be done on this machine; none requires the environment-limited assets.
 9. **Format/export depth.** Extract DOCX comments and XLSX drawings, model PPTX
    shape geometry, improve RTF formatting, register `OfficeRenderAdapter`, and
    add original-image PDF, extracted-image, and per-page image export.
-10. **GUI test depth.** Add high-DPI, large-document, dialog, cancellation, and
-    error-path GUI tests; add screen-reader/automation evidence.
+10. **GUI test depth.** Add high-DPI, dialog, cancellation, and error-path GUI
+    tests; the thumbnail pipeline now has its own GUI suite. Add
+    screen-reader/automation evidence.
 11. **Shortcut consistency.** Either register the catalog's `search` (Ctrl+F)
     binding in `MainWindow` or remove it from the reference, and keep the
     search-all action (Ctrl+Shift+F) distinct and documented.
