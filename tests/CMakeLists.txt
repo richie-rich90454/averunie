@@ -122,6 +122,10 @@ averunie_add_test(averunie_accessibility_depth_test unit/AccessibilityDepthTest.
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_reading_order_wiring_test unit/ReadingOrderWiringTest.cpp
     LIBRARIES averunie_ui averunie_processing averunie_pdf Qt6::Core Qt6::Gui Qt6::Widgets)
+averunie_add_test(averunie_merge_outline_test unit/MergeOutlineTest.cpp MAIN own
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_orientation_box_test unit/OrientationBoxTest.cpp MAIN own
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_search_service_test unit/SearchServiceTest.cpp MAIN own
     LIBRARIES averunie_core averunie_storage Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_settings_backup_test unit/SettingsBackupTest.cpp MAIN own

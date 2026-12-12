@@ -22,6 +22,43 @@
 namespace averunie {
 namespace {
 
+/// Maps a box recognized on the upright image back to the caller's page.
+///
+/// The orientation estimate is the clockwise rotation r applied to make the
+/// page upright, so the recognized boxes are normalized to that rotated
+/// image. Undoing a clockwise rotation r maps an upright point (u, v) to the
+/// original page:
+///   r=90:  (v, 1 - u)
+///   r=180: (1 - u, 1 - v)
+///   r=270: (1 - v, u)
+/// These are the exact inverses of the forward maps (u, v) = (1 - y, x),
+/// (1 - x, 1 - y), (y, 1 - x) for a point (x, y) on the original page.
+/// Checked with the asymmetric rectangle (0.1, 0.2)-(0.2, 0.5): at r=90 it
+/// becomes (0.5, 0.1)-(0.8, 0.2) upright and maps back exactly. Because 90 and
+/// 270 exchange the axes, the box width and height swap there as well.
+QRectF remapBoxToOriginal(const QRectF &box, int clockwiseDegrees)
+{
+    if (box.isNull()) {
+        return box;
+    }
+    auto mapPoint = [clockwiseDegrees](const QPointF &point) -> QPointF {
+        switch (clockwiseDegrees) {
+        case 90:
+            return QPointF(point.y(), 1.0 - point.x());
+        case 180:
+            return QPointF(1.0 - point.x(), 1.0 - point.y());
+        case 270:
+            return QPointF(1.0 - point.y(), point.x());
+        default:
+            return point;
+        }
+    };
+    const QPointF first = mapPoint(box.topLeft());
+    const QPointF second = mapPoint(box.bottomRight());
+    return QRectF(QPointF(std::min(first.x(), second.x()), std::min(first.y(), second.y())),
+                  QPointF(std::max(first.x(), second.x()), std::max(first.y(), second.y())));
+}
+
 #ifdef AVERUNIE_HAVE_TESSERACT
 
 QByteArray resolveTessdataPath()
@@ -398,16 +435,54 @@ Result<OcrPageResult> OcrEngine::recognize(const QImage &image, const OcrOptions
 
     auto result = provider->recognize(input, options);
     if (result) {
-        result->orientationDegrees = orientationConfident ? orientation.degrees : 0;
-        result->orientationConfidence = orientation.confidence;
-        // Reconstruct canonical blocks and reading order for every engine, so
-        // consumers never have to re-derive structure from raw words.
+        const bool orientationApplied =
+            orientationConfident && orientation.degrees % 90 == 0
+            && orientation.degrees != 0;
+
+        // Reconstruct reading order in the upright space first: logical order
+        // follows how the text reads, not how the rotated page is laid out.
+        // The geometry is mapped back to the caller's page afterwards.
         if (result->blocks.isEmpty()) {
-            const QSizeF pageSize(input.width(), input.height());
-            if (auto blocks = LayoutAnalysis::analyze(*result, pageSize); blocks) {
+            const QSizeF uprightSize(input.width(), input.height());
+            if (auto blocks = LayoutAnalysis::analyze(*result, uprightSize); blocks) {
                 result->blocks = *blocks;
             }
         }
+
+        if (orientationApplied) {
+            auto remapSource = [&](const QRectF &rect) {
+                if (rect.isNull()) {
+                    return rect;
+                }
+                const QRectF normalized(
+                    rect.x() / input.width(), rect.y() / input.height(),
+                    rect.width() / input.width(), rect.height() / input.height());
+                const QRectF mapped = remapBoxToOriginal(normalized, orientation.degrees);
+                return QRectF(mapped.x() * image.width(), mapped.y() * image.height(),
+                              mapped.width() * image.width(), mapped.height() * image.height());
+            };
+            for (OcrWord &word : result->words) {
+                word.boundingBox = remapBoxToOriginal(word.boundingBox, orientation.degrees);
+            }
+            for (OcrLine &line : result->lines) {
+                line.boundingBox = remapBoxToOriginal(line.boundingBox, orientation.degrees);
+                for (OcrWord &word : line.words) {
+                    word.boundingBox = remapBoxToOriginal(word.boundingBox, orientation.degrees);
+                }
+            }
+            for (Block &block : result->blocks) {
+                block.bounds.normalized =
+                    remapBoxToOriginal(block.bounds.normalized, orientation.degrees);
+                block.bounds.source = remapSource(block.bounds.source);
+                for (TextSpan &span : block.spans) {
+                    span.bounds.normalized =
+                        remapBoxToOriginal(span.bounds.normalized, orientation.degrees);
+                    span.bounds.source = remapSource(span.bounds.source);
+                }
+            }
+        }
+        result->orientationDegrees = orientationConfident ? orientation.degrees : 0;
+        result->orientationConfidence = orientation.confidence;
     }
     return result;
 }
