@@ -45,4 +45,9 @@ public:
     [[nodiscard]] static QStringList ruleIds();
 };
 
+/// The identifiers of `page`'s blocks in geometric reading order: rows from
+/// top to bottom, each row left to right. Blocks without usable geometry keep
+/// their relative order at the end.
+[[nodiscard]] QVector<ObjectId> geometricBlockOrder(const Page &page);
+
 } // namespace averunie

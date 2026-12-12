@@ -712,4 +712,27 @@ QStringList AccessibilityEngine::ruleIds()
         QStringLiteral("reading-order/sequence")};
 }
 
+QVector<ObjectId> geometricBlockOrder(const Page &page)
+{
+    QVector<OrderedBlock> blocks;
+    QVector<ObjectId> withoutGeometry;
+    blocks.reserve(page.blocks.size());
+    for (const Block &block : page.blocks) {
+        const QRectF &rect = block.bounds.normalized;
+        if (block.bounds.valid && rect.width() > 0.0 && rect.height() > 0.0) {
+            blocks.append({block.id, rect});
+        } else {
+            withoutGeometry.append(block.id);
+        }
+    }
+
+    QVector<ObjectId> order;
+    order.reserve(page.blocks.size());
+    for (const OrderedBlock &block : geometricReadingOrder(std::move(blocks), 0.02)) {
+        order.append(block.id);
+    }
+    order += withoutGeometry;
+    return order;
+}
+
 } // namespace averunie

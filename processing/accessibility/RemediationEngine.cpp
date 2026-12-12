@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "processing/accessibility/ContrastAnalyzer.h"
+#include "processing/accessibility/AccessibilityEngine.h"
 
 namespace averunie {
 namespace {
@@ -155,6 +156,52 @@ QString tableHeaderCoordinates(const TableData &table)
     return coordinates.join(QLatin1Char(';'));
 }
 
+QString blockOrderText(const Page &page)
+{
+    QStringList ids;
+    ids.reserve(page.blocks.size());
+    for (const Block &block : page.blocks) {
+        ids.append(QString::number(block.id));
+    }
+    return ids.join(QLatin1Char(','));
+}
+
+/// Puts the blocks named in `order` first, in that order, and keeps every block
+/// not named there in its previous relative order.
+void reorderBlocks(Page &page, const QString &order)
+{
+    QVector<ObjectId> ids;
+    const QStringList parts = order.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    ids.reserve(parts.size());
+    for (const QString &part : parts) {
+        bool ok = false;
+        const qulonglong id = part.toULongLong(&ok);
+        if (ok) {
+            ids.append(static_cast<ObjectId>(id));
+        }
+    }
+
+    QVector<Block> reordered;
+    reordered.reserve(page.blocks.size());
+    QVector<bool> consumed(page.blocks.size(), false);
+    for (ObjectId id : ids) {
+        for (int index = 0; index < page.blocks.size(); ++index) {
+            if (consumed[index] || page.blocks[index].id != id) {
+                continue;
+            }
+            reordered.append(std::move(page.blocks[index]));
+            consumed[index] = true;
+            break;
+        }
+    }
+    for (int index = 0; index < page.blocks.size(); ++index) {
+        if (!consumed[index]) {
+            reordered.append(std::move(page.blocks[index]));
+        }
+    }
+    page.blocks = std::move(reordered);
+}
+
 QString currentValue(const Document &document, const RemediationProposal &proposal)
 {
     switch (proposal.kind) {
@@ -187,6 +234,11 @@ QString currentValue(const Document &document, const RemediationProposal &propos
         }
         return block->spans[proposal.spanIndex].color.name(QColor::HexRgb);
     }
+    case RemediationKind::ReorderReadingOrder:
+        if (proposal.pageIndex < 0 || proposal.pageIndex >= document.pages.size()) {
+            return {};
+        }
+        return blockOrderText(document.pages[proposal.pageIndex]);
     }
     return {};
 }
@@ -230,6 +282,11 @@ void applyProposal(Document &document, const RemediationProposal &proposal)
             if (proposal.spanIndex >= 0 && proposal.spanIndex < block->spans.size()) {
                 block->spans[proposal.spanIndex].color = QColor::fromString(proposal.after);
             }
+        }
+        break;
+    case RemediationKind::ReorderReadingOrder:
+        if (proposal.pageIndex >= 0 && proposal.pageIndex < document.pages.size()) {
+            reorderBlocks(document.pages[proposal.pageIndex], proposal.after);
         }
         break;
     }
@@ -284,6 +341,11 @@ void restoreValue(Document &document, const AppliedRemediation &change)
             }
         }
         break;
+    case RemediationKind::ReorderReadingOrder:
+        if (change.pageIndex >= 0 && change.pageIndex < document.pages.size()) {
+            reorderBlocks(document.pages[change.pageIndex], change.before);
+        }
+        break;
     }
 }
 
@@ -299,7 +361,10 @@ QVector<RemediationProposal> RemediationEngine::buildProposals(
             && finding.status == FindingStatus::NeedsReview;
         const bool fixableContrast = finding.ruleId == ContrastAnalyzer::ruleId()
             && finding.status == FindingStatus::NeedsReview;
-        if (finding.status != FindingStatus::Failed && !fixableHeading && !fixableContrast) {
+        const bool fixableReadingOrder = finding.ruleId == QStringLiteral("reading-order/sequence")
+            && finding.status == FindingStatus::NeedsReview;
+        if (finding.status != FindingStatus::Failed && !fixableHeading && !fixableContrast
+            && !fixableReadingOrder) {
             continue;
         }
 
@@ -429,6 +494,31 @@ QVector<RemediationProposal> RemediationEngine::buildProposals(
                 QStringLiteral("Change the text color from %1 (%2:1) to %3 (%4:1) to meet %5:1.")
                     .arg(proposal.before, QString::number(worstRatio, 'f', 2), proposal.after,
                          QString::number(afterRatio, 'f', 2), QString::number(required, 'f', 1));
+        } else if (finding.ruleId == QStringLiteral("reading-order/sequence")) {
+            if (finding.pageIndex < 0 || finding.pageIndex >= document.pages.size()) {
+                continue;
+            }
+            const Page &page = document.pages[finding.pageIndex];
+            QStringList currentIds;
+            currentIds.reserve(page.blocks.size());
+            for (const Block &block : page.blocks) {
+                currentIds.append(QString::number(block.id));
+            }
+            QStringList geometricIds;
+            const QVector<ObjectId> geometric = geometricBlockOrder(page);
+            geometricIds.reserve(geometric.size());
+            for (ObjectId id : geometric) {
+                geometricIds.append(QString::number(id));
+            }
+            if (currentIds == geometricIds) {
+                continue;
+            }
+            proposal.kind = RemediationKind::ReorderReadingOrder;
+            proposal.before = currentIds.join(QLatin1Char(','));
+            proposal.after = geometricIds.join(QLatin1Char(','));
+            proposal.description =
+                QStringLiteral("Reorder the content on page %1 to the visual reading order.")
+                    .arg(finding.pageIndex + 1);
         } else {
             continue;
         }
