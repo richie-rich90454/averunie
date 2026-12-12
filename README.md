@@ -1,9 +1,33 @@
 # Averunie
 
-Averunie is a native desktop application for reading, inspecting, remediating,
-and transforming documents without sending them anywhere. It is written in
-C++23 with Qt 6 Widgets, builds with CMake and Ninja, and targets Windows first;
-Linux and macOS builds are described by the same build system.
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C.svg)](#)
+[![Qt 6 Widgets](https://img.shields.io/badge/Qt-6.12%20Widgets-41CD52.svg)](#)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#)
+[![Offline](https://img.shields.io/badge/network-none-success.svg)](#local-first-and-offline)
+
+**A local-first document accessibility and transformation environment.**
+
+Averunie brings the scattered document toolbox into one native desktop app: read
+almost any document, inspect and repair accessibility, OCR scanned pages into
+searchable PDFs, compress and split PDFs, redact and encrypt them, extract Office
+and EPUB structure, and process whole folders in a batch - with no account, no
+uploads, and no internet connection.
+
+![The Averunie document workspace](docs/images/averunie-workspace.png)
+
+## Why Averunie
+
+- **Private by construction** - documents never leave the computer; there is no
+  network code, telemetry, or update check in the application.
+- **Accessibility is a first-class feature** - structure checks, WCAG contrast
+  analysis, and reviewable remediation, not an afterthought.
+- **Honest processing** - every operation reports what it preserved, changed, or
+  lost, validates its output, and never overwrites the original.
+- **One engine, three surfaces** - the same code powers the GUI, the CLI, and an
+  isolated worker process.
+- **Small and fast** - lazy PDF rendering, a bounded page cache, and roughly
+  70 MB of private memory when idle.
 
 This README describes what the source tree does today, not the full product
 vision. The design specification lives in [PLAN.md](PLAN.md).
