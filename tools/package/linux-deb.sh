@@ -7,7 +7,7 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-VERSION=$(sed -n 's/.*VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -n 1)
+VERSION=$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -n 1)
 [[ -n $VERSION ]] || { echo 'Could not read the project version.' >&2; exit 1; }
 
 PORTABLE=${1:-}
@@ -74,3 +74,4 @@ mkdir -p "$OUTPUT_DIR"
 DEB="$OUTPUT_DIR/averunie_${VERSION}_${DEB_ARCH}.deb"
 dpkg-deb --root-owner-group --build "$STAGE" "$DEB"
 echo "Debian package ready: $DEB"
+

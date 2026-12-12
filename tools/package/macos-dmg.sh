@@ -6,7 +6,7 @@
 set -euo pipefail
 
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-VERSION=$(sed -n 's/.*VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -n 1)
+VERSION=$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -n 1)
 [[ -n $VERSION ]] || { echo 'Could not read the project version.' >&2; exit 1; }
 
 PORTABLE=${1:-}
@@ -21,3 +21,4 @@ DMG="$OUTPUT_DIR/Averunie-$VERSION-macos.dmg"
 rm -f -- "$DMG"
 hdiutil create -volname Averunie -srcfolder "$PORTABLE" -ov -format UDZO "$DMG"
 echo "macOS disk image ready: $DMG"
+
