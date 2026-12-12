@@ -4,6 +4,8 @@
 #include <QString>
 #include <QVector>
 
+#include "core/domain/DocumentModel.h"
+
 namespace averunie {
 
 /// Which recognition backend to use. Automatic picks the best available
@@ -50,6 +52,9 @@ struct OcrPageResult
     QString language;
     double meanConfidence = 0.0;
     QString engineName;
+    /// Canonical blocks in reading order, reconstructed from the recognized
+    /// words. Empty when no words were recognized.
+    QVector<Block> blocks;
 
     /// Clockwise rotation applied to make the page upright (0, 90, 180 or
     /// 270), matching Tesseract OSD's orient_deg. Zero when no correction ran

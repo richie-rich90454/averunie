@@ -1,6 +1,7 @@
 #include "OcrEngine.h"
 
 #include "ImagePreprocessor.h"
+#include "LayoutAnalysis.h"
 #include "OnnxOcrProvider.h"
 
 #include <QByteArray>
@@ -399,6 +400,14 @@ Result<OcrPageResult> OcrEngine::recognize(const QImage &image, const OcrOptions
     if (result) {
         result->orientationDegrees = orientationConfident ? orientation.degrees : 0;
         result->orientationConfidence = orientation.confidence;
+        // Reconstruct canonical blocks and reading order for every engine, so
+        // consumers never have to re-derive structure from raw words.
+        if (result->blocks.isEmpty()) {
+            const QSizeF pageSize(input.width(), input.height());
+            if (auto blocks = LayoutAnalysis::analyze(*result, pageSize); blocks) {
+                result->blocks = *blocks;
+            }
+        }
     }
     return result;
 }

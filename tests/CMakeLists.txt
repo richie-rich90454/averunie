@@ -114,6 +114,8 @@ averunie_add_test(averunie_image_cleanup_test unit/ImageCleanupTest.cpp
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_layout_analysis_test unit/LayoutAnalysisTest.cpp
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_ocr_layout_pipeline_test unit/OcrLayoutPipelineTest.cpp MAIN own
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_accessibility_depth_test unit/AccessibilityDepthTest.cpp
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_search_service_test unit/SearchServiceTest.cpp MAIN own
