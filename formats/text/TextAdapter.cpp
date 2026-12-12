@@ -1,6 +1,8 @@
 #include "TextAdapter.h"
 
-#include <QFile>
+#include "MappedFile.h"
+
+#include <QByteArrayView>
 #include <QFileInfo>
 #include <QRegularExpression>
 #include <QStringDecoder>
@@ -108,7 +110,7 @@ private:
     ObjectId m_nextId = 1;
 };
 
-QString decodeFileContents(const QByteArray &data)
+QString decodeFileContents(QByteArrayView data)
 {
     QStringDecoder decoder(QStringDecoder::Utf8);
     QString text = decoder.decode(data);
@@ -373,14 +375,12 @@ AdapterCapabilities TextAdapter::capabilities() const
 Result<Document> TextAdapter::load(const QString &path, const LoadOptions &options) const
 {
     Q_UNUSED(options);
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return fail(QStringLiteral("Could not open the document"),
-                    QStringLiteral("%1: %2").arg(path, file.errorString()));
+    MappedFile file;
+    if (const Status status = file.open(path); !status) {
+        return std::unexpected(status.error());
     }
-    const QByteArray data = file.readAll();
     const FormatInfo info = FormatDetector::detect(path);
-    const QString text = decodeFileContents(data);
+    const QString text = decodeFileContents(file.bytes());
     DocumentBuilder builder(path, info.id);
 
     switch (info.format) {

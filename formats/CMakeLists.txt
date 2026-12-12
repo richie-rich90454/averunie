@@ -2,6 +2,7 @@ add_library(averunie_formats STATIC
     DocumentAdapter.cpp
     pdf/PdfAdapter.cpp
     text/TextAdapter.cpp
+    text/MappedFile.cpp
     images/ImageAdapter.cpp
     archive/ZipArchive.cpp
     office/OfficePackage.cpp

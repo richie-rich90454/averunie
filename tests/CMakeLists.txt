@@ -104,6 +104,8 @@ averunie_add_test(averunie_reader_search_test unit/ReaderSearchTest.cpp MAIN own
 averunie_add_test(averunie_batch_operations_test unit/BatchOperationsTest.cpp MAIN own
     LIBRARIES averunie_batch averunie_processing averunie_formats averunie_pdf
               Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_batch_resource_limits_test unit/BatchResourceLimitsTest.cpp MAIN own
+    LIBRARIES averunie_batch Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_collection_service_test unit/CollectionServiceTest.cpp MAIN own
     LIBRARIES averunie_core averunie_storage Qt6::Core)
 averunie_add_test(averunie_ocr_correction_test unit/OcrCorrectionTest.cpp
@@ -118,6 +120,8 @@ averunie_add_test(averunie_layout_analysis_test unit/LayoutAnalysisTest.cpp
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_ocr_layout_pipeline_test unit/OcrLayoutPipelineTest.cpp MAIN own
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_ocr_tiling_test unit/OcrTilingTest.cpp MAIN own
+    LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_accessibility_depth_test unit/AccessibilityDepthTest.cpp
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_reading_order_wiring_test unit/ReadingOrderWiringTest.cpp
@@ -126,6 +130,8 @@ averunie_add_test(averunie_merge_outline_test unit/MergeOutlineTest.cpp MAIN own
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_merge_metadata_test unit/MergeMetadataTest.cpp MAIN own
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_mapped_file_test unit/MappedFileTest.cpp
+    LIBRARIES averunie_formats Qt6::Core)
 averunie_add_test(averunie_orientation_box_test unit/OrientationBoxTest.cpp MAIN own
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_search_service_test unit/SearchServiceTest.cpp MAIN own
