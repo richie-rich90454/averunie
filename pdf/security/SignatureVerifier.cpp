@@ -542,7 +542,7 @@ QString bioText(BIO *bio)
     return QString::fromUtf8(data, static_cast<int>(length)).trimmed();
 }
 
-QString nameToText(X509_NAME *name)
+QString nameToText(const X509_NAME *name)
 {
     if (name == nullptr) {
         return {};
@@ -551,7 +551,8 @@ QString nameToText(X509_NAME *name)
     if (!bio) {
         return {};
     }
-    X509_NAME_print_ex(bio.get(), name, 0, XN_FLAG_RFC2253);
+    // OpenSSL 3 takes a const name; older LibreSSL builds do not.
+    X509_NAME_print_ex(bio.get(), const_cast<X509_NAME *>(name), 0, XN_FLAG_RFC2253);
     return bioText(bio.get());
 }
 
@@ -1039,7 +1040,7 @@ CmsVerification verifyDetachedCms(const QByteArray &cmsDer,
         if (signingTimeIndex >= 0) {
             X509_ATTRIBUTE *attribute =
                 CMS_signed_get_attr(signerInfo, signingTimeIndex);
-            ASN1_TYPE *value =
+            const ASN1_TYPE *value =
                 attribute ? X509_ATTRIBUTE_get0_type(attribute, 0) : nullptr;
             ASN1_TIME *time = nullptr;
             if (value != nullptr) {
