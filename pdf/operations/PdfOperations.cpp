@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "pdf/attachments/PageLabels.h"
+#include "pdf/forms/PdfFormInspector.h"
 
 #ifdef AVERUNIE_HAVE_QPDF
 #include <qpdf/Buffer.hh>
@@ -777,6 +778,189 @@ QString describeRange(const PageLabelRange &range)
         .arg(range.startNumber);
 }
 
+// ---------------------------------------------------------------------------
+// AcroForm merging
+// ---------------------------------------------------------------------------
+
+constexpr int kMaxFormDepth = 64;
+
+QString objectKey(QPDFObjectHandle object)
+{
+    const QPDFObjGen id = object.getObjGen();
+    return QStringLiteral("%1.%2").arg(id.getObj()).arg(id.getGen());
+}
+
+bool isWidgetAnnotation(QPDFObjectHandle node)
+{
+    const QPDFObjectHandle subtype = node.getKey("/Subtype");
+    return subtype.isName() && subtype.getName() == "/Widget";
+}
+
+/// The same split the form inspector uses: a kid with a name, a type or its own
+/// kids is a field; any other typed kid is a widget annotation.
+bool isFieldKid(QPDFObjectHandle kid)
+{
+    return kid.hasKey("/T") || kid.hasKey("/FT") || kid.hasKey("/Kids");
+}
+
+std::vector<QPDFObjectHandle> fieldKids(QPDFObjectHandle node)
+{
+    std::vector<QPDFObjectHandle> result;
+    const QPDFObjectHandle kids = node.getKey("/Kids");
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            const QPDFObjectHandle kid = kids.getArrayItem(index);
+            if (kid.isDictionary() && isFieldKid(kid)) {
+                result.push_back(kid);
+            }
+        }
+    }
+    return result;
+}
+
+/// Appends " (2)", " (3)" until the name is unused, like attachment renaming.
+QString uniqueFieldName(const QString &name, QSet<QString> &used)
+{
+    if (!used.contains(name)) {
+        used.insert(name);
+        return name;
+    }
+    QString candidate;
+    int counter = 2;
+    do {
+        candidate = QStringLiteral("%1 (%2)").arg(name).arg(counter);
+        ++counter;
+    } while (used.contains(candidate));
+    used.insert(candidate);
+    return candidate;
+}
+
+/// Renames terminal fields whose fully qualified name repeats. The /T entry
+/// is updated so the tree stays consistent with the new name.
+void renameDuplicateFields(QPDFObjectHandle node, const QString &prefix, bool inheritedType,
+                          QSet<QString> &used, int &renamed, int depth)
+{
+    if (depth > kMaxFormDepth || !node.isDictionary()) {
+        return;
+    }
+    const QString partial = pdfText(node.getKey("/T"));
+    QString name = prefix;
+    if (!partial.isEmpty()) {
+        name = prefix.isEmpty() ? partial : prefix + QLatin1Char('.') + partial;
+    }
+
+    const std::vector<QPDFObjectHandle> children = fieldKids(node);
+    const bool terminal = children.empty() && (node.hasKey("/FT") || inheritedType);
+    if (terminal) {
+        const QString assigned = uniqueFieldName(name, used);
+        if (assigned != name) {
+            ++renamed;
+            QString newPartial;
+            if (!partial.isEmpty()) {
+                newPartial = assigned.mid(prefix.isEmpty() ? 0 : prefix.size() + 1);
+            } else {
+                // No partial name to extend; the full name becomes the new /T.
+                newPartial = assigned;
+            }
+            node.replaceKey("/T", QPDFObjectHandle::newUnicodeString(newPartial.toStdString()));
+            name = assigned;
+        }
+    }
+    const bool type = inheritedType || node.hasKey("/FT");
+    for (QPDFObjectHandle child : children) {
+        renameDuplicateFields(child, name, type, used, renamed, depth + 1);
+    }
+}
+
+QHash<QString, int> annotationPageMap(const std::vector<PageHelper> &pages)
+{
+    QHash<QString, int> map;
+    for (int index = 0; index < static_cast<int>(pages.size()); ++index) {
+        const QPDFObjectHandle annotations = pages.at(static_cast<std::size_t>(index)).getObjectHandle().getKey("/Annots");
+        if (!annotations.isArray()) {
+            continue;
+        }
+        for (int item = 0; item < annotations.getArrayNItems(); ++item) {
+            map.insert(objectKey(annotations.getArrayItem(item)), index);
+        }
+    }
+    return map;
+}
+
+/// Points every widget at the merged page that carries it. Widgets copied with
+/// their page already reference the copied page; this also repairs widgets whose
+/// /P was missing or pointed somewhere else in the input.
+void remapWidgetPages(QPDFObjectHandle node, const QHash<QString, int> &annotationPages,
+                      const std::vector<PageHelper> &pages, int depth)
+{
+    if (depth > kMaxFormDepth || !node.isDictionary()) {
+        return;
+    }
+    const auto remap = [&annotationPages, &pages](QPDFObjectHandle widget) {
+        const auto found = annotationPages.constFind(objectKey(widget));
+        if (found != annotationPages.constEnd()) {
+            widget.replaceKey("/P", pages.at(static_cast<std::size_t>(*found)).getObjectHandle());
+        }
+    };
+    if (isWidgetAnnotation(node)) {
+        remap(node);
+    }
+    const QPDFObjectHandle kids = node.getKey("/Kids");
+    if (!kids.isArray()) {
+        return;
+    }
+    for (int index = 0; index < kids.getArrayNItems(); ++index) {
+        const QPDFObjectHandle kid = kids.getArrayItem(index);
+        if (!kid.isDictionary()) {
+            continue;
+        }
+        if (isWidgetAnnotation(kid)) {
+            remap(kid);
+        }
+        if (isFieldKid(kid)) {
+            remapWidgetPages(kid, annotationPages, pages, depth + 1);
+        }
+    }
+}
+
+/// Copies a /DR dictionary into the merged one, keeping the first object for
+/// every resource name so keys stay unique.
+void mergeDefaultResources(QPDF &source, QPDF &output, QPDFObjectHandle sourceDr,
+                           QPDFObjectHandle targetDr)
+{
+    if (!sourceDr.isDictionary()) {
+        return;
+    }
+    for (const std::string &category : sourceDr.getKeys()) {
+        const QPDFObjectHandle sourceCategory = sourceDr.getKey(category);
+        if (!sourceCategory.isDictionary()) {
+            continue;
+        }
+        QPDFObjectHandle targetCategory = targetDr.getKey(category);
+        if (!targetCategory.isDictionary()) {
+            targetCategory = QPDFObjectHandle::newDictionary();
+            targetDr.replaceKey(category, targetCategory);
+        }
+        for (const std::string &key : sourceCategory.getKeys()) {
+            if (targetCategory.hasKey(key)) {
+                continue;
+            }
+            QPDFObjectHandle value = sourceCategory.getKey(key);
+            if (!value.isIndirect()) {
+                value = source.makeIndirectObject(value);
+            }
+            targetCategory.replaceKey(key, output.copyForeignObject(value));
+        }
+    }
+}
+
+struct ExpectedFormField
+{
+    QString name;
+    QString value;
+    int pageIndex = -1;
+};
+
 #endif // AVERUNIE_HAVE_QPDF
 
 [[maybe_unused]] std::unexpected<Error> qpdfUnavailable()
@@ -905,6 +1089,16 @@ Status PdfOperations::merge(const MergeRequest &request)
         QSet<QString> usedAttachmentNames;
         int discoveredAttachments = 0;
 
+        QPDFObjectHandle mergedFields = QPDFObjectHandle::newArray();
+        QPDFObjectHandle mergedDr = QPDFObjectHandle::newDictionary();
+        QString mergedDefaultAppearance;
+        bool needAppearances = false;
+        int xfaInputs = 0;
+        int sourceFieldCount = 0;
+        int renamedFieldCount = 0;
+        QVector<ExpectedFormField> expectedFields;
+        QSet<QString> usedExpectedFieldNames;
+
         std::vector<InputOutline> documents;
         documents.reserve(static_cast<std::size_t>(request.inputs.size()));
         int pageOffset = 0;
@@ -972,6 +1166,51 @@ Status PdfOperations::merge(const MergeRequest &request)
                 }
                 outputPages.addPage(page, false);
             }
+
+            // Forms are copied only after this input's pages exist in the
+            // output: qpdf then maps shared widget annotations and their /P
+            // page references onto the already-copied pages instead of
+            // duplicating them.
+            const QPDFObjectHandle acroForm = source.getRoot().getKey("/AcroForm");
+            if (acroForm.isDictionary()) {
+                if (acroForm.hasKey("/XFA")) {
+                    ++xfaInputs;
+                }
+                const QPDFObjectHandle fields = acroForm.getKey("/Fields");
+                if (fields.isArray()) {
+                    for (int index = 0; index < fields.getArrayNItems(); ++index) {
+                        const QPDFObjectHandle field = fields.getArrayItem(index);
+                        if (field.isDictionary()) {
+                            QPDFObjectHandle copyable =
+                                field.isIndirect() ? field : source.makeIndirectObject(field);
+                            mergedFields.appendItem(output.copyForeignObject(copyable));
+                        }
+                    }
+                }
+                mergeDefaultResources(source, output, acroForm.getKey("/DR"), mergedDr);
+                if (mergedDefaultAppearance.isEmpty()) {
+                    const QPDFObjectHandle appearance = acroForm.getKey("/DA");
+                    if (appearance.isString()) {
+                        mergedDefaultAppearance = QString::fromStdString(appearance.getStringValue());
+                    }
+                }
+                const QPDFObjectHandle appearances = acroForm.getKey("/NeedAppearances");
+                if (appearances.isBool() && appearances.getBoolValue()) {
+                    needAppearances = true;
+                }
+            }
+            const PdfFormInspectionRequest inspectInput{input, QString()};
+            if (const auto inspection = PdfFormInspector::inspect(inspectInput); inspection) {
+                for (const PdfFormField &field : inspection->fields) {
+                    ++sourceFieldCount;
+                    ExpectedFormField expected;
+                    expected.name = uniqueFieldName(field.fullyQualifiedName, usedExpectedFieldNames);
+                    expected.value = field.value;
+                    expected.pageIndex = field.pageIndex >= 0 ? field.pageIndex + document.pageOffset
+                                                              : -1;
+                    expectedFields.append(std::move(expected));
+                }
+            }
         }
 
         const auto mergedPages = outputPages.getAllPages();
@@ -979,6 +1218,34 @@ Status PdfOperations::merge(const MergeRequest &request)
             return fail(ErrorCode::InvalidDocument,
                         QStringLiteral("The merged PDF would have no pages"),
                         QStringLiteral("Add at least one PDF with pages."));
+        }
+
+        // Duplicate fully qualified names get a deterministic suffix, then
+        // every widget is pointed at the merged page that carries it.
+        QSet<QString> usedFieldNames;
+        for (int index = 0; index < mergedFields.getArrayNItems(); ++index) {
+            renameDuplicateFields(mergedFields.getArrayItem(index), QString(), false,
+                                  usedFieldNames, renamedFieldCount, 0);
+        }
+        const QHash<QString, int> annotationPages = annotationPageMap(mergedPages);
+        for (int index = 0; index < mergedFields.getArrayNItems(); ++index) {
+            remapWidgetPages(mergedFields.getArrayItem(index), annotationPages, mergedPages, 0);
+        }
+
+        if (mergedFields.getArrayNItems() > 0) {
+            QPDFObjectHandle acroForm = QPDFObjectHandle::newDictionary();
+            acroForm.replaceKey("/Fields", mergedFields);
+            if (!mergedDr.getKeys().empty()) {
+                acroForm.replaceKey("/DR", output.makeIndirectObject(mergedDr));
+            }
+            if (!mergedDefaultAppearance.isEmpty()) {
+                acroForm.replaceKey("/DA",
+                                    QPDFObjectHandle::newString(mergedDefaultAppearance.toStdString()));
+            }
+            if (needAppearances) {
+                acroForm.replaceKey("/NeedAppearances", QPDFObjectHandle::newBool(true));
+            }
+            output.getRoot().replaceKey("/AcroForm", output.makeIndirectObject(acroForm));
         }
 
         // The first non-empty title wins; with several inputs the count is
@@ -1047,6 +1314,40 @@ Status PdfOperations::merge(const MergeRequest &request)
 
         writeMergedOutline(output, documents, mergedPages);
         writeOutput(output, request.outputPath);
+
+        // Read the written file back through the same inspector the UI uses,
+        // so the merged form is proven, not just assumed.
+        const PdfFormInspectionRequest inspectOutput{request.outputPath, QString()};
+        const auto outputInspection = PdfFormInspector::inspect(inspectOutput);
+        if (!outputInspection) {
+            return fail(QStringLiteral("The output did not validate"),
+                        outputInspection.error().toString());
+        }
+        if (outputInspection->xfaPresent) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("The merged output still carries an XFA form."));
+        }
+        if (static_cast<int>(outputInspection->fields.size()) != expectedFields.size()) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("The merged form has %1 field(s) instead of %2.")
+                            .arg(outputInspection->fields.size())
+                            .arg(expectedFields.size()));
+        }
+        for (int index = 0; index < expectedFields.size(); ++index) {
+            const PdfFormField &actual = outputInspection->fields.at(index);
+            const ExpectedFormField &expected = expectedFields.at(index);
+            if (actual.fullyQualifiedName != expected.name || actual.value != expected.value
+                || actual.pageIndex != expected.pageIndex) {
+                return fail(QStringLiteral("The output did not validate"),
+                            QStringLiteral("Field %1 reads back as \"%2\" = \"%3\" on page %4 instead of \"%5\" = \"%6\" on page %7.")
+                                .arg(index + 1)
+                                .arg(actual.fullyQualifiedName, actual.value)
+                                .arg(actual.pageIndex + 1)
+                                .arg(expected.name, expected.value)
+                                .arg(expected.pageIndex + 1));
+            }
+        }
+
         const QVector<DocumentSnapshot> inputs = snapshotAll(request.inputs);
         int expectedPages = 0;
         for (const DocumentSnapshot &input : inputs) {
@@ -1068,6 +1369,29 @@ Status PdfOperations::merge(const MergeRequest &request)
         classifyMergeFindings(m_preservationReports.last(), declaredLanguages, mergedLanguage,
                               xmpInputs, discoveredAttachments,
                               static_cast<int>(expectedAttachments.size()));
+
+        OperationPreservation &mergedReport = m_preservationReports.last();
+        for (PreservationFinding &finding : mergedReport.diff.findings) {
+            if (finding.item == QLatin1String("Form fields")
+                && (finding.state == PreservationState::Lost
+                    || finding.state == PreservationState::Changed)) {
+                finding.state = PreservationState::Expected;
+                finding.explanation = QStringLiteral(
+                    "Merge combined the AcroForm field trees; duplicate fully qualified names were renamed deterministically.");
+            }
+        }
+        mergedReport.diff.findings.append(PreservationFinding{
+            QStringLiteral("AcroForm"), PreservationState::Expected,
+            QStringLiteral("%1 field(s)").arg(sourceFieldCount),
+            QStringLiteral("%1 field(s)").arg(outputInspection->fields.size()),
+            QStringLiteral("Fields, default resources and appearance streams were merged; %1 name(s) were renamed.")
+                .arg(renamedFieldCount)});
+        if (xfaInputs > 0) {
+            mergedReport.diff.findings.append(PreservationFinding{
+                QStringLiteral("XFA forms"), PreservationState::Expected,
+                QStringLiteral("%1 input(s)").arg(xfaInputs), QStringLiteral("not carried"),
+                QStringLiteral("XFA is not supported, so the XFA layer was left out of the merged document.")});
+        }
 
         // Reopen the written file and prove the document-level structure reads
         // back as built, not just that qpdf wrote something.

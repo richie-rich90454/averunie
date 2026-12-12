@@ -132,6 +132,8 @@ averunie_add_test(averunie_merge_outline_test unit/MergeOutlineTest.cpp MAIN own
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_merge_metadata_test unit/MergeMetadataTest.cpp MAIN own
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
+averunie_add_test(averunie_merge_forms_test unit/MergeFormsTest.cpp MAIN own
+    LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_mapped_file_test unit/MappedFileTest.cpp
     LIBRARIES averunie_formats Qt6::Core)
 averunie_add_test(averunie_orientation_box_test unit/OrientationBoxTest.cpp MAIN own

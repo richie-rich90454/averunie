@@ -33,7 +33,10 @@ struct OperationPreservation
 /// rebuilt Info dictionary (first title with a document count, joined and
 /// de-duplicated author/subject/keywords, Averunie as creator and producer,
 /// dates from the newest input), the XMP packet when exactly one input has
-/// one, and every embedded file (duplicate names get a numeric suffix).
+/// one, every embedded file (duplicate names get a numeric suffix), and the
+/// merged /AcroForm field trees (duplicate fully qualified field names get a
+/// numeric suffix, /DR resources are merged, /DA comes from the first input,
+/// /NeedAppearances survives from any input, and /XFA is never carried).
 ///
 /// Preservation expectations, one entry per output:
 /// - Merge: the output page count equals the sum of the input page counts.
