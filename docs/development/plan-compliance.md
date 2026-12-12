@@ -9,52 +9,62 @@ marked as such.
 ## Method and environment
 
 - Repository: `C:\Users\rjian\Desktop\averunie`, Windows 11 x64, git checkout at
-  `27ac681` ("test(gui): cover cumulative view rotation and cleanup"). The
-  working tree is clean except this document. This audit owns only this
+  `f35fa26` ("docs: record the successful Windows, Linux, and macOS CI runs").
+  The working tree is clean except this document. This audit owns only this
   document; it did not modify source or `CMakeLists.txt`.
-- **No build tree exists at HEAD** (the `build/` directory was removed in a
-  cache cleanup). This audit did not configure a new one: a full Qt/qpdf/
-  Tesseract configure and build is not a quick check. Claims below were
-  re-verified in source and CMake at HEAD; test-pass counts are marked as
-  *recorded* rather than re-run. Nothing is presented as freshly executed when
-  it was not.
-- Toolchain recorded by the previous audit: MSVC 14.50 (Visual Studio 18
-  Community, `cl.exe`), Ninja, CMake 4.x, Qt 6.12.1 (`msvc2022_64`) from
-  `.deps/Qt`. PLAN names MSVC 2022 / v143; the installed toolset is newer, but
-  it is still one MSVC toolchain (no MinGW/MSVC mixing).
+- Toolchain: MSVC 14.50 (Visual Studio 18 Community, `cl.exe`), Ninja, CMake
+  4.x, Qt 6.12.1 (`msvc2022_64`) from `.deps/Qt`. PLAN names MSVC 2022 / v143;
+  the installed toolset is newer, but it is still one MSVC toolchain (no
+  MinGW/MSVC mixing).
+- **A Debug build tree exists at `build/final`** (Qt shared, ONNX off,
+  `CMAKE_BUILD_TYPE=Debug`). This audit finished its remaining targets (107
+  Ninja steps) in the MSVC developer environment and ran CTest:
+  **61 registered tests, 60 passed, 1 failed** (49.5 s). The single failure is
+  `averunie_ocr_accuracy_test` on mean bounding-box IoU, analyzed in section
+  21. These are real local results, not cited ones. The ONNX Runtime session
+  suite is Release-only and is not part of this count.
+- The hosted GitHub Actions workflows for Windows, Linux, and macOS are
+  recorded as successful for commit `1f0ff74` (run IDs in the CI section
+  below). That record comes from the repository; this audit cannot query
+  GitHub Actions. The hosted jobs install Qt but not the vcpkg engines, so
+  engine-dependent tests take their "engine unavailable" paths there; a CI
+  pass does not by itself validate Tesseract or ONNX behavior.
 - Qt is **shared** here: only the shared `msvc2022_64` tree is installed under
   `.deps/Qt`. A fully static build would require a Qt (and therefore PDFium)
   source build, which is not present as a complete Qt PDF installation.
-- Native engines recorded in the previous Debug configure: qpdf 12.4.2,
-  Tesseract 5.5.5, Leptonica 1.87.0, Minizip-ng 4.0.10, zlib 1.3.1, the SQLite
-  amalgamation, vendored GoogleTest, and Qt PDF. OpenSSL headers and libraries
-  are present under `.deps/vcpkg`, so PDF signature verification is compiled
-  with real CMS math and OS-trust-store certificate checks.
+- Native engines in this Debug tree: qpdf 12.4.2, Tesseract 5.5.5, Leptonica
+  1.87.0, Minizip-ng 4.1.0, zlib 1.4, ONNX Runtime 1.32.0 (installed but off),
+  the SQLite amalgamation, vendored GoogleTest, and Qt PDF. OpenSSL headers and
+  libraries are present under `.deps/vcpkg`, so PDF signature verification is
+  compiled with real CMS math and OS-trust-store certificate checks.
 - ONNX Runtime is installed under `.deps/vcpkg`. It is **enabled in the
   `windows-release` preset** (`CMakePresets.json` sets
   `AVERUNIE_ENABLE_ONNX=ON`) and off in Debug. A licensed recognition pack is
   bundled at `models/onnx/default` (PaddleOCR PP-OCRv5 mobile recognition,
   Apache-2.0, `model.onnx` 16.5 MB, `charset.txt`, `model.json`, `LICENSE`).
   The real session adapter and `averunie_onnx_session_test` are Release-only.
-- **Test registration at HEAD: 55 CTest entries** in the Debug configuration,
-  counted from CMake: 41 unit tests in `tests/CMakeLists.txt` (including the
-  print-pipeline test when Qt PrintSupport is found), 2 integration tests,
-  2 regression tests, 1 OCR evaluation test, and 9 Qt Test GUI suites
-  (`tests/gui/CMakeLists.txt`: MainWindow, ThemeManager, AccessibilitySmoke,
-  HighContrastTheme, SpreadView, SecurityTools, PDF workspace, Rotation,
-  SignaturesPanel). The project records a **55/55 pass**; this audit confirms
-  the 55 registrations but did not re-run them (no build tree). The ONNX
-  Runtime session suite is Release-only, so it is not part of the Debug count.
-- Portable package: `dist/Averunie-x64-portable` and its ZIP (77.9 MB), rebuilt
+- **Test registration at HEAD: 61 CTest entries** in the Debug configuration,
+  counted from CTest and CMake: 47 unit tests in `tests/CMakeLists.txt`
+  (including the print-pipeline test when Qt PrintSupport is found), 2
+  integration tests, 2 regression tests, 1 OCR evaluation test, and 9 Qt Test
+  GUI suites (`tests/gui/CMakeLists.txt`: MainWindow, ThemeManager,
+  AccessibilitySmoke, HighContrastTheme, SpreadView, SecurityTools, PDF
+  workspace, Rotation, SignaturesPanel). The six tests added since the previous
+  audit are preservation, image cleanup, layout analysis, accessibility depth,
+  EPUB fidelity, and form inheritance. This audit ran all 61: **60 passed and
+  `averunie_ocr_accuracy_test` failed** (section 21). The ONNX Runtime session
+  suite is Release-only, so it is not part of the Debug count.
+- Portable package: `dist/Averunie-x64-portable` and its ZIP (78.1 MB; 74.5 MiB), rebuilt
   2026-12-11. It contains the GUI, worker, CLI, Qt DLLs and plugins, fonts,
   licenses, themes, `models/onnx` and `models/tesseract`, README, external
   `Averunie.exe.manifest`, and `portable.flag`. No TLS backend or
   network-information plugin is shipped (`package-windows.ps1 --skip-plugin-types
   tls,networkinformation`). `Qt6Network.dll` remains because `Qt6Pdf.dll`
   imports it; Averunie opens no connection.
-- Linux and macOS were **not** built or run on this machine. Their presets,
-  workflows, and packaging scripts exist, but the workflow files themselves say
-  they have not been run.
+- Linux and macOS are now verified by their hosted CI runs (and Linux
+  additionally by an earlier WSL build). Their presets, workflows, and
+  packaging scripts exist; packaging is only exercised on tagged builds, so
+  the packaged artifacts themselves are still unverified here.
 - The only working-tree change is this document.
 
 ## Status legend
@@ -105,8 +115,8 @@ part is code work and which part is an environment limit.
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| CMake >= 3.28, Ninja, C++23, presets, CTest | Implemented | `CMakeLists.txt:1`, `CMakePresets.json`, Ninja build tree, CTest registers 55 tests at HEAD. | None. |
-| Reproducible pinned dependency versions; no automatic fetch in a normal build | Partially implemented | `licenses/dependencies.json` pins qpdf 12.4.2, Tesseract 5.5.5, Leptonica 1.87.0, Qt 6.12.1, zlib 1.3.1, Minizip-ng 4.0.10, and the PP-OCRv5 model; GoogleTest is vendored. | ONNX Runtime is recorded as `unpinned`; Qt is obtained from the online repository without a hash pin; the GoogleTest FetchContent fallback still exists in `tests/CMakeLists.txt`. |
+| CMake >= 3.28, Ninja, C++23, presets, CTest | Implemented | `CMakeLists.txt:1`, `CMakePresets.json`, Ninja build tree at `build/final`, CTest registers 61 tests at HEAD (60 passed, 1 failed locally). | None. |
+| Reproducible pinned dependency versions; no automatic fetch in a normal build | Partially implemented | `licenses/dependencies.json` pins qpdf 12.4.2, Tesseract 5.5.5, Leptonica 1.87.0, Qt 6.12.1, and the PP-OCRv5 model; GoogleTest is vendored. | ONNX Runtime is recorded as `unpinned` (the installed tree has 1.32.0); the manifest still says zlib 1.3.1 and Minizip-ng 4.0.10 while the installed tree has zlib 1.4 and Minizip-ng 4.1.0; Qt is obtained from the online repository without a hash pin; the GoogleTest FetchContent fallback still exists in `tests/CMakeLists.txt`. |
 | Repository includes dependency manifest, version records, build/packaging/testing/license-audit scripts | Implemented | `licenses/dependencies.json`, `tools/build/*.ps1`, `tools/package/*`, `tools/license-audit/*`, `tools/performance/*`, presets, and CTest. | No dedicated dependency manifest outside the license manifest. |
 | Windows flags (`/W4`, `/permissive-`, `/utf-8`, `/EHsc`, `/O2`), PDBs, ASan preset | Implemented | `cmake/CompilerOptions.cmake`; the `windows-sanitized` preset uses `/fsanitize=address`. | `/std:c++23` comes from `CMAKE_CXX_STANDARD 23` rather than a literal flag. |
 | No developer-specific absolute paths | Implemented | Dependency discovery is relative or `CMAKE_PREFIX_PATH`/`QT_ROOT` based. | None found. |
@@ -115,7 +125,7 @@ part is code work and which part is an environment limit.
 | Tesseract OCR: text, words, boxes, confidence, segmentation | Implemented | `TesseractProvider` in `processing/ocr/OcrEngine.cpp` returns lines, words, normalized boxes, confidence, language. | None. |
 | ONNX Runtime secondary OCR with versioned model packs | Implemented (Release) / Environment-limited (Debug) | `OnnxOcrProvider` implements the pack contract (`OnnxModelPack` load/validate, letterbox+normalize preprocessing, CTC-greedy and argmax decoding with time-aligned word boxes); the real session adapter is in the Release ONNX build; the bundled PP-OCRv5 pack recognizes a rendered sample. `models/onnx/README.md` documents the layout. | Debug builds cannot link the vcpkg static ONNX package because of its ONNX schema-registry assertion; see the environment section. |
 | Hybrid selection: automatic + manual, fast/balanced/accuracy | Partially implemented | `OcrEngineKind` (Automatic/Tesseract/Onnx), `OcrMode` (Fast/Balanced/Accuracy); automatic prefers Tesseract; ONNX is selectable when the Release build provides it. | Quality/layout/script-based selection is not real, and the modes mainly change Tesseract segmentation. |
-| Image processing with QImage + Leptonica (rotate, deskew, grayscale, threshold, denoise, contrast, crop, resize) | Partially implemented | `processing/ocr/ImagePreprocessor` has grayscale, global/adaptive threshold, median denoise, contrast stretch, skew estimate, deskew (rotation), resolution normalization, **automatic orientation detection** (`detectOrientation`, 4-way run-length/margin scoring) and 90-degree `rotate`. OCR applies OSD first and falls back to the heuristic (`OcrEngine.cpp:368-395`). `OrientationTest` has 5 cases. | No cropping or background cleanup; Leptonica is not used directly. Orientation is quarter-turn + OSD; arbitrary skew is handled separately by deskew. |
+| Image processing with QImage + Leptonica (rotate, deskew, grayscale, threshold, denoise, contrast, crop, resize) | Partially implemented | `processing/ocr/ImagePreprocessor` has grayscale, global/adaptive threshold, median denoise, contrast stretch, skew estimate, deskew (rotation), resolution normalization, **automatic orientation detection** (`detectOrientation`, 4-way run-length/margin scoring), 90-degree `rotate`, **background flattening** (`flattenBackground`), **speckle removal** (`removeSpeckles`), and **content cropping** (`cropToContent`, bounded per side). The OCR defaults enable background cleanup and crop (`OcrOptions`). OCR applies OSD first and falls back to the heuristic (`OcrEngine.cpp:366-395`). `OrientationTest` has 5 cases and `ImageCleanupTest` has 7. | Leptonica is not used directly: all preprocessing is QImage code. Orientation is quarter-turn + OSD; arbitrary skew is handled separately by deskew. Cropping changes the image geometry without remapping word boxes (the IoU failure in section 21). |
 | Archive/XML: Minizip-ng, Qt XML, no external entities, no script execution | Implemented | `formats/archive/ZipArchive` (path-traversal and size limits), `SecureXmlReader` (size/depth/entity limits); HTML is parsed without executing scripts. | None found. |
 
 ## 5. Core architecture (PLAN 8-9)
@@ -133,7 +143,7 @@ part is code work and which part is an environment limit.
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Open, render, navigate, thumbnails, search, select/copy text, zoom, fit page/width, continuous/single/two-page, bookmarks, outline, metadata, print, encrypted open | Partially implemented | `DocumentWorkspace` (QPdfView, search model, thumbnail strip, page spin, fit/zoom, layouts, print via `PrintPipeline`), `PdfSpreadView`, outline/bookmark panels, password prompt; `SpreadViewTest` covers spread navigation, shared search, and keyboard navigation. | Reading-mode controls beyond layout are limited. |
+| Open, render, navigate, thumbnails, search, select/copy text, zoom, fit page/width, continuous/single/two-page, bookmarks, outline, metadata, print, encrypted open | Partially implemented | `DocumentWorkspace` (QPdfView, search model, thumbnail strip, page spin, fit/zoom, layouts, print via `PrintPipeline`), `PdfSpreadView`, outline/bookmark panels, password prompt; `SpreadViewTest` covers spread navigation, shared search, and keyboard navigation. PDF file output uses `QPdfWriter`, so it does not contact the printer subsystem (`PrintPipeline::printPdfToFile`, `PrintPipelineTest`). | Reading-mode controls beyond layout are limited. |
 | Page rotation | Implemented | `DocumentWorkspace::rotateViewLeft/Right` rotate the view by writing a qpdf-rotated **temporary** copy and reloading it (`applyViewRotation`, `DocumentWorkspace.cpp:1675-1761`); the angle is cumulative from the original; reset and document close delete the temp files. `RotationTest` verifies accumulation, reset, and temp-file cleanup, and hashes the source to prove it is unchanged. A separate button still opens PDF tools for a permanent rotation. | The rotated view is a temporary file, not an in-place edit of the open document; annotation authoring is disabled while rotated (the UI says so). |
 | Viewer performance: visible pages first, bounded page cache, separate thumbnail cache, cancel obsolete jobs, large-page safety | Partially implemented | QPdfView lazy rendering; one-at-a-time thumbnails; `PageCache` is a tested byte-bounded LRU (128 MB default) used for thumbnails and printing. | The full-page viewer cache is QPdfView's; explicit cancellation of obsolete render jobs is not visible. |
 | Navigation: page number, thumbnail, outline, search result, prev/next, keyboard, highlight | Implemented | Page spin, thumbnail list, outline panel, search model, next/previous actions, `ShortcutCatalog` bindings, search highlighting; `SpreadViewTest::keyboardNavigationWorks`. | None found. |
@@ -146,7 +156,7 @@ part is code work and which part is an environment limit.
 | Change page labels where supported | Implemented | `PdfOperations::setPageLabels()` (`PdfOperations.cpp:778`) writes a `/PageLabels` number tree to a new file, reopens the output with qpdf, checks the page count, and reads the labels back through `PageLabelReader` (range count and each range compared) before reporting success. `PdfToolsPage.cpp:1621` exposes it; `PageLabels` also reads and formats labels for the viewer, and `AttachmentsTest` covers the reader. | No visual label preview beyond the resulting page list; non-contiguous custom styles are limited to what `PageLabelRange` models. |
 | Metadata inspection/editing (title, author, subject, keywords, creator, producer, dates, language) and separate removal | Partially implemented | `PdfMetadataInspector`, `PdfMetadataEditor` (Info dictionary + XMP), `PdfToolsPage` Metadata tab, `PdfMetadataTest` (19 tests). | Document language is not a `PdfInfoField` (the enum has 8 fields, no Language). Removal exists through the editor and compression options. |
 | Password protection: open encrypted, encrypt output, user/owner passwords, remove encryption, never log passwords | Implemented | `pdf/security/PdfEncryption.{h,cpp}`, encryption/decryption controls in `PdfToolsPage`, `PdfEncryptionTest` (8 tests). | Permission choices are exposed; credentials are never stored or logged. |
-| Forms: detect AcroForm, inspect fields/types/values, write simple text/checkbox, identify XFA unsupported | Implemented | `PdfFormInspector` (field tree, types, XFA detection/refusal, text/checkbox writing), `FormsPanel`, `FormFillingTest` (6 tests). | Complex fields/XFA are refused rather than edited, as PLAN requires. |
+| Forms: detect AcroForm, inspect fields/types/values, write simple text/checkbox, identify XFA unsupported | Implemented | `PdfFormInspector` (field tree, types, XFA detection/refusal, text/checkbox writing), `FormsPanel`, `FormFillingTest` (6 tests), and inherited field attributes (parent `/DA`, `/FT`, `/V`, flags) resolved through the field tree, covered by `FormInheritanceTest`. | Complex fields/XFA are refused rather than edited, as PLAN requires. |
 | Annotations: display/preserve; warn when affected; authoring (highlight, underline, strikeout, notes, text, shapes, stamps) | Implemented (beyond plan) | `PdfAnnotationInspector`, `AnnotationsPanel`, `PdfAnnotationWriter` (Highlight, Underline, StrikeOut, TextNote, FreeText, Square, Circle, Ink) wired into `DocumentWorkspace`; `AnnotationWriterTest` (6 tests). | No Stamp annotation. |
 | Digital signatures: detect fields, identify signed docs, warn before modification, disclose invalidation, no unvalidated trust claim | Implemented | `pdf/security/SignatureVerifier.{h,cpp}` parses `/Sig` dictionaries and `/ByteRange`, verifies detached CMS/PKCS#7 math with OpenSSL, and checks the signer certificate against the OS trust store (`CertificateTrust`: Trusted/Untrusted/SelfSigned/Expired). `CmsVerification` keeps cryptographic validity and certificate trust separate. `SignaturesPanel` exposes a Verify action, runs it off the GUI thread, and displays the report; `SignaturesPanelTest` covers availability, the table and summary, and accessible names. `SignatureVerifierTest` (11 source cases) covers dictionary parsing, detached CMS, byte-range tampering, incomplete ranges, contents-hole mismatch, and the qpdf document path. `signedPdfModificationWarning()` is used by annotation writing. | Revocation (CRL/OCSP), RFC 3161 timestamp validation, and trust-on-first-use are explicitly not performed. Compression and page operations do not yet surface a signature warning themselves. |
 | True redaction: remove content/searchable text/overlapping objects/images, preserve unrelated content, verify unrecoverable; otherwise mark unavailable | Implemented (with documented limits) | `pdf/redaction/PdfRedactor` does content/text/image/vector/annotation/form/outline removal, optional metadata removal, and multi-pass verification with qpdf and Qt PDF; controls exist in `PdfToolsPage` (Security tab); `RedactionTest` (5 tests). | Some content classes (patterns, XFA, JS, embedded files, text-as-outlines) are documented out of scope; it is not a certified redaction standard. |
@@ -155,7 +165,7 @@ part is code work and which part is an environment limit.
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Pre-compression inspection and estimated optimization report | Partially implemented | `PdfMetadataInspector` reports encryption, XMP, attachments, etc.; the tools page shows input size and engine. | No dedicated "what will be optimized" estimate before execution. |
+| Pre-compression inspection and estimated optimization report | Partially implemented | `PdfMetadataInspector` reports encryption, XMP, attachments, etc.; the tools page shows input size and engine; `DocumentPreservation::snapshot` now inventories pages and sizes, outline entries, links, form fields, annotations, attachments, document language, metadata, signature fields, and encryption before a rewrite (and signed input is refused unless explicitly confirmed). | No dedicated "what will be optimized" size/quality estimate before execution. |
 | Lossless structural optimization (default), qpdf, no intentional image quality loss | Implemented | `CompressionSettings::Lossless` → qpdf writer with object streams, Flate recompression, level 9. | None. |
 | Balanced image optimization, JPEG quality 85 | Partially implemented | Preset exists with quality 85 and suggested DPIs; `summary()` says qpdf does not apply them. | qpdf does not touch embedded images; Balanced is effectively structural-only unless Ghostscript is used. |
 | Small-file optimization (JPEG 70-80, thresholds) | Partially implemented | `SmallFile` preset (quality 75, DPIs) exists. | The qpdf backend ignores image settings. |
@@ -163,15 +173,15 @@ part is code work and which part is an environment limit.
 | Web optimization / linearization with explanation | Implemented | Linearize toggle and status text in `PdfToolsPage`; qpdf `setLinearization`. | None. |
 | Custom compression (quality, DPIs, object streams, recompression, linearization, metadata) | Implemented | `CompressionSettings` custom fields validated and exposed. | Image fields only take effect with Ghostscript. |
 | Compression report (sizes, delta, percent, images, settings, lossy, validation, larger-output honesty) | Implemented | `CompressionReport::{sizeSummary,percentSummary,imageSummary,toPlainText}`; never claims a reduction when the output is larger. | Image counts are "not reported by the engine" for Ghostscript and 0 for qpdf. |
-| Safeguards: separate output, validate, page count, dimensions, opens, preserve bookmarks/links/forms/annotations, signature warning, before/after comparison | Partially implemented | `CompressionRequest::validate()` rejects input==output; `PdfValidator` checks existence/open/page count/page sizes; `PagePreviewDialog` shows the page sequence. | No explicit bookmark/link/form/annotation preservation check, no signature-invalidation warning in the compression path, and no visual before/after image comparison. |
+| Safeguards: separate output, validate, page count, dimensions, opens, preserve bookmarks/links/forms/annotations, signature warning, before/after comparison | Partially implemented | `CompressionRequest::validate()` rejects input==output; `PdfValidator` checks existence/open/page count/page sizes; `PagePreviewDialog` shows the page sequence. `DocumentPreservation` snapshots the input and re-inspects the output, classifying pages, outline, links, forms, annotations, attachments, language, metadata, signatures, and encryption as preserved/changed/lost; signed input is refused unless `allowSignatureInvalidation` is set after a UI confirmation (`DocumentWorkspace.cpp:1249-1269`), and the report warns when a signature was invalidated. `PreservationTest` covers refusal, confirmed loss, and structure preservation. | No visual before/after image comparison. The preservation report is wired into compression only, not into page operations or annotation writing generally. |
 
 ## 9. OCR and reconstruction (PLAN 14)
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Pipeline: extraction, normalization, orientation, deskew, layout, engine choice, recognition, boxes, confidence, model, export | Partially implemented | `OcrPage` renders PDF pages, `ImagePreprocessor` (including orientation), `OcrEngine` (OSD + heuristic orientation, Tesseract, ONNX provider), `OcrCorrection`, `SearchablePdfWriter`, worker OCR handlers (`ocr-text`, `ocr-searchable-pdf`). | No layout-analysis stage and no document-model reconstruction from OCR. |
-| Preprocessing: orientation, deskew, rotation, noise, contrast, grayscale, adaptive threshold, background cleanup, crop, resolution normalization; keep original | Partially implemented | Grayscale, global/adaptive threshold, median denoise, contrast stretch, skew estimate, deskew/rotation, resolution normalization, automatic orientation (`detectOrientation`); the original image is kept. | No cropping or background cleanup. |
-| OCR output: text, words, lines, paragraphs, boxes, confidence, language, reading order | Partially implemented | Words, lines, boxes, confidence, language, aggregated text, orientation degrees/confidence in the result. | No paragraph structure or explicit reading-order reconstruction. |
+| Pipeline: extraction, normalization, orientation, deskew, layout, engine choice, recognition, boxes, confidence, model, export | Partially implemented | `OcrPage` renders PDF pages, `ImagePreprocessor` (including orientation), `OcrEngine` (OSD + heuristic orientation, Tesseract, ONNX provider), `OcrCorrection`, `SearchablePdfWriter`, worker OCR handlers (`ocr-text`, `ocr-searchable-pdf`). `LayoutAnalysis` now reconstructs lines, columns, paragraphs, headings, list items, and reading order from word boxes and is covered by `LayoutAnalysisTest` (9 tests). | `LayoutAnalysis` is not called from the OCR or export path yet, so OCR output still stops short of a document-model reconstruction. |
+| Preprocessing: orientation, deskew, rotation, noise, contrast, grayscale, adaptive threshold, background cleanup, crop, resolution normalization; keep original | Implemented | `ImagePreprocessor` provides all of these: grayscale, global/adaptive threshold, median denoise, contrast stretch, skew estimate, deskew/rotation, resolution normalization, automatic orientation, background flattening, speckle removal, and bounded content cropping. The original image is kept. `ImageCleanupTest` (7) and `OcrPreprocessorTest` cover the steps. | Leptonica is not used directly (all steps are QImage-based), but no PLAN 14.1 capability is missing. |
+| OCR output: text, words, lines, paragraphs, boxes, confidence, language, reading order | Partially implemented | Words, lines, boxes, confidence, language, aggregated text, orientation degrees/confidence in the result. `LayoutAnalysis` can derive paragraphs and reading order from words but is not yet part of the result. | No paragraph structure or reading order in `OcrPageResult` itself. |
 | Modular language packs for 8 priority languages; no auto-download | Implemented | `LanguagePacks` (priority codes, discovery, header validation, offline import), `LanguagePackPanel`; `eng.traineddata` and `osd.traineddata` are committed. | Other languages are user-installed, as required. |
 | Searchable PDFs with invisible text layer preserving appearance; inspect/correct before export | Implemented | `SearchablePdfWriter` (image + render-mode-3 text, validation, warnings); OCR page exports one page, batch exports multi-page; correction UI precedes export. | GUI export is single-page; multi-page is batch/worker only. |
 | OCR correction: side-by-side, highlighted regions, confidence, keyboard nav, edit, region reprocess; never silently guess | Implemented | `OcrCorrection` (original, edits, review flags, change log), `OcrPage` word navigation/split/merge/delete/review and region reprocess. | None found. |
@@ -180,11 +190,11 @@ part is code work and which part is an environment limit.
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| PDF inspection: title, language, tagged structure, headings, reading order, alt text, tables, link descriptions, embedded fonts, form labels, metadata, text quality | Partially implemented | `AccessibilityEngine` (8 document rules), `PdfStructureReport`/`PdfStructureTree` (10 structure checks), `ContrastAnalyzer`; the structure tree and findings are shown in `DocumentWorkspace`'s Structure tab; `docs/accessibility/rules.md` documents each rule. | Embedded-font and metadata checks are not structure rules; reading order is stored but not analyzed in the model. |
+| PDF inspection: title, language, tagged structure, headings, reading order, alt text, tables, link descriptions, embedded fonts, form labels, metadata, text quality | Partially implemented | `AccessibilityEngine` (9 rules, including `reading-order/sequence` when structure-tree hints are supplied), `PdfStructureReport`/`PdfStructureTree` (10 structure checks), `ContrastAnalyzer`; the structure tree and findings are shown in `DocumentWorkspace`'s Structure tab; `docs/accessibility/rules.md` documents each rule. `AccessibilityDepthTest` covers single-problem fixtures, a clean document, and four reading-order outcomes. | Embedded-font and metadata checks are not structure rules; reading-order hints are analyzed in the engine but not yet passed in from the workspace UI. |
 | Visual accessibility: contrast, color dependence, text size, image readability, layout complexity, hierarchy; human-judgment items marked review | Partially implemented | WCAG 2.2 contrast ratio, large-text thresholds, image color estimation; ambiguous cases produce "Needs review". | Color dependence, image readability, layout complexity, and visual hierarchy are not evaluated. |
 | Findings include rule id, description, severity, location, evidence, explanation, remediation, confidence, review status | Implemented | `core/domain/AccessibilityFinding.h`; documented in `rules.md`; `AccessibilityPage` shows and filters them. | None found. |
 | Reference WCAG 2.2, PDF/UA, ISO, Section 508; never claim certification | Implemented | Contrast follows WCAG 2.2; docs state no certification; `PdfStructureReport::claimsPdfUaCertification()` is always false. | ISO standards are not referenced in detail. |
-| Remediation: title, language, alt text, heading hierarchy, table headers, link descriptions, contrast, reading order; previewable and reversible | Partially implemented | `RemediationEngine` + `RemediationDialog` (before/after proposals, preview on a copy, selective apply, undo), and `PdfRemediationWriter` writes verified remediations back to PDF (`PdfRemediationWriterTest`, 4 tests). | Contrast adjustment and reading-order reconstruction are not offered. |
+| Remediation: title, language, alt text, heading hierarchy, table headers, link descriptions, contrast, reading order; previewable and reversible | Partially implemented | `RemediationEngine` + `RemediationDialog` (before/after proposals, preview on a copy, selective apply, undo), and `PdfRemediationWriter` writes verified remediations back to PDF (`PdfRemediationWriterTest`, 4 tests). Contrast remediation (`AdjustTextColor`) darkens the text until the WCAG ratio is met and is reversible (`AccessibilityDepthTest::ContrastRemediationMeetsRatioAndIsReversible`). | Reading-order reconstruction is not offered as a remediation. |
 
 ## 11. Office and other formats (PLAN 16-17)
 
@@ -195,7 +205,7 @@ part is code work and which part is an environment limit.
 | PPTX: slides, titles, text boxes, shapes, images, notes, reading order, alt text, metadata | Partially implemented | `PptxAdapter` (slide order, titles, text, image references + alt text, speaker notes). | Shape geometry is not modeled. |
 | ODF: ODT, ODS, ODP reusing ZIP+XML | Implemented | `OdfAdapter` through `OfficePackage`/`SecureXmlReader`. | Layout is not rendered. |
 | Office rendering via optional user-installed LibreOffice; do not bundle; explain limits otherwise | Implemented (optional) / Environment-limited | `LibreOfficeConverter` and `OfficeRenderAdapter` are compiled and unit-tested (`LibreOfficeConverterTest`, 8 tests); Settings exposes the path; `DocumentWorkspace` offers "Convert this Office document to PDF with LibreOffice" and validates the output; the UI explains unavailability. | `OfficeRenderAdapter` is not registered in the format registry (the UI uses `LibreOfficeConverter` directly). LibreOffice is user-supplied and was not verified installed here. |
-| Format table (PDF, PNG, JPEG, TIFF, BMP, SVG, EPUB, HTML, Markdown, TXT, CSV, TSV, XML, JSON, YAML, RTF) | Implemented (with limits) | `FormatDetector` + registered adapters cover every listed format: SVG through `ImageAdapter` when Qt Svg is present, RTF through `TextAdapter`'s minimal `parseRtf` (`TextAdapter.cpp:227`), and `docs/formats/support-matrix.md` documents the limits. | RTF is plain-paragraph extraction only and does not reproduce formatting. TIFF depends on a Qt TIFF image plugin, which this Qt build lacks. |
+| Format table (PDF, PNG, JPEG, TIFF, BMP, SVG, EPUB, HTML, Markdown, TXT, CSV, TSV, XML, JSON, YAML, RTF) | Implemented (with limits) | `FormatDetector` + registered adapters cover every listed format: SVG through `ImageAdapter` when Qt Svg is present, RTF through `TextAdapter`'s minimal `parseRtf`, and `docs/formats/support-matrix.md` documents the limits. `EpubAdapter` now follows spine order, builds the TOC from nav/NCX, reads landmarks and alt text, and maps semantic sections (covered by `EpubFidelityTest`). | RTF is plain-paragraph extraction only and does not reproduce formatting. TIFF depends on a Qt TIFF image plugin, which this Qt build lacks. |
 | Every adapter advertises real capabilities; no false editability | Implemented | `AdapterCapabilities` with notes; no adapter advertises write-back. | None found. |
 
 ## 12. Reader environment (PLAN 18)
@@ -292,12 +302,12 @@ part is code work and which part is an environment limit.
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Unit tests for models, metadata, compression config, OCR handling, geometry, accessibility rules, format ID, storage, export | Implemented | 41 unit test executables covering these areas (including ONNX provider, signature verifier, and orientation); 55 CTest entries are registered at HEAD and the project records 55/55 passing. | Geometry transformations are covered indirectly rather than by a dedicated suite. |
-| Integration tests: PDF open/render/compress/OCR/searchable/Office/batch/export/portable | Partially implemented | `PdfEngineTest` (15), `FormFillingTest` (6), `OfficeDocumentIntegrationTest` (14), `BatchOperationsTest` (12 passed + 1 skipped), `SearchablePdfWriterTest`, `PrintPipelineTest` (7). | No portable-storage integration test and no end-to-end GUI/batch test. |
+| Unit tests for models, metadata, compression config, OCR handling, geometry, accessibility rules, format ID, storage, export | Implemented | 47 unit test executables covering these areas (including ONNX provider, signature verifier, orientation, layout analysis, image cleanup, preservation, accessibility depth, EPUB fidelity, and form inheritance). 61 CTest entries are registered at HEAD; this audit ran them: 60 passed, 1 failed (`averunie_ocr_accuracy_test`). | Geometry transformations are covered indirectly rather than by a dedicated suite. |
+| Integration tests: PDF open/render/compress/OCR/searchable/Office/batch/export/portable | Partially implemented | `PdfEngineTest` (15), `FormFillingTest` (6), `OfficeDocumentIntegrationTest` (14), `BatchOperationsTest` (12 passed + 1 skipped), `SearchablePdfWriterTest`, `PrintPipelineTest` (11), `PreservationTest` (6), `EpubFidelityTest`. | No portable-storage integration test and no end-to-end GUI/batch test. |
 | Regression corpus of real-world documents (legally redistributable) | Partially implemented | `tests/corpus` has committed fixtures plus runtime-generated PDF/DOCX/XLSX/PPTX/ODT/EPUB/PNG; `CorpusDocumentsTest` (3 tests) opens each through the registry; every file's origin/license is documented. | It is a small synthetic/sample corpus, not scanned textbooks, multi-column, mathematical, encrypted, large, or multilingual real-world documents. |
-| OCR evaluation (CER/WER/layout/box/language accuracy) | Partially implemented | `tests/evaluation/OcrAccuracyTest.cpp` measures CER, WER, and box IoU on rendered samples at 12/18/24 pt and 96/150 DPI. Measured: CER 0.0000 in 23 of 24 cases, worst CER 0.0172 / WER 0.0833 (table columns, 24 pt); IoU 0.602-0.683. | Synthetic clean renders only, English only; no layout-detection or language-specific accuracy metric; no scanned-document corpus. |
-| PDF compression evaluation (size, quality, text/page/metadata/bookmark/annotation/form/signature preservation) | Partially implemented | `PdfEngineTest` checks lossless size, balanced non-lossiness, validation. | No visual-quality or preservation metrics. |
-| Accessibility evaluation with positive/negative/edge cases per rule | Partially implemented | `AccessibilityEngineTest` (9), `ContrastAnalyzerTest` (8), `PdfStructureTest` (18), `RemediationEngineTest` (6). | Not every rule has positive/negative/edge coverage; no known-limitations fixture per rule. |
+| OCR evaluation (CER/WER/layout/box/language accuracy) | Partially implemented | `tests/evaluation/OcrAccuracyTest.cpp` measures CER, WER, and box IoU on rendered samples at 12/18/24 pt and 96/150 DPI. **This audit ran it at HEAD (Debug build) and it fails**: text accuracy is good (CER 0.0000 in 23 of 24 cases, worst CER 0.0172 / WER 0.0833), but mean box IoU is 0.16-0.41 against thresholds of 0.3-0.55, so every case fails the IoU assertion. The earlier recorded IoU values of 0.602-0.683 no longer reproduce. | Synthetic clean renders only, English only; no layout-detection or language-specific accuracy metric; no scanned-document corpus. The box mismatch follows the default preprocessing crop (`OcrOptions::preprocessCrop = true`, applied at `ImagePreprocessor.cpp:766`, introduced by `06d33f4` after the previous audit): word boxes are normalized against the cropped image and are not remapped to the source page. The hosted CI does not install Tesseract, so this test skips there and cannot catch it. |
+| PDF compression evaluation (size, quality, text/page/metadata/bookmark/annotation/form/signature preservation) | Partially implemented | `PdfEngineTest` checks lossless size, balanced non-lossiness, validation; `PreservationTest` checks that lossless compression preserves the injected structure, that signed input is refused without the flag and reports signature loss with it, and that page loss is classified. | No visual-quality metric and no preservation check for Ghostscript output beyond the shared snapshot comparison. |
+| Accessibility evaluation with positive/negative/edge cases per rule | Partially implemented | `AccessibilityEngineTest` (9), `ContrastAnalyzerTest` (8), `PdfStructureTest` (18), `RemediationEngineTest` (6), `AccessibilityDepthTest` (7, including reading-order pass/fail/uncertain/no-geometry and contrast remediation). | Not every rule has positive/negative/edge coverage; no known-limitations fixture per rule. |
 | GUI testing: keyboard, resize, high DPI, dark/light, large docs, dialogs, cancellation, errors | Partially implemented | Nine Qt Test suites: MainWindow, ThemeManager, AccessibilitySmoke, HighContrastTheme, SpreadView (keyboard), SecurityTools, PDF workspace, Rotation (view rotation and temp cleanup), SignaturesPanel (verification table and accessible names). | No high-DPI, large-document, dialog, cancellation, or error GUI tests. |
 | Fuzzing: PDF boundaries, XML, ZIP, image decoders, OCR normalization | Partially implemented | `tests/fuzz` targets for zip, xml, detect, text with a corpus; MSVC deterministic driver and Clang libFuzzer. | No image-decoder or OCR-normalization targets; no PDF-structure fuzzer beyond magic-byte detection. |
 
@@ -307,7 +317,7 @@ part is code work and which part is an environment limit.
 |---|---|---|---|
 | Main license GPL-3.0-or-later | Implemented | `LICENSE`, `licenses/application/LICENSE`. | None. |
 | Qt notices, LGPL/GPL texts, source info, dynamic linking | Implemented | Qt license texts under `licenses/qt`; Qt DLLs deployed by `windeployqt` (dynamic linking, as PLAN prefers). | Source-offer text for Qt is not packaged as a written notice. |
-| Dependency policy table | Implemented | `licenses/dependencies.json` and `SBOM.md` match the PLAN policy (Qt, qpdf, Tesseract, Leptonica, ONNX, SQLite, Minizip-ng, Noto Sans, Ghostscript, LibreOffice) with versions; the PP-OCRv5 model is recorded with its Apache-2.0 license and source. | ONNX Runtime remains `unpinned`. |
+| Dependency policy table | Partially implemented | `licenses/dependencies.json` and `SBOM.md` match the PLAN policy (Qt, qpdf, Tesseract, Leptonica, ONNX, SQLite, Minizip-ng, Noto Sans, Ghostscript, LibreOffice) with versions; the PP-OCRv5 model is recorded with its Apache-2.0 license and source. | ONNX Runtime remains `unpinned`, and the zlib/Minizip-ng versions in the manifest lag the installed tree (1.3.1/4.0.10 recorded vs 1.4/4.1.0 installed). |
 | Explicit exclusions (proprietary SDKs, unclear licenses, AGPL, commercial engines, unlicensed models/fonts, foreign toolchains) | Implemented | No such dependency is linked; Ghostscript/LibreOffice are external only; the bundled model has a recorded license. | None found. |
 | License automation and SBOM; CI rejects unapproved deps | Partially implemented | `tools/license-audit/collect-licenses.ps1`, `manifest.json`, generated `SBOM.md`/`dependencies.json`; the package carries them. | No CI step that rejects unapproved dependencies was found. |
 
@@ -315,11 +325,11 @@ part is code work and which part is an environment limit.
 
 | Requirement | Status | Evidence | Gaps |
 |---|---|---|---|
-| Windows portable ZIP with exe/worker/cli, Qt DLLs, plugins, engines, models, fonts, licenses, data/cache/logs, `portable.flag`, README | Implemented | `tools/package/package-windows.ps1`; `dist/Averunie-x64-portable.zip` (77.9 MB, rebuilt 2026-12-11) and its extracted tree exist. The package has `Averunie.exe`, `AverunieWorker.exe`, `averunie-cli.exe`, Qt DLLs and plugins (no TLS/network-information plugins), fonts, licenses, `models/onnx` and `models/tesseract`, themes, README, `Averunie.exe.manifest`, and `portable.flag`. | No `engines/` directory (qpdf/Tesseract are statically linked); the package ships a populated `data/` and `logs/`; `Qt6Network.dll` is present because Qt PDF imports it. The manifest is external rather than embedded (toolchain limit). |
+| Windows portable ZIP with exe/worker/cli, Qt DLLs, plugins, engines, models, fonts, licenses, data/cache/logs, `portable.flag`, README | Implemented | `tools/package/package-windows.ps1`; `dist/Averunie-x64-portable.zip` (78.1 MB; 74.5 MiB, rebuilt 2026-12-11) and its extracted tree exist. The package has `Averunie.exe`, `AverunieWorker.exe`, `averunie-cli.exe`, Qt DLLs and plugins (no TLS/network-information plugins), fonts, licenses, `models/onnx` and `models/tesseract`, themes, README, `Averunie.exe.manifest`, and `portable.flag`. | No `engines/` directory (qpdf/Tesseract are statically linked); the package ships a populated `data/` and `logs/`; `Qt6Network.dll` is present because Qt PDF imports it. The manifest is external rather than embedded (toolchain limit). |
 | Portable guarantees: no admin, installer, system config, registry, portable data, no network | Implemented | `AppPaths` portable mode; manifest `asInvoker`; no registry use. | Populated data/logs in the archive are a cleanliness issue, not a functional violation. |
-| Linux: portable archive, AppImage where practical, distro packages later | Environment-limited | `tools/package/package-linux.sh` and `linux.yml` exist. | Not verified on this machine; no AppImage. |
-| macOS: bundle, ZIP, signing/notarization options | Environment-limited | `MACOSX_BUNDLE` target, `tools/package/package-macos.sh`, `macos.yml`. | Not verified on this machine; signing/notarization is not configured. |
-| Equivalent core functionality on all platforms | Environment-limited | The code is portable C++; speech is Windows-only. | Linux/macOS were not built or tested; TTS reports unavailable outside Windows. |
+| Linux: portable archive, AppImage where practical, distro packages later | Partially implemented | `tools/package/package-linux.sh` exists and the Linux CI workflow builds and tests the tree. | Packaging only runs on tagged builds and was not exercised; no AppImage and no distro package. |
+| macOS: bundle, ZIP, signing/notarization options | Partially implemented | `MACOSX_BUNDLE` target, `tools/package/package-macos.sh`, `macos.yml`; the macOS CI workflow builds and tests the tree. | Packaging was not exercised, and signing/notarization is not configured. |
+| Equivalent core functionality on all platforms | Partially implemented | The code is portable C++ and all three hosted CI workflows now configure, build, and test it. | Text-to-speech is Windows-only (SAPI) and reports unavailable elsewhere; platform-specific worker isolation is Windows-only. |
 
 ## 24. Repository structure (PLAN 33)
 
@@ -335,12 +345,12 @@ part is code work and which part is an environment limit.
 | 1 Foundation | Implemented | `app/`, `ui/shell`, `ui/theme`, `document/detection`, `core/logging`, `core/errors`, `storage/`, `AppPaths`. | None found. |
 | 2 PDF foundation | Implemented | Viewer, search, thumbnails, print, metadata inspection, password prompt, worker, page-label display, and viewer rotation through a temporary qpdf copy. | Rotation is a temporary view copy rather than an edit of the open document. |
 | 3 PDF operations | Implemented | All page operations (including page-label writing with read-back), compression, validation, metadata editing UI, encryption/decryption UI, redaction UI, signature verification. | Compression safeguards are partial. |
-| 4 OCR | Implemented (Release) / Environment-limited (Debug) | Tesseract, QImage preprocessing with orientation detection, language packs, correction, boxes, searchable PDF, worker OCR operations, ONNX Runtime with a bundled licensed pack and real recognition in Release. | No Leptonica preprocessing. Debug ONNX is blocked by the vcpkg package's registry assertion. |
-| 5 Accessibility | Partially implemented | 8 model rules, 10 structure checks, contrast, remediation previews/undo, PDF remediation writing, report export, structure UI. | Reading-order analysis, contrast remediation, and some remediation actions are missing. |
+| 4 OCR | Implemented (Release) / Environment-limited (Debug) | Tesseract, QImage preprocessing with orientation detection, background cleanup, cropping, language packs, correction, boxes, searchable PDF, worker OCR operations, ONNX Runtime with a bundled licensed pack and real recognition in Release; layout analysis is implemented and unit-tested. | No Leptonica preprocessing; layout analysis is not wired into the OCR path; the OCR accuracy evaluation currently fails on box IoU. Debug ONNX is blocked by the vcpkg package's registry assertion. |
+| 5 Accessibility | Partially implemented | 9 model rules, 10 structure checks, contrast, reading-order analysis, remediation previews/undo (including contrast), PDF remediation writing, report export, structure UI. | Reading-order hints and remediation are not wired into the workspace; some remediation actions are missing. |
 | 6 Document ecosystem | Implemented | All adapters registered; support matrix documents limits; Office/EPUB integration tests pass. | Comments in DOCX and images in XLSX are not extracted. |
 | 7 Reader and batch infrastructure | Implemented | `ReaderPage`, `BatchPage`, catalog operations, recovery, reports. | Batch resource limits are partial. |
-| 8 Distribution | Partially implemented | Portable Windows package rebuilt; license inventory; release docs; tests. | License audit has an unpinned ONNX entry and no CI rejection; Linux/macOS are unverified. |
-| 9 Quality and expansion | Partially implemented | Benchmarks (Google Benchmark backend), static analysis, malformed-document tests, redaction/annotation/encryption/signature work, OCR evaluation, orientation testing. | Real-world corpus, multilingual OCR, and broad performance evaluation are missing. |
+| 8 Distribution | Partially implemented | Portable Windows package rebuilt; license inventory; release docs; tests; Linux and macOS CI build/test runs. | License audit has an unpinned ONNX entry and no CI rejection; Linux/macOS packaging is unverified. |
+| 9 Quality and expansion | Partially implemented | Benchmarks (Google Benchmark backend), static analysis, malformed-document tests, redaction/annotation/encryption/signature work, OCR evaluation, orientation testing. | The OCR evaluation fails on box IoU at HEAD; real-world corpus, multilingual OCR, and broad performance evaluation are missing. |
 
 ## 26. Release requirements (PLAN 35-36)
 
@@ -348,7 +358,7 @@ part is code work and which part is an environment limit.
 |---|---|---|---|
 | Initial release: native UI, PDF viewer, page ops, compression, OCR, searchable PDF, basic accessibility, image processing, Office inspection, conversion, batch, storage, portable Windows, CLI, documentation, license inventory | Partially implemented | Every bullet has some implementation (see the sections above), and the portable package exists. | "Image processing" is OCR-only; license inventory has an unpinned ONNX entry; searchable PDF in the GUI is single-page. |
 | Do not falsely represent advanced Office rendering, complete PDF/UA validation, true redaction, or annotation editing | Implemented | README, CHANGELOG, `rules.md`, and the support matrix disclaim these; no UI shows PDF/UA certification. | README still lists ONNX, signature trust, and viewer rotation as deferred even though all three now work in Release (documentation drift). |
-| Final product: comprehensive PDF, broad formats, multilingual OCR, reconstruction, accessibility, remediation, reading, batch, conversion, compression, efficiency, offline, cross-platform, extensible | Partially implemented | Many capabilities exist; the architecture is extensible. | Multilingual OCR, reconstruction, cross-platform verification, and several PDF/accessibility features are still missing. |
+| Final product: comprehensive PDF, broad formats, multilingual OCR, reconstruction, accessibility, remediation, reading, batch, conversion, compression, efficiency, offline, cross-platform, extensible | Partially implemented | Many capabilities exist; the architecture is extensible; all three platforms build and test in CI. | Multilingual OCR, document reconstruction, and several PDF/accessibility features are still missing. |
 
 ## 27. Non-negotiable engineering rules (PLAN 37)
 
@@ -373,7 +383,7 @@ part is code work and which part is an environment limit.
 | 17 Memory efficiency over abstraction | Partially implemented | Bounded caches and lazy rendering exist; no mmap, and the document model materializes all pages. |
 | 18 Correctness over superficial performance | Implemented | Validation, no-overwrite, honest reports. |
 | 19 No freezing the UI | Implemented | OCR/PDF/batch/search/signature verification run off the GUI thread. |
-| 20 Extensive regression tests | Partially implemented | 55 CTest entries (recorded all passing) and a real OCR evaluation exist, but the regression corpus is small. |
+| 20 Extensive regression tests | Partially implemented | 61 CTest entries (60 passed, 1 failed locally: OCR box IoU) and a real OCR evaluation exist, but the regression corpus is small. |
 
 ---
 
@@ -386,23 +396,21 @@ this audit to be considered complete.
 | # | Item | Exact reason | What would be needed |
 |---|---|---|---|
 | 1 | Fully static linking | Qt is installed shared-only here (`QT_FEATURE_shared=ON`; only `.deps/Qt/6.12.1/msvc2022_64` with DLLs). A static Qt base was built once (`tools/deps/build-qt-static.ps1`, documented in commit `826523b`), but Qt PDF could not be built statically: there is no Qt PDF source package in the official submodule releases, and it depends on PDFium, which needs a Chromium toolchain. | A Qt PDF static build plus PDFium built with the matching MSVC toolchain (or an officially supported static Qt PDF binary). PLAN prefers dynamic Qt under LGPL anyway, so this is only needed if a truly single-file binary is required. |
-| 2 | Linux/macOS runtime verification | Only Windows is available on this machine. The presets (`linux-release/debug`, `macos-release/debug`), `.github/workflows/linux.yml`/`macos.yml`, and packaging scripts exist but the workflows themselves state they have not been run. Windows-only code paths (Job Object isolation, SAPI speech) have no platform equivalents. | A Linux machine/CI runner (GCC + Qt) and a macOS machine/CI runner (Apple Clang + Qt), to configure, build, run CTest, and exercise the packaging scripts. |
-| 3 | Office layout rendering | High-fidelity Office layout requires LibreOffice, which is not bundled and was not verified installed here. `LibreOfficeConverter` is implemented and unit-tested, but the layout path cannot run without the external program. | A user-installed LibreOffice (configured in Settings) for layout conversion. Structural extraction (`DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`) works without it. |
-| 4 | ONNX Debug-only registry assertion | The vcpkg static ONNX Runtime package pulls in ONNX schema code that collides with the runtime's own registry in Debug static builds (`SchemasRegisterer` assertion; 659 schemas exposed, 818 expected). The same session test builds and passes in Release, where ONNX Runtime is enabled. This is a packaging/static-link conflict, not an Averunie adapter defect. | A consistent ONNX Runtime package (or the official prebuilt) for Debug, or accepting that ONNX is Release-only. Release is the shipped configuration. |
+| 2 | Office layout rendering | High-fidelity Office layout requires LibreOffice, which is not bundled and was not verified installed here. `LibreOfficeConverter` is implemented and unit-tested, but the layout path cannot run without the external program. | A user-installed LibreOffice (configured in Settings) for layout conversion. Structural extraction (`DocxAdapter`, `XlsxAdapter`, `PptxAdapter`, `OdfAdapter`) works without it. |
+| 3 | ONNX Debug-only registry assertion | The vcpkg static ONNX Runtime package pulls in ONNX schema code that collides with the runtime's own registry in Debug static builds (`SchemasRegisterer` assertion; 659 schemas exposed, 818 expected). The same session test builds and passes in Release, where ONNX Runtime is enabled. This is a packaging/static-link conflict, not an Averunie adapter defect. | A consistent ONNX Runtime package (or the official prebuilt) for Debug, or accepting that ONNX is Release-only. Release is the shipped configuration. |
 
 Other environment notes that do not need a separate acceptance decision:
 the installed MSVC 14.50 toolset differs from PLAN's v143 baseline; the
 localized resource compiler cannot embed the Windows manifest; the Qt build
 lacks a TIFF image plugin; Ghostscript and LibreOffice are not installed here;
-certificate-trust verification depends on the operating system trust store; and
-no build tree was present during this audit.
+and certificate-trust verification depends on the operating system trust store.
 
 ### Unfinished code versus environmental limits
 
-The following are **environment-limited**: static linking (1), Linux/macOS
-runtime verification (2), Office layout rendering (3), ONNX in Debug (4), the
-MSVC-toolset difference, the external manifest, the missing TIFF plugin, and the
-uninstalled Ghostscript/LibreOffice.
+The following are **environment-limited**: static linking (1), Office layout
+rendering (2), ONNX in Debug (3), the MSVC-toolset difference, the external
+manifest, the missing TIFF plugin, and the uninstalled Ghostscript/LibreOffice.
+Linux and macOS are no longer in this list: their hosted CI runs passed.
 
 The following are **unfinished code work** and are not excused by the
 environment: the gaps listed in the next section.
@@ -411,90 +419,29 @@ environment: the gaps listed in the next section.
 
 ## Verified test run
 
-No build tree exists at HEAD, so this audit did not execute CTest. What is
-verified here is the **registration count**: the Debug configuration registers
-**55 CTest entries** (41 unit, 2 integration, 2 regression, 1 evaluation, 9 GUI).
-The project records a **55/55 pass**; that result is cited, not re-executed.
-Previously recorded highlights:
+A Debug build tree exists at `build/final`. This audit finished its build and
+ran CTest with the Qt and vcpkg runtime directories on `PATH`:
 
-- Unit/integration suites include worker protocol (7), PDF engine (15),
-  redaction (5), PDF encryption (8), PDF metadata (19), annotations,
-  annotation writer (6), signature verifier (10 at the time; 11 source cases now),
-  corpus documents (3), search service (9), session service (8), crash handler
-  (5), page cache (15), remediation (6), PDF remediation writer (4), print
-  pipeline (7), batch operations (12 passed + 1 skipped), Office integration
-  (14), LibreOffice converter (8), PDF tools (14), forms/signatures (19),
-  accessibility (9), attachments (13), batch queue (4), bookmark service (6),
-  collection service (7), contrast analyzer (8), database (11), export formats
-  (5), export (5), form filling (6), language packs (7), malformed documents
-  (8), OCR correction (14), OCR preprocessor (4), Office adapter (11), PDF
-  structure (18), reader search (7), searchable PDF (14), settings backup (7),
-  settings service (7), speech controller (12), worker process limits (3), ONNX
-  provider (9 at the time; 10 source cases now), orientation (5 source cases),
-  and OCR accuracy (1).
-- Nine GUI suites pass: MainWindow, ThemeManager, AccessibilitySmoke,
-  HighContrastTheme, SpreadView, SecurityTools, PDF workspace, Rotation, and
-  SignaturesPanel.
-- `averunie_worker_process_limits_test` **3/3** (Job Object with default memory
-  limit, configurable memory limit, shutdown without orphan).
-- `averunie_signature_verifier_test` covered dictionary parsing, detached CMS
-  verification, trust-not-checked path, good byte range, tampered signed byte,
-  incomplete range, contents-hole mismatch, and the qpdf document path.
-- OCR evaluation measured live: CER 0.0000 in 23 of 24 sample/size/DPI cases;
-  worst case CER 0.0172, WER 0.0833 (table columns, 24 pt); box IoU 0.602-0.683.
-- Release ONNX session (not in the Debug count): `averunie_onnx_session_test`
-  builds when ONNX Runtime is enabled; the synthetic-model tests pass, and the
-  bundled PP-OCRv5 pack recognizes a rendered sample. The recorded result is
-  `HELLOWORLD123` at confidence 0.959; a later Arial re-render produced
-  `HELLOWORLD13` at 0.9046.
+- **61 CTest entries** were registered (47 unit, 2 integration, 2 regression,
+  1 OCR evaluation, 9 Qt Test GUI suites).
+- **60 passed, 1 failed** in 49.5 s. The failure is
+  `averunie_ocr_accuracy_test` (`OcrAccuracyTest.SyntheticPassages`).
 
-These results confirm tested library behavior. They do not cover the unverified
-or environment-limited items above.
+The failure is box geometry, not text: the 24 sample/size/DPI cases recognized
+the text well (CER 0.0000 in 23, one exception at CER 0.0172 / WER 0.0833), but
+mean word-box IoU was 0.16-0.41 against the suite's 0.3-0.55 thresholds, so
+every IoU assertion failed. The previous audit recorded IoU 0.602-0.683; that no
+longer reproduces at HEAD. Section 21 describes the likely cause.
 
----
+The ONNX Runtime session suite is Release-only and was not built here
+(`AVERUNIE_ENABLE_ONNX=OFF` in this Debug tree). Its recorded result is
+`HELLOWORLD123` at confidence 0.959 for the bundled PP-OCRv5 pack on a rendered
+sample; this audit cites that result but did not re-run it.
 
-## Prioritized remaining achievable gaps
-
-Ordered by user impact and risk. All of these are code or documentation work
-that can be done on this machine; none requires the environment-limited assets.
-
-1. **PDF safety and preservation.** Add signature-invalidation warnings to
-   compression and page operations, bookmark/link/form/annotation preservation
-   checks, a visual before/after comparison, and document-language metadata
-   editing. These protect user data in the most-used PDF paths.
-2. **Accessibility depth.** Implement reading-order analysis, contrast
-   remediation, and positive/negative/edge fixtures for every rule. Accessibility
-   is a core product promise, not a checkbox.
-3. **OCR pipeline depth.** Add layout analysis and paragraph/reading-order
-   reconstruction, plus cropping and background cleanup. Orientation detection
-   is now done; the pipeline still stops before document reconstruction.
-4. **Viewer resource management.** Add explicit cancellation of obsolete
-   render/thumbnail jobs, separate OCR and structure caches, and memory-mapped
-   reads for large documents.
-5. **Batch resource controls.** Add a memory budget, maximum image resolution,
-   maximum processing time, and intra-item checkpointing to the scheduler.
-6. **Worker coverage and isolation.** Add image/Office/generic batch handlers to
-   the worker, and consider reduced privileges plus filesystem restriction on
-   top of the Windows Job Object.
-7. **Real-world corpus and compression metrics.** Add legally redistributable
-   scanned, multi-column, mathematical, encrypted, large, and multilingual
-   documents, then measure compression quality and preservation.
-8. **OCR and performance benchmarks.** Add OCR-throughput, compression, and batch
-   benchmarks on a public corpus, and expand multilingual OCR evaluation.
-9. **Format/export depth.** Extract DOCX comments and XLSX drawings, model PPTX
-   shape geometry, improve RTF formatting, register `OfficeRenderAdapter`, and
-   add original-image PDF, extracted-image, and per-page image export.
-10. **GUI test depth.** Add high-DPI, large-document, dialog, cancellation, and
-    error-path GUI tests; add screen-reader/automation evidence.
-11. **Shortcut consistency.** Either register the catalog's `search` (Ctrl+F)
-    binding in `MainWindow` or remove it from the reference, and keep the
-    search-all action (Ctrl+Shift+F) distinct and documented.
-12. **Packaging and documentation hygiene.** Ship empty `data/`/`logs/`/`cache/`
-    trees, correct the README's stale ONNX, signature-trust, and viewer-rotation
-    claims, and update `docs/development/building.md` (it still describes ONNX as
-    absent).
-13. **License automation.** Pin ONNX Runtime in `licenses/dependencies.json` and
-    add a CI step that rejects unapproved dependencies.
+The hosted CI runs passed on all three platforms for `1f0ff74` (recorded in the
+repository; not queryable from this machine). Those jobs do not install
+Tesseract, so the OCR evaluation skips there. That is why a hosted pass can
+coexist with the local failure above.
 
 ### Linux build and test verification (December 12, 2026)
 
@@ -521,7 +468,8 @@ vcpkg dependency tree is now excluded on non-Windows hosts.
 
 qpdf, Tesseract, and ONNX Runtime were not built for Linux in this run, so the
 Linux suite exercises the honest "engine unavailable" paths for those
-features. macOS remains unverified on this machine.
+features. macOS is covered by the hosted CI section that follows; it was not
+run on this machine.
 
 ### Hosted CI verification on all three platforms (December 12, 2026)
 
@@ -545,3 +493,54 @@ With that, macOS runtime verification is no longer environment-limited. The
 remaining environment-limited items are fully static linking (Qt is shared-only
 and Qt PDF needs PDFium), Office layout rendering through an external
 LibreOffice, and the ONNX Debug-only registry assertion (Release works).
+
+---
+
+## Prioritized remaining achievable gaps
+
+Ordered by user impact and risk. All of these are code or documentation work
+that can be done on this machine; none requires the environment-limited assets.
+
+1. **OCR box coordinates.** The OCR accuracy evaluation fails at HEAD because
+   preprocessing crops the page (a default) while word boxes stay normalized to
+   the cropped image. Either remap boxes back to the source page or make
+   cropping not change the reported coordinate space, then re-validate the IoU
+   thresholds. This is the single failing test in the suite.
+2. **Wire layout analysis into OCR.** `LayoutAnalysis` reconstructs lines,
+   columns, paragraphs, headings, lists, and reading order and is fully tested,
+   but nothing calls it. Use it in `OcrPage` and export so OCR produces
+   structured blocks, not only words.
+3. **Accessibility wiring and depth.** Pass `ReadingOrderHint`s from the
+   structure tree into `AccessibilityEngine::evaluate` in the workspace, and add
+   a reading-order remediation. Contrast remediation and reading-order analysis
+   already exist in the engine and tests.
+4. **PDF preservation beyond compression.** Use `DocumentPreservation` in page
+   operations and annotation writing, and add the visual before/after
+   comparison that compression still lacks.
+5. **Viewer resource management.** Add explicit cancellation of obsolete
+   render/thumbnail jobs, separate OCR and structure caches, and memory-mapped
+   reads for large documents.
+6. **Batch resource controls.** Add a memory budget, maximum image resolution,
+   maximum processing time, and intra-item checkpointing to the scheduler.
+7. **Worker coverage and isolation.** Add image/Office/generic batch handlers to
+   the worker, and consider reduced privileges plus filesystem restriction on
+   top of the Windows Job Object.
+8. **Real-world corpus and compression metrics.** Add legally redistributable
+   scanned, multi-column, mathematical, encrypted, large, and multilingual
+   documents, then measure compression quality and preservation.
+9. **OCR and performance benchmarks.** Add OCR-throughput, compression, and batch
+   benchmarks on a public corpus, and expand multilingual OCR evaluation.
+10. **Format/export depth.** Extract DOCX comments and XLSX drawings, model PPTX
+    shape geometry, improve RTF formatting, register `OfficeRenderAdapter`, and
+    add original-image PDF, extracted-image, and per-page image export.
+11. **GUI test depth.** Add high-DPI, large-document, dialog, cancellation, and
+    error-path GUI tests; add screen-reader/automation evidence.
+12. **Shortcut consistency.** Either register the catalog's `search` (Ctrl+F)
+    binding in `MainWindow` or remove it from the reference, and keep the
+    search-all action (Ctrl+Shift+F) distinct and documented.
+13. **Packaging and documentation hygiene.** Ship empty `data/`/`logs/`/`cache/`
+    trees, correct the README's stale ONNX, signature-trust, and viewer-rotation
+    claims, and update `docs/development/building.md` (it still describes ONNX as
+    absent).
+14. **License automation.** Pin ONNX Runtime in `licenses/dependencies.json` and
+    add a CI step that rejects unapproved dependencies.
