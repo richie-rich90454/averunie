@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 
+#include <QFile>
 #include <QTemporaryDir>
 
 #include "pdf/forms/PdfFormInspector.h"
@@ -257,6 +258,12 @@ TEST(FormInheritanceUnavailable, ReportsExternalToolUnavailable)
     QTemporaryDir directory;
     ASSERT_TRUE(directory.isValid());
     const QString path = directory.filePath(QStringLiteral("document.pdf"));
+    // The file must exist, otherwise FileNotFound is reported before the
+    // missing qpdf engine.
+    QFile file(path);
+    ASSERT_TRUE(file.open(QIODevice::WriteOnly));
+    file.write("%PDF-1.4\n");
+    file.close();
     const auto inspection = PdfFormInspector::inspect({path, {}});
     ASSERT_FALSE(inspection);
     EXPECT_EQ(inspection.error().code, ErrorCode::ExternalToolUnavailable);
