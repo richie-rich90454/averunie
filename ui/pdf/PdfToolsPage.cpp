@@ -11,6 +11,7 @@
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QFormLayout>
 #include <QGroupBox>
 #include <QHBoxLayout>
@@ -21,12 +22,15 @@
 #include <QMap>
 #include <QMessageBox>
 #include <QMetaObject>
+#include <QPixmap>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QStyle>
 #include <QTabWidget>
 #include <QTextBrowser>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -47,6 +51,21 @@ QString suggestedOutput(const QString &input, const QString &suffix)
         return {};
     }
     return info.absoluteDir().filePath(info.completeBaseName() + suffix);
+}
+
+/// The palette role used for attention-worthy text.
+///
+/// Accent is the theme's emphasis color; when a style leaves it unset the
+/// selection color is the next best role. Both come from the active theme, so
+/// the report never hard-codes a color.
+QPalette::ColorRole attentionRole(const QPalette &palette)
+{
+    const QColor accent = palette.color(QPalette::Accent);
+    if (accent.isValid() && accent != palette.color(QPalette::Window)
+        && accent != palette.color(QPalette::WindowText)) {
+        return QPalette::Accent;
+    }
+    return QPalette::Highlight;
 }
 
 QString chosenPdfOutput(QWidget *parent, const QString &title, const QString &suggested)
@@ -498,6 +517,35 @@ QWidget *PdfToolsPage::buildOperationsTab()
 
     m_runOperation = new QPushButton(QStringLiteral("Run operation"), tab);
     layout->addWidget(m_runOperation, 0, Qt::AlignRight);
+
+    m_preservationBox = new QGroupBox(QStringLiteral("Preservation report"), tab);
+    auto *preservationLayout = new QVBoxLayout(m_preservationBox);
+    auto *preservationSummaryRow = new QHBoxLayout();
+    m_preservationIcon = new QLabel(m_preservationBox);
+    m_preservationIcon->setAccessibleName(QStringLiteral("Preservation warning"));
+    m_preservationSummary = new QLabel(m_preservationBox);
+    m_preservationSummary->setWordWrap(true);
+    m_preservationSummary->setTextInteractionFlags(Qt::TextSelectableByMouse
+                                                   | Qt::TextSelectableByKeyboard);
+    m_preservationSummary->setAccessibleName(QStringLiteral("Preservation summary"));
+    m_preservationToggle = new QToolButton(m_preservationBox);
+    m_preservationToggle->setText(QStringLiteral("Details"));
+    m_preservationToggle->setCheckable(true);
+    m_preservationToggle->setChecked(false);
+    m_preservationToggle->setArrowType(Qt::RightArrow);
+    m_preservationToggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    m_preservationToggle->setAccessibleName(QStringLiteral("Show preservation details"));
+    preservationSummaryRow->addWidget(m_preservationIcon, 0, Qt::AlignTop);
+    preservationSummaryRow->addWidget(m_preservationSummary, 1);
+    preservationSummaryRow->addWidget(m_preservationToggle, 0, Qt::AlignTop);
+    preservationLayout->addLayout(preservationSummaryRow);
+    m_preservationDetails = new QTextBrowser(m_preservationBox);
+    m_preservationDetails->setAccessibleName(QStringLiteral("Preservation details"));
+    m_preservationDetails->setMinimumHeight(80);
+    m_preservationDetails->setVisible(false);
+    preservationLayout->addWidget(m_preservationDetails);
+    m_preservationBox->setVisible(false);
+    layout->addWidget(m_preservationBox);
     layout->addStretch(1);
 
     connect(addButton, &QPushButton::clicked, this, &PdfToolsPage::addInputFiles);
@@ -512,6 +560,13 @@ QWidget *PdfToolsPage::buildOperationsTab()
     connect(m_pageLabelRemoveRange, &QPushButton::clicked, this, &PdfToolsPage::removePageLabelRange);
     connect(m_pageLabelRanges, &QListWidget::currentRowChanged, this,
             [this](int) { updatePageLabelControls(); });
+    connect(m_preservationToggle, &QToolButton::toggled, this, [this](bool checked) {
+        m_preservationDetails->setVisible(checked);
+        m_preservationToggle->setArrowType(checked ? Qt::DownArrow : Qt::RightArrow);
+        m_preservationToggle->setAccessibleName(
+            checked ? QStringLiteral("Hide preservation details")
+                    : QStringLiteral("Show preservation details"));
+    });
     return tab;
 }
 
@@ -2314,15 +2369,97 @@ void PdfToolsPage::finishOperation(const Result<QStringList> &result)
         m_pendingPageLabelReport.reset();
     }
     if (!result) {
+        m_preservationBox->setVisible(false);
         showError(result.error());
         return;
     }
+
+    const QVector<OperationPreservation> reports = m_operations.lastPreservationReports();
+    const bool hasLosses =
+        std::any_of(reports.cbegin(), reports.cend(), [](const OperationPreservation &report) {
+            return report.diff.hasUnexpectedLosses();
+        });
+
     QStringList lines;
-    lines << QStringLiteral("Operation completed. Created:");
+    lines << (hasLosses
+                  ? QStringLiteral("Operation finished with preservation losses. Created:")
+                  : QStringLiteral("Operation completed. Created:"));
     for (const QString &path : *result) {
         lines << QStringLiteral("- %1").arg(path);
     }
     showText(lines.join(QLatin1Char('\n')));
+    showPreservationReports(reports);
+}
+
+void PdfToolsPage::showPreservationReports(const QVector<OperationPreservation> &reports)
+{
+    if (reports.isEmpty()) {
+        m_preservationBox->setVisible(false);
+        return;
+    }
+
+    int preserved = 0;
+    int changed = 0;
+    int expected = 0;
+    int lost = 0;
+    bool checked = true;
+    QStringList details;
+    for (const OperationPreservation &report : reports) {
+        const PreservationSummary summary = report.summary();
+        preserved += summary.preserved;
+        changed += summary.changed;
+        expected += summary.expected;
+        lost += summary.lost;
+        checked = checked && summary.checked;
+        if (reports.size() > 1) {
+            details << QStringLiteral("%1 - %2")
+                           .arg(QFileInfo(report.outputPaths.value(0)).fileName(),
+                                summary.headline);
+        }
+        for (const PreservationFinding &finding : report.diff.findings) {
+            if (finding.state != PreservationState::Preserved) {
+                details << finding.summaryLine();
+            }
+        }
+    }
+
+    const bool hasLosses = lost > 0;
+    const bool needsAttention = hasLosses || !checked;
+    QString summaryText =
+        QStringLiteral("Preservation: %1 preserved, %2 changed, %3 expected, %4 lost.")
+            .arg(preserved)
+            .arg(changed)
+            .arg(expected)
+            .arg(lost);
+    if (!checked) {
+        summaryText += QLatin1Char(' ')
+            + QStringLiteral("Not every output could be inspected.");
+    }
+    if (hasLosses) {
+        summaryText += QLatin1Char(' ')
+            + QStringLiteral("Review the losses before relying on the output.");
+    }
+    m_preservationSummary->setText(summaryText);
+    m_preservationSummary->setForegroundRole(needsAttention ? attentionRole(palette())
+                                                            : QPalette::WindowText);
+    QFont summaryFont = m_preservationSummary->font();
+    summaryFont.setBold(needsAttention);
+    m_preservationSummary->setFont(summaryFont);
+
+    m_preservationIcon->setPixmap(needsAttention
+                                      ? style()->standardIcon(QStyle::SP_MessageBoxWarning)
+                                            .pixmap(16, 16)
+                                      : QPixmap());
+    m_preservationIcon->setVisible(needsAttention);
+    m_preservationDetails->setPlainText(details.isEmpty()
+                                            ? QStringLiteral("All inspected items were preserved.")
+                                            : details.join(QLatin1Char('\n')));
+    m_preservationToggle->setChecked(needsAttention);
+    m_preservationBox->setTitle(
+        hasLosses ? QStringLiteral("Preservation report - losses found")
+                  : (!checked ? QStringLiteral("Preservation report - not verified")
+                              : QStringLiteral("Preservation report")));
+    m_preservationBox->setVisible(true);
 }
 
 void PdfToolsPage::finishCompression(const Result<CompressionReport> &result)

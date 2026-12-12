@@ -30,6 +30,7 @@ class QPushButton;
 class QSpinBox;
 class QTabWidget;
 class QTextBrowser;
+class QToolButton;
 
 namespace averunie {
 
@@ -97,6 +98,7 @@ private:
     void joinWorker();
     void setBusy(bool busy);
     void finishOperation(const Result<QStringList> &result);
+    void showPreservationReports(const QVector<OperationPreservation> &reports);
     void finishCompression(const Result<CompressionReport> &result);
     void finishMetadataInspection(const Result<PdfMetadataInspection> &result,
                                   const QString &language);
@@ -133,6 +135,13 @@ private:
     QDoubleSpinBox *m_cropRight = nullptr;
     QDoubleSpinBox *m_cropBottom = nullptr;
     QPushButton *m_runOperation = nullptr;
+
+    // Preservation report
+    QGroupBox *m_preservationBox = nullptr;
+    QLabel *m_preservationIcon = nullptr;
+    QLabel *m_preservationSummary = nullptr;
+    QToolButton *m_preservationToggle = nullptr;
+    QTextBrowser *m_preservationDetails = nullptr;
 
     // Page labels
     QGroupBox *m_pageLabelBox = nullptr;

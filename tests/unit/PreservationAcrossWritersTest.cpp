@@ -511,7 +511,7 @@ TEST(PreservationAcrossWriters, AnnotationWritePreservesStructureAndAddsAnnotati
     EXPECT_EQ(after->pageCount, before->pageCount);
 }
 
-TEST(PreservationAcrossWriters, UnexpectedOutlineLossIsReported)
+TEST(PreservationAcrossWriters, RotatePreservesDocumentStructure)
 {
     QTemporaryDir directory;
     ASSERT_TRUE(directory.isValid());
@@ -532,17 +532,59 @@ TEST(PreservationAcrossWriters, UnexpectedOutlineLossIsReported)
     const OperationPreservation &report = operations.lastPreservation();
     EXPECT_TRUE(report.diff.checked) << report.summaryText().toStdString();
     EXPECT_EQ(pagesStateName(report.diff), QStringLiteral("Preserved"));
-    EXPECT_TRUE(report.diff.hasUnexpectedLosses()) << report.summaryText().toStdString();
+    EXPECT_FALSE(report.diff.hasUnexpectedLosses()) << report.summaryText().toStdString();
+    EXPECT_TRUE(warningLines(report.diff).isEmpty())
+        << warningLines(report.diff).join(QStringLiteral("; ")).toStdString();
 
-    const PreservationFinding *outline = findFinding(report.diff, QStringLiteral("Outline entries"));
-    ASSERT_NE(outline, nullptr);
-    EXPECT_EQ(outline->state, PreservationState::Lost);
-    EXPECT_FALSE(outline->explanation.isEmpty());
+    for (const QString &item : {QStringLiteral("Outline entries"),
+                                QStringLiteral("Link annotations"),
+                                QStringLiteral("Form fields"),
+                                QStringLiteral("Annotations"),
+                                QStringLiteral("Attachments"),
+                                QStringLiteral("Document language"),
+                                QStringLiteral("Metadata: Title")}) {
+        const PreservationFinding *finding = findFinding(report.diff, item);
+        ASSERT_NE(finding, nullptr) << item.toStdString();
+        EXPECT_EQ(finding->state, PreservationState::Preserved) << item.toStdString();
+    }
 
     const averunie::PreservationSummary summary = report.summary();
-    EXPECT_TRUE(summary.lostItems.contains(QStringLiteral("Outline entries")));
-    EXPECT_TRUE(warningLines(report.diff).join(QStringLiteral("; "))
-                    .contains(QStringLiteral("Outline entries")));
+    EXPECT_FALSE(summary.hasUnexpectedLosses());
+}
+
+TEST(PreservationAcrossWriters, DeleteClassifiesPageBoundLossesAsExpected)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString input = writePlainPdf(directory, QStringLiteral("input.pdf"), 2);
+    ASSERT_FALSE(input.isEmpty());
+    ASSERT_TRUE(injectStructure(input));
+
+    DeleteRequest request;
+    request.inputPath = input;
+    request.outputPath = directory.filePath(QStringLiteral("deleted.pdf"));
+    const auto range = PageRange::parse(QStringLiteral("1"), 2);
+    ASSERT_TRUE(range);
+    request.range = *range;
+
+    PdfOperations operations;
+    ASSERT_TRUE(operations.removePages(request));
+    const OperationPreservation &report = operations.lastPreservation();
+    EXPECT_TRUE(report.diff.checked) << report.summaryText().toStdString();
+    EXPECT_EQ(pagesStateName(report.diff), QStringLiteral("Expected"));
+    EXPECT_TRUE(report.summary().pagesExpected);
+
+    // Structure bound to the removed page is expected to disappear, with a
+    // reason instead of an unexplained loss.
+    const PreservationFinding *outline = findFinding(report.diff, QStringLiteral("Outline entries"));
+    ASSERT_NE(outline, nullptr);
+    EXPECT_EQ(outline->state, PreservationState::Expected);
+    EXPECT_FALSE(outline->explanation.isEmpty());
+
+    // Attachments are not page-bound, so their loss must stay visible.
+    const PreservationFinding *attachments = findFinding(report.diff, QStringLiteral("Attachments"));
+    ASSERT_NE(attachments, nullptr);
+    EXPECT_EQ(attachments->state, PreservationState::Lost);
 }
 
 #endif // AVERUNIE_HAVE_QPDF

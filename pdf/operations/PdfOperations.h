@@ -39,9 +39,14 @@ struct OperationPreservation
 /// - Insert blank: every page survives plus `count` blanks per insertion point.
 /// - Page labels: the page count is unchanged.
 ///
-/// A planned page change is classified Expected. Any other loss (outline,
-/// links, forms, annotations, attachments, language, metadata) is classified
-/// Lost and listed in OperationPreservation::summary().warnings.
+/// Operations that keep every page (Rotate, Reorder, Reverse, Crop, Duplicate,
+/// Insert blank, Page labels) rewrite the document in place, so the outline,
+/// links, forms, annotations, attachments, language and metadata are kept.
+/// Merge, Split, Extract and Delete build a new page set; a planned page change
+/// is classified Expected, and page-bound structure lost together with removed
+/// pages is also classified Expected with a reason. Any other loss
+/// (attachments, language, metadata) is classified Lost and listed in
+/// OperationPreservation::summary().warnings.
 class PdfOperations
 {
 public:

@@ -59,6 +59,68 @@ std::vector<PageHelper> pagesOf(QPDF &pdf)
     return helper.getAllPages();
 }
 
+/// Rebuilds the page tree in the given order inside the same document.
+///
+/// The page objects are removed and re-added, never copied into a new file:
+/// the catalog, the trailer, the outline, the form tree and every page
+/// dictionary stay the same objects, so document-level structure survives a
+/// pure page reordering. Repeating a handle duplicates the page, because qpdf
+/// shallow-copies a page that is already in the tree.
+void rewritePageOrder(QPDF &pdf, const std::vector<PageHelper> &ordered)
+{
+    QPDFPageDocumentHelper helper(pdf);
+    helper.pushInheritedAttributesToPage();
+    const std::vector<PageHelper> current = helper.getAllPages();
+    for (const PageHelper &page : current) {
+        helper.removePage(page);
+    }
+    for (const PageHelper &page : ordered) {
+        helper.addPage(page, false);
+    }
+}
+
+/// True when the diff shows that the operation removed pages on purpose.
+bool removedPages(const PreservationDiff &diff)
+{
+    for (const PreservationFinding &finding : diff.findings) {
+        if (finding.item == QLatin1String("Pages")
+            && finding.state == PreservationState::Expected
+            && finding.before.toInt() > finding.after.toInt()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Reclassifies losses that a page-removing operation cannot avoid.
+///
+/// Outline entries, links, form fields and annotations are bound to the pages
+/// that carry them. Once pages are removed, the entries that pointed at them
+/// are gone by design, so reporting them as unexplained losses would be
+/// dishonest in the other direction. Attachments, language and metadata are
+/// not page-bound and stay Lost when they disappear.
+void classifyPageBoundLosses(PreservationDiff &diff, const QString &operation)
+{
+    if (!removedPages(diff)) {
+        return;
+    }
+    for (PreservationFinding &finding : diff.findings) {
+        if (finding.state != PreservationState::Lost) {
+            continue;
+        }
+        if (finding.item != QLatin1String("Outline entries")
+            && finding.item != QLatin1String("Link annotations")
+            && finding.item != QLatin1String("Form fields")
+            && finding.item != QLatin1String("Annotations")) {
+            continue;
+        }
+        finding.state = PreservationState::Expected;
+        finding.explanation += QStringLiteral(
+            " The %1 removed pages, so structure tied to them is expected to disappear.")
+            .arg(operation);
+    }
+}
+
 Status ensureOutputFolder(const QString &path)
 {
     const QFileInfo info(path);
@@ -338,6 +400,7 @@ void PdfOperations::recordPreservation(PageOperation operation,
         const auto after = DocumentPreservation::snapshot(outputs.at(index));
         if (after) {
             report.diff = DocumentPreservation::compare(before, *after, expectation);
+            classifyPageBoundLosses(report.diff, expectation.operation);
         } else {
             report.diff.operation = expectation.operation;
             report.diff.checked = false;
@@ -549,16 +612,16 @@ Status PdfOperations::reorder(const ReorderRequest &request)
             seen.insert(page);
         }
 
-        QPDF output;
-        output.emptyPDF();
-        QPDFPageDocumentHelper outputPages(output);
+        std::vector<PageHelper> ordered;
+        ordered.reserve(pages.size());
         for (const int page : request.order) {
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(pages.at(static_cast<std::size_t>(page - 1)), false);
+            ordered.push_back(pages.at(static_cast<std::size_t>(page - 1)));
         }
-        writeOutput(output, request.outputPath);
+        rewritePageOrder(source, ordered);
+        writeOutput(source, request.outputPath);
         recordPreservation(PageOperation::Reorder, snapshotAll({request.inputPath}),
                            {request.outputPath}, {total});
         return {};
@@ -593,23 +656,17 @@ Status PdfOperations::rotate(const RotateRequest &request)
                         QStringLiteral("The PDF has %1 pages.").arg(total));
         }
 
-        QPDF output;
-        output.emptyPDF();
-        QPDFPageDocumentHelper outputPages(output);
-        for (const PageHelper &page : pages) {
+        // Rotate the pages of the document itself instead of rebuilding it from
+        // an empty file: the outline, form tree, attachments, language and
+        // metadata live on the catalog and must survive the operation.
+        for (const int index : request.range.pages()) {
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page, false);
-        }
-
-        outputPages.pushInheritedAttributesToPage();
-        const auto outputPageList = outputPages.getAllPages();
-        for (const int index : request.range.pages()) {
-            PageHelper page = outputPageList.at(static_cast<std::size_t>(index));
+            PageHelper page = pages.at(static_cast<std::size_t>(index));
             rotatePage(page, request.degrees);
         }
-        writeOutput(output, request.outputPath);
+        writeOutput(source, request.outputPath);
         recordPreservation(PageOperation::Rotate, snapshotAll({request.inputPath}),
                            {request.outputPath}, {total});
         return {};
@@ -695,25 +752,25 @@ Status PdfOperations::duplicate(const DuplicateRequest &request)
                         QStringLiteral("The PDF has %1 pages.").arg(total));
         }
 
-        QPDF output;
-        output.emptyPDF();
-        QPDFPageDocumentHelper outputPages(output);
+        std::vector<PageHelper> ordered;
+        ordered.reserve(pages.size());
         for (int index = 0; index < static_cast<int>(pages.size()); ++index) {
             const PageHelper page = pages.at(static_cast<std::size_t>(index));
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page, false);
+            ordered.push_back(page);
             if (request.range.contains(index)) {
                 for (int copy = 0; copy < request.copies; ++copy) {
                     if (m_cancelRequested.load()) {
                         return canceled();
                     }
-                    outputPages.addPage(page, false);
+                    ordered.push_back(page);
                 }
             }
         }
-        writeOutput(output, request.outputPath);
+        rewritePageOrder(source, ordered);
+        writeOutput(source, request.outputPath);
         recordPreservation(PageOperation::Duplicate, snapshotAll({request.inputPath}),
                            {request.outputPath}, {total + request.range.count() * request.copies});
         return {};
@@ -753,16 +810,15 @@ Status PdfOperations::insertBlank(const InsertBlankRequest &request)
             insertAt[page] += request.count;
         }
 
-        QPDF output;
-        output.emptyPDF();
-        QPDFPageDocumentHelper outputPages(output);
+        std::vector<PageHelper> ordered;
+        ordered.reserve(pages.size());
 
         auto insertBlanks = [&](int position, const QPDFObjectHandle &mediaBox) -> Status {
             for (int copy = 0; copy < insertAt.value(position); ++copy) {
                 if (m_cancelRequested.load()) {
                     return canceled();
                 }
-                outputPages.addPage(PageHelper(blankPage(output, mediaBox)), false);
+                ordered.push_back(PageHelper(blankPage(source, mediaBox)));
             }
             return {};
         };
@@ -775,7 +831,7 @@ Status PdfOperations::insertBlank(const InsertBlankRequest &request)
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page, false);
+            ordered.push_back(page);
         }
         QPDFObjectHandle lastBox;
         if (total > 0) {
@@ -786,7 +842,8 @@ Status PdfOperations::insertBlank(const InsertBlankRequest &request)
             return status;
         }
 
-        writeOutput(output, request.outputPath);
+        rewritePageOrder(source, ordered);
+        writeOutput(source, request.outputPath);
         recordPreservation(PageOperation::InsertBlank, snapshotAll({request.inputPath}),
                            {request.outputPath},
                            {total + static_cast<int>(request.beforePages.size()) * request.count});
@@ -837,16 +894,16 @@ Status PdfOperations::reverse(const ReverseRequest &request)
             std::swap(order[positions.at(left)], order[positions.at(right)]);
         }
 
-        QPDF output;
-        output.emptyPDF();
-        QPDFPageDocumentHelper outputPages(output);
+        std::vector<PageHelper> ordered;
+        ordered.reserve(pages.size());
         for (const int index : order) {
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(pages.at(static_cast<std::size_t>(index)), false);
+            ordered.push_back(pages.at(static_cast<std::size_t>(index)));
         }
-        writeOutput(output, request.outputPath);
+        rewritePageOrder(source, ordered);
+        writeOutput(source, request.outputPath);
         recordPreservation(PageOperation::Reverse, snapshotAll({request.inputPath}),
                            {request.outputPath}, {total});
         return {};
@@ -881,23 +938,16 @@ Status PdfOperations::crop(const CropRequest &request)
                         QStringLiteral("The PDF has %1 pages.").arg(total));
         }
 
-        QPDF output;
-        output.emptyPDF();
-        QPDFPageDocumentHelper outputPages(output);
-        for (const PageHelper &page : pages) {
+        // Crop the pages of the document itself so the catalog-level structure
+        // survives unchanged.
+        for (const int index : request.range.pages()) {
             if (m_cancelRequested.load()) {
                 return canceled();
             }
-            outputPages.addPage(page, false);
-        }
-
-        outputPages.pushInheritedAttributesToPage();
-        const auto outputPageList = outputPages.getAllPages();
-        for (const int index : request.range.pages()) {
-            PageHelper page = outputPageList.at(static_cast<std::size_t>(index));
+            PageHelper page = pages.at(static_cast<std::size_t>(index));
             cropPage(page, request.margins);
         }
-        writeOutput(output, request.outputPath);
+        writeOutput(source, request.outputPath);
         recordPreservation(PageOperation::Crop, snapshotAll({request.inputPath}),
                            {request.outputPath}, {total});
         return {};
