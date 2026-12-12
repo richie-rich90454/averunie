@@ -104,7 +104,7 @@ signals:
     void documentCleared();
     /// Emitted whenever the structure tab has new content, so tests and
     /// callers can react without polling the widgets.
-    void structureReportChanged();
+    void structureReportChanged(const PdfStructureReport &report);
     /// Emitted after a successful Office-to-PDF conversion when the user asks
     /// to open the result. The shell decides where the new document tab goes.
     void openDocumentRequested(const QString &path);

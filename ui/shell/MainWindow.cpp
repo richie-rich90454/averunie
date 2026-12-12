@@ -12,6 +12,7 @@
 #include "core/services/SettingsService.h"
 #include "document/detection/FormatDetector.h"
 #include "formats/DocumentAdapter.h"
+#include "pdf/accessibility/PdfStructureReport.h"
 #include "pdf/compression/PdfCompressor.h"
 #include "processing/accessibility/AccessibilityEngine.h"
 #include "processing/export/DocumentExporter.h"
@@ -547,6 +548,11 @@ MainWindow::MainWindow(DocumentService *documentService, SettingsService *settin
 
     connect(m_workspace, &DocumentWorkspace::openDocumentRequested,
             this, &MainWindow::openDocument);
+    connect(m_workspace, &DocumentWorkspace::structureReportChanged, this,
+            [this](const PdfStructureReport &report) {
+                m_accessibilityPage->setStructureHints(
+                    readingOrderHintsFromStructure(report, m_workspace->document()));
+            });
 
     connect(m_accessibilityPage, &AccessibilityPage::navigateToLocation, this,
             [this](int pageIndex, quint64) {

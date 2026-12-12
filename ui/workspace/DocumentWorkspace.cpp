@@ -2175,7 +2175,7 @@ void DocumentWorkspace::applyStructureReport(const PdfStructureReport &report)
     m_structurePanel->setAccessibleDescription(
         QStringLiteral("%1. Automated inspection only; this does not certify PDF/UA conformance.")
             .arg(summary.join(QStringLiteral(", "))));
-    emit structureReportChanged();
+    emit structureReportChanged(report);
 }
 
 void DocumentWorkspace::showStructureMessage(const QString &message)
