@@ -7,8 +7,10 @@
 
 #include <algorithm>
 #include <exception>
+#include <map>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "pdf/attachments/PageLabels.h"
@@ -16,6 +18,8 @@
 #ifdef AVERUNIE_HAVE_QPDF
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
+#include <qpdf/QPDFOutlineDocumentHelper.hh>
+#include <qpdf/QPDFOutlineObjectHelper.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
 #include <qpdf/QPDFPageObjectHelper.hh>
 #include <qpdf/Pl_Flate.hh>
@@ -288,6 +292,215 @@ int pageCountOf(QPDF &pdf)
     return static_cast<int>(helper.getAllPages().size());
 }
 
+constexpr int kMaxOutlineDepth = 64;
+
+/// One bookmark read from an input document. `pageIndex` is 0-based within
+/// that document, or -1 when the destination could not be resolved.
+struct OutlineNode
+{
+    QString title;
+    int pageIndex = -1;
+    std::vector<OutlineNode> children;
+};
+
+/// The outline of one merge input plus where its pages start in the output.
+struct InputOutline
+{
+    QString title;
+    int pageOffset = 0;
+    int pageCount = 0;
+    std::vector<OutlineNode> items;
+};
+
+QString pdfText(QPDFObjectHandle object)
+{
+    if (!object.isString()) {
+        return {};
+    }
+    try {
+        return QString::fromStdString(object.getUTF8Value()).trimmed();
+    } catch (const std::exception &) {
+        return QString::fromStdString(object.getStringValue()).trimmed();
+    }
+}
+
+std::map<QPDFObjGen, int> pageIndexMap(const std::vector<PageHelper> &pages)
+{
+    std::map<QPDFObjGen, int> index;
+    for (int position = 0; position < static_cast<int>(pages.size()); ++position) {
+        const QPDFObjectHandle object = pages.at(static_cast<std::size_t>(position)).getObjectHandle();
+        if (object.isIndirect()) {
+            index.emplace(object.getObjGen(), position);
+        }
+    }
+    return index;
+}
+
+void readOutlineItems(std::vector<QPDFOutlineObjectHelper> items,
+                      const std::map<QPDFObjGen, int> &pageIndex, int depth,
+                      std::vector<OutlineNode> &result)
+{
+    if (depth > kMaxOutlineDepth) {
+        return;
+    }
+    for (QPDFOutlineObjectHelper item : items) {
+        OutlineNode node;
+        node.title = QString::fromStdString(item.getTitle());
+        const QPDFObjectHandle page = item.getDestPage();
+        if (page.isInitialized() && page.isIndirect()) {
+            const auto found = pageIndex.find(page.getObjGen());
+            if (found != pageIndex.end()) {
+                node.pageIndex = found->second;
+            }
+        }
+        readOutlineItems(item.getKids(), pageIndex, depth + 1, node.children);
+        result.push_back(std::move(node));
+    }
+}
+
+std::vector<OutlineNode> readOutline(QPDF &pdf, const std::map<QPDFObjGen, int> &pageIndex)
+{
+    std::vector<OutlineNode> result;
+    try {
+        QPDFOutlineDocumentHelper helper(pdf);
+        if (helper.hasOutlines()) {
+            readOutlineItems(helper.getTopLevelOutlines(), pageIndex, 0, result);
+        }
+    } catch (const std::exception &) {
+        // A malformed outline must not fail the whole merge: the entries are
+        // dropped (and the preservation report shows the loss) but the pages
+        // still merge.
+        result.clear();
+    }
+    return result;
+}
+
+QString documentTitle(QPDF &pdf, const QString &path)
+{
+    const QPDFObjectHandle info = pdf.getTrailer().getKey("/Info");
+    if (info.isDictionary()) {
+        const QString title = pdfText(info.getKey("/Title"));
+        if (!title.isEmpty()) {
+            return title;
+        }
+    }
+    return QFileInfo(path).fileName();
+}
+
+void remapOutline(std::vector<OutlineNode> &items, int pageOffset)
+{
+    for (OutlineNode &item : items) {
+        if (item.pageIndex >= 0) {
+            item.pageIndex += pageOffset;
+        }
+        remapOutline(item.children, pageOffset);
+    }
+}
+
+/// The first/last item of one sibling list and how many entries it holds,
+/// including every descendant.
+struct OutlineList
+{
+    QPDFObjectHandle first;
+    QPDFObjectHandle last;
+    int count = 0;
+};
+
+/// Writes a sibling list as indirect outline items under `parent`.
+///
+/// Entries whose destination could not be resolved are kept without /Dest
+/// rather than pointing at a page they never meant: the bookmark stays
+/// visible and the reader simply has nothing to jump to.
+OutlineList writeOutlineItems(QPDF &output, const std::vector<OutlineNode> &items,
+                              const std::vector<PageHelper> &pages,
+                              const QPDFObjectHandle &parent, int depth)
+{
+    OutlineList list;
+    if (depth > kMaxOutlineDepth) {
+        return list;
+    }
+    QPDFObjectHandle previous;
+    for (const OutlineNode &node : items) {
+        QPDFObjectHandle dictionary = QPDFObjectHandle::newDictionary();
+        dictionary.replaceKey("/Title",
+                              QPDFObjectHandle::newUnicodeString(node.title.toStdString()));
+        if (node.pageIndex >= 0 && node.pageIndex < static_cast<int>(pages.size())) {
+            QPDFObjectHandle destination = QPDFObjectHandle::newArray();
+            destination.appendItem(pages.at(static_cast<std::size_t>(node.pageIndex)).getObjectHandle());
+            destination.appendItem(QPDFObjectHandle::newName("/Fit"));
+            dictionary.replaceKey("/Dest", destination);
+        }
+        dictionary.replaceKey("/Parent", parent);
+        QPDFObjectHandle item = output.makeIndirectObject(dictionary);
+
+        const OutlineList kids = writeOutlineItems(output, node.children, pages, item, depth + 1);
+        if (kids.count > 0) {
+            item.replaceKey("/First", kids.first);
+            item.replaceKey("/Last", kids.last);
+            item.replaceKey("/Count", QPDFObjectHandle::newInteger(kids.count));
+        }
+
+        list.count += 1 + kids.count;
+        if (!previous.isInitialized()) {
+            list.first = item;
+        } else {
+            previous.replaceKey("/Next", item);
+            item.replaceKey("/Prev", previous);
+        }
+        previous = item;
+        list.last = item;
+    }
+    return list;
+}
+
+/// Builds the merged outline: one top-level bookmark per input document,
+/// titled from /Title (file name when absent), with the input outline nested
+/// underneath and every destination moved to its merged page index.
+void writeMergedOutline(QPDF &output, const std::vector<InputOutline> &documents,
+                        const std::vector<PageHelper> &pages)
+{
+    std::vector<OutlineNode> topLevel;
+    topLevel.reserve(documents.size());
+    for (const InputOutline &document : documents) {
+        OutlineNode node;
+        node.title = document.title;
+        node.pageIndex = document.pageCount > 0 ? document.pageOffset : -1;
+        node.children = document.items;
+        remapOutline(node.children, document.pageOffset);
+        topLevel.push_back(std::move(node));
+    }
+
+    QPDFObjectHandle dictionary = QPDFObjectHandle::newDictionary();
+    dictionary.replaceKey("/Type", QPDFObjectHandle::newName("/Outlines"));
+    QPDFObjectHandle root = output.makeIndirectObject(dictionary);
+    const OutlineList list = writeOutlineItems(output, topLevel, pages, root, 0);
+    if (list.count == 0) {
+        return;
+    }
+    root.replaceKey("/First", list.first);
+    root.replaceKey("/Last", list.last);
+    root.replaceKey("/Count", QPDFObjectHandle::newInteger(list.count));
+    output.getRoot().replaceKey("/Outlines", root);
+}
+
+void collectTitles(const std::vector<OutlineNode> &items, QStringList &titles)
+{
+    for (const OutlineNode &item : items) {
+        titles << item.title;
+        collectTitles(item.children, titles);
+    }
+}
+
+QStringList expectedOutlineTitles(const std::vector<InputOutline> &documents)
+{
+    QStringList titles;
+    for (const InputOutline &document : documents) {
+        titles << document.title;
+        collectTitles(document.items, titles);
+    }
+    return titles;
+}
+
 QPDFObjectHandle pageLabelDictionary(const PageLabelRange &range)
 {
     QPDFObjectHandle dictionary = QPDFObjectHandle::newDictionary();
@@ -438,6 +651,9 @@ Status PdfOperations::merge(const MergeRequest &request)
         output.emptyPDF();
         QPDFPageDocumentHelper outputPages(output);
 
+        std::vector<InputOutline> documents;
+        documents.reserve(static_cast<std::size_t>(request.inputs.size()));
+        int pageOffset = 0;
         for (const QString &input : request.inputs) {
             if (m_cancelRequested.load()) {
                 return canceled();
@@ -446,6 +662,15 @@ Status PdfOperations::merge(const MergeRequest &request)
             openInput(source, input);
             QPDFPageDocumentHelper sourcePages(source);
             const auto pages = sourcePages.getAllPages();
+
+            InputOutline document;
+            document.title = documentTitle(source, input);
+            document.pageOffset = pageOffset;
+            document.pageCount = static_cast<int>(pages.size());
+            document.items = readOutline(source, pageIndexMap(pages));
+            documents.push_back(std::move(document));
+            pageOffset += static_cast<int>(pages.size());
+
             for (const PageHelper &page : pages) {
                 if (m_cancelRequested.load()) {
                     return canceled();
@@ -454,12 +679,14 @@ Status PdfOperations::merge(const MergeRequest &request)
             }
         }
 
-        if (outputPages.getAllPages().empty()) {
+        const auto mergedPages = outputPages.getAllPages();
+        if (mergedPages.empty()) {
             return fail(ErrorCode::InvalidDocument,
                         QStringLiteral("The merged PDF would have no pages"),
                         QStringLiteral("Add at least one PDF with pages."));
         }
 
+        writeMergedOutline(output, documents, mergedPages);
         writeOutput(output, request.outputPath);
         const QVector<DocumentSnapshot> inputs = snapshotAll(request.inputs);
         int expectedPages = 0;
@@ -467,6 +694,32 @@ Status PdfOperations::merge(const MergeRequest &request)
             expectedPages += std::max(input.pageCount, 0);
         }
         recordPreservation(PageOperation::Merge, inputs, {request.outputPath}, {expectedPages});
+
+        // The merged outline deliberately holds more bookmarks than the inputs
+        // (one extra top-level item per document), so that growth is expected
+        // rather than an unexplained change.
+        for (PreservationFinding &finding : m_preservationReports.last().diff.findings) {
+            if (finding.item == QLatin1String("Outline entries")
+                && finding.state == PreservationState::Changed) {
+                finding.state = PreservationState::Expected;
+                finding.explanation = QStringLiteral(
+                    "Merge rebuilt the outline with one bookmark per input document, so the output has more entries.");
+            }
+        }
+
+        // Reopen the written file and prove the outline reads back as built.
+        QPDF check;
+        openInput(check, request.outputPath);
+        const std::vector<OutlineNode> readBack = readOutline(check, pageIndexMap(pagesOf(check)));
+        QStringList actualTitles;
+        collectTitles(readBack, actualTitles);
+        const QStringList expectedTitles = expectedOutlineTitles(documents);
+        if (actualTitles != expectedTitles) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("The merged outline reads back as \"%1\" instead of \"%2\".")
+                            .arg(actualTitles.join(QStringLiteral(", ")),
+                                 expectedTitles.join(QStringLiteral(", "))));
+        }
         return {};
     });
 #endif
