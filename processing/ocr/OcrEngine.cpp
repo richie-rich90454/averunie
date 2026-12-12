@@ -8,6 +8,10 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#include <QHash>
+#include <QPair>
+#include <QPoint>
+#include <QPointF>
 
 #include "storage/filesystem/AppPaths.h"
 
@@ -157,6 +161,154 @@ QRectF normalizedBox(int left, int top, int right, int bottom, int width, int he
     return QRectF(x, y, boxWidth, boxHeight);
 }
 
+/// Tile spans along one axis: `tileSize` wide, overlapping by `overlap`, with
+/// the last tile clipped at the edge.
+QVector<QPair<int, int>> axisTiles(int dimension, int tileSize, int overlap)
+{
+    QVector<QPair<int, int>> spans;
+    if (dimension <= 0) {
+        return spans;
+    }
+    int start = 0;
+    while (true) {
+        const int end = std::min(start + tileSize, dimension);
+        spans.append({start, end});
+        if (end >= dimension) {
+            break;
+        }
+        start = end - overlap;
+    }
+    return spans;
+}
+
+/// Keeps one word per place on the page: a word whose normalized center lies
+/// within tolerance of an accepted center is the same word seen again in the
+/// overlap of two tiles.
+class CenterDeduper
+{
+public:
+    [[nodiscard]] bool contains(const QPointF &center) const
+    {
+        const Cell cell = cellFor(center);
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                const auto it = m_cells.constFind(Cell{cell.first + dx, cell.second + dy});
+                if (it == m_cells.constEnd()) {
+                    continue;
+                }
+                for (const QPointF &seen : *it) {
+                    if (std::abs(seen.x() - center.x()) <= kTolerance
+                        && std::abs(seen.y() - center.y()) <= kTolerance) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    void add(const QPointF &center) { m_cells[cellFor(center)].append(center); }
+
+private:
+    using Cell = QPair<int, int>;
+    static constexpr double kCellSize = 0.02;
+    static constexpr double kTolerance = 0.005;
+
+    static Cell cellFor(const QPointF &point)
+    {
+        return {static_cast<int>(std::floor(point.x() / kCellSize)),
+                static_cast<int>(std::floor(point.y() / kCellSize))};
+    }
+
+    QHash<Cell, QVector<QPointF>> m_cells;
+};
+
+/// Recognizes one image region with an initialized API. Boxes are normalized
+/// to the full page, with `origin` as the region's top-left corner.
+Status recognizeRegion(tesseract::TessBaseAPI &api, const QImage &region,
+                       const QPoint &origin, const QSize &pageSize, OcrMode mode,
+                       QVector<OcrWord> &words, QVector<OcrLine> &lines)
+{
+    api.SetPageSegMode(pageSegModeFor(mode));
+    api.SetImage(region.constBits(), region.width(), region.height(), 1, region.bytesPerLine());
+    if (api.GetInputImage() == nullptr) {
+        return std::unexpected(Error{ErrorCode::InvalidDocument,
+                                     QStringLiteral("Tesseract rejected the page image."), {}});
+    }
+    if (api.Recognize(nullptr) != 0) {
+        return std::unexpected(
+            Error{ErrorCode::InvalidDocument,
+                  QStringLiteral("Tesseract could not recognize the page image."), {}});
+    }
+
+    // The iterator is only valid after Recognize() has completed.
+    std::unique_ptr<tesseract::ResultIterator> iterator(api.GetIterator());
+    if (!iterator) {
+        return {};
+    }
+
+    OcrLine line;
+    double lineConfidenceSum = 0.0;
+    int lineWordCount = 0;
+
+    auto flushLine = [&]() {
+        if (line.words.isEmpty()) {
+            return;
+        }
+        line.confidence = lineWordCount > 0 ? lineConfidenceSum / lineWordCount : 0.0;
+        lines.append(line);
+        line = OcrLine{};
+        lineConfidenceSum = 0.0;
+        lineWordCount = 0;
+    };
+
+    do {
+        if (iterator->IsAtBeginningOf(tesseract::RIL_TEXTLINE)) {
+            flushLine();
+        }
+
+        std::unique_ptr<char[]> wordText(iterator->GetUTF8Text(tesseract::RIL_WORD));
+        int left = 0;
+        int top = 0;
+        int right = 0;
+        int bottom = 0;
+        const bool hasBox =
+            iterator->BoundingBox(tesseract::RIL_WORD, &left, &top, &right, &bottom);
+        const QString word =
+            wordText ? QString::fromUtf8(wordText.get()).trimmed() : QString{};
+        const double confidence = std::clamp(
+            static_cast<double>(iterator->Confidence(tesseract::RIL_WORD)) / 100.0, 0.0, 1.0);
+
+        if (!word.isEmpty()) {
+            OcrWord ocrWord;
+            ocrWord.text = word;
+            ocrWord.confidence = confidence;
+            if (hasBox) {
+                ocrWord.boundingBox =
+                    normalizedBox(left + origin.x(), top + origin.y(), right + origin.x(),
+                                  bottom + origin.y(), pageSize.width(), pageSize.height());
+                line.boundingBox = line.boundingBox.isNull()
+                    ? ocrWord.boundingBox
+                    : line.boundingBox.united(ocrWord.boundingBox);
+            }
+            if (!line.text.isEmpty()) {
+                line.text += QLatin1Char(' ');
+            }
+            line.text += word;
+            line.words.append(ocrWord);
+            lineConfidenceSum += confidence;
+            ++lineWordCount;
+            words.append(ocrWord);
+        }
+
+        if (iterator->IsAtFinalElement(tesseract::RIL_TEXTLINE, tesseract::RIL_WORD)) {
+            flushLine();
+        }
+    } while (iterator->Next(tesseract::RIL_WORD));
+    flushLine();
+    return {};
+}
+
 class TesseractProvider final : public OcrProvider
 {
 public:
@@ -199,93 +351,120 @@ public:
                             .arg(QString::fromUtf8(language)));
         }
 
-        api.SetPageSegMode(pageSegModeFor(options.mode));
-        api.SetImage(prepared.constBits(), prepared.width(), prepared.height(), 1,
-                     prepared.bytesPerLine());
-        if (api.GetInputImage() == nullptr) {
-            api.End();
-            return fail(ErrorCode::InvalidDocument,
-                        QStringLiteral("Tesseract rejected the page image."));
-        }
-
-        if (api.Recognize(nullptr) != 0) {
-            api.End();
-            return fail(ErrorCode::InvalidDocument,
-                        QStringLiteral("Tesseract could not recognize the page image."));
-        }
-
         OcrPageResult result;
         result.language = QString::fromUtf8(language);
         result.engineName = name();
 
-        // The iterator is only valid after Recognize() has completed.
-        std::unique_ptr<tesseract::ResultIterator> iterator(api.GetIterator());
-        if (iterator) {
-            OcrLine line;
-            double lineConfidenceSum = 0.0;
-            int lineWordCount = 0;
+        const int threshold = options.tileThresholdDimension;
+        const bool tiled =
+            threshold > 0
+            && (prepared.width() > threshold || prepared.height() > threshold);
 
-            auto flushLine = [&]() {
-                if (line.words.isEmpty()) {
-                    return;
-                }
-                line.confidence = lineWordCount > 0 ? lineConfidenceSum / lineWordCount : 0.0;
-                result.lines.append(line);
-                line = OcrLine{};
-                lineConfidenceSum = 0.0;
-                lineWordCount = 0;
-            };
+        if (!tiled) {
+            // Normal pages keep the single-pass path: one Recognize over the
+            // whole page, with Tesseract's own reading-order text.
+            const Status status =
+                recognizeRegion(api, prepared, QPoint(0, 0), prepared.size(), options.mode,
+                                result.words, result.lines);
+            if (!status) {
+                api.End();
+                return std::unexpected(status.error());
+            }
+            std::unique_ptr<char[]> fullText(api.GetUTF8Text());
+            if (fullText) {
+                result.text = QString::fromUtf8(fullText.get());
+            }
+        } else {
+            const int tileSize = std::max(2, threshold / 2);
+            const int overlap = std::clamp(options.tileOverlap, 0, tileSize - 1);
+            const QVector<QPair<int, int>> columns =
+                axisTiles(prepared.width(), tileSize, overlap);
+            const QVector<QPair<int, int>> rows =
+                axisTiles(prepared.height(), tileSize, overlap);
+            const qint64 tileCount =
+                static_cast<qint64>(columns.size()) * static_cast<qint64>(rows.size());
+            constexpr qint64 maxTiles = 64;
+            if (tileCount > maxTiles) {
+                api.End();
+                return fail(ErrorCode::ResourceLimit,
+                            QStringLiteral("Recognizing this page needs %1 tiles, above the "
+                                           "%2 tile limit.")
+                                .arg(tileCount)
+                                .arg(maxTiles),
+                            QStringLiteral("Raise tileThresholdDimension or lower the page "
+                                           "resolution."));
+            }
 
-            do {
-                if (iterator->IsAtBeginningOf(tesseract::RIL_TEXTLINE)) {
-                    flushLine();
-                }
-
-                std::unique_ptr<char[]> wordText(
-                    iterator->GetUTF8Text(tesseract::RIL_WORD));
-                int left = 0;
-                int top = 0;
-                int right = 0;
-                int bottom = 0;
-                const bool hasBox =
-                    iterator->BoundingBox(tesseract::RIL_WORD, &left, &top, &right, &bottom);
-                const QString word =
-                    wordText ? QString::fromUtf8(wordText.get()).trimmed() : QString{};
-                const double confidence = std::clamp(
-                    static_cast<double>(iterator->Confidence(tesseract::RIL_WORD)) / 100.0,
-                    0.0, 1.0);
-
-                if (!word.isEmpty()) {
-                    OcrWord ocrWord;
-                    ocrWord.text = word;
-                    ocrWord.confidence = confidence;
-                    if (hasBox) {
-                        ocrWord.boundingBox = normalizedBox(left, top, right, bottom,
-                                                            prepared.width(), prepared.height());
-                        line.boundingBox = line.boundingBox.isNull()
-                            ? ocrWord.boundingBox
-                            : line.boundingBox.united(ocrWord.boundingBox);
+            CenterDeduper deduper;
+            for (const QPair<int, int> &row : rows) {
+                for (const QPair<int, int> &column : columns) {
+                    const QRect tileRect(column.first, row.first,
+                                         column.second - column.first,
+                                         row.second - row.first);
+                    QVector<OcrWord> tileWords;
+                    QVector<OcrLine> tileLines;
+                    const Status status =
+                        recognizeRegion(api, prepared.copy(tileRect), tileRect.topLeft(),
+                                        prepared.size(), options.mode, tileWords, tileLines);
+                    if (!status) {
+                        api.End();
+                        return std::unexpected(status.error());
                     }
-                    if (!line.text.isEmpty()) {
-                        line.text += QLatin1Char(' ');
+
+                    for (const OcrLine &tileLine : tileLines) {
+                        OcrLine kept;
+                        double confidenceSum = 0.0;
+                        for (const OcrWord &word : tileLine.words) {
+                            // The overlap makes a word visible to two tiles;
+                            // its center decides which copy is kept.
+                            if (deduper.contains(word.boundingBox.center())) {
+                                continue;
+                            }
+                            deduper.add(word.boundingBox.center());
+                            kept.words.append(word);
+                            result.words.append(word);
+                            kept.boundingBox = kept.boundingBox.isNull()
+                                ? word.boundingBox
+                                : kept.boundingBox.united(word.boundingBox);
+                            if (!kept.text.isEmpty()) {
+                                kept.text += QLatin1Char(' ');
+                            }
+                            kept.text += word.text;
+                            confidenceSum += word.confidence;
+                        }
+                        if (kept.words.isEmpty()) {
+                            continue;
+                        }
+                        kept.confidence = confidenceSum / kept.words.size();
+                        result.lines.append(kept);
                     }
-                    line.text += word;
-                    line.words.append(ocrWord);
-                    lineConfidenceSum += confidence;
-                    ++lineWordCount;
-                    result.words.append(ocrWord);
                 }
+            }
 
-                if (iterator->IsAtFinalElement(tesseract::RIL_TEXTLINE, tesseract::RIL_WORD)) {
-                    flushLine();
+            std::sort(result.lines.begin(), result.lines.end(),
+                      [](const OcrLine &a, const OcrLine &b) {
+                          if (a.boundingBox.top() != b.boundingBox.top()) {
+                              return a.boundingBox.top() < b.boundingBox.top();
+                          }
+                          return a.boundingBox.left() < b.boundingBox.left();
+                      });
+
+            // Assemble the page text in reading order from the merged words.
+            const QSizeF pageSize(prepared.width(), prepared.height());
+            if (auto blocks = LayoutAnalysis::analyze(result, pageSize); blocks) {
+                result.blocks = *blocks;
+                QStringList readingOrder;
+                for (const Block &block : result.blocks) {
+                    readingOrder.append(block.text);
                 }
-            } while (iterator->Next(tesseract::RIL_WORD));
-            flushLine();
-        }
-
-        std::unique_ptr<char[]> fullText(api.GetUTF8Text());
-        if (fullText) {
-            result.text = QString::fromUtf8(fullText.get());
+                result.text = readingOrder.join(QLatin1Char('\n'));
+            } else {
+                QStringList fallback;
+                for (const OcrLine &line : result.lines) {
+                    fallback.append(line.text);
+                }
+                result.text = fallback.join(QLatin1Char('\n'));
+            }
         }
 
         double confidenceSum = 0.0;

@@ -98,6 +98,12 @@ struct OcrOptions
     /// Minimum connected-component size, in pixels, kept by speckle removal.
     int preprocessSpeckleSize = 4;
     int maxDimension = 4000;
+    /// A prepared page longer than this on either side is recognized in
+    /// overlapping tiles instead of one pass. 0 disables tiling.
+    int tileThresholdDimension = 4000;
+    /// Pixel overlap between adjacent tiles, so words on a tile edge are
+    /// seen whole by at least one tile.
+    int tileOverlap = 100;
 };
 
 } // namespace averunie
