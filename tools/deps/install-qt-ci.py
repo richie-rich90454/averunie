@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tempfile
 import urllib.error
 import urllib.request
@@ -48,12 +49,13 @@ def fetch(url, retries=3, timeout=60):
             last_error = error
         if attempt < retries:
             print(f"  retrying {url} ({attempt}/{retries}): {last_error}")
+            time.sleep(min(5 * attempt, 15))
     raise SystemExit(f"Failed to fetch {url}: {last_error}")
 
 
 def fetch_optional(url):
     try:
-        return fetch(url, retries=1)
+        return fetch(url, retries=3, timeout=120)
     except urllib.error.HTTPError as error:
         if error.code == 404:
             return None
@@ -290,3 +292,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
