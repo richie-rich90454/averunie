@@ -1,5 +1,7 @@
 #include "GuiTestSupport.h"
 
+#include "core/services/SessionService.h"
+
 #include <QApplication>
 #include <QCoreApplication>
 #include <QDragEnterEvent>
@@ -121,7 +123,9 @@ void MainWindowTest::openingTextDocumentPopulatesWorkspaceAndReader()
     auto *workspace = window.findChild<DocumentWorkspace *>();
     QVERIFY(workspace != nullptr);
     QVERIFY(workspace->hasDocument());
-    QCOMPARE(workspace->document().sourcePath, QFileInfo(path).absoluteFilePath());
+    // Tabs store a normalized (canonical when the file exists) path, which on
+    // macOS resolves the /var symlink to /private/var.
+    QCOMPARE(workspace->document().sourcePath, SessionService::normalizedPath(path));
     QVERIFY(workspace->document().plainText().contains(QStringLiteral("First paragraph")));
 
     auto *reader = window.findChild<QTextBrowser *>(QStringLiteral("readerView"));

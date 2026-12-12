@@ -77,8 +77,14 @@ TEST_F(SessionServiceTest, RoundTripPreservesDocumentsPositionsAndActive)
     EXPECT_TRUE(restored.missingPaths.isEmpty());
 
     // A fresh service instance reads the same session back from the store.
+    // The service stores canonical paths, so compare normalized forms: on
+    // macOS a temporary directory lives behind the /var -> /private/var link.
     SessionService reloaded(&settings);
-    EXPECT_EQ(sessionPaths(reloaded.load()), sessionPaths(saved));
+    QStringList expectedPaths;
+    for (const QString &path : sessionPaths(saved)) {
+        expectedPaths.append(SessionService::normalizedPath(path));
+    }
+    EXPECT_EQ(sessionPaths(reloaded.load()), expectedPaths);
 }
 
 TEST_F(SessionServiceTest, OrderOfDocumentsIsPreserved)
