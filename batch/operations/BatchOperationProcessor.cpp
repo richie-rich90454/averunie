@@ -574,7 +574,7 @@ Result<QString> runOcrToText(const BatchOperation &operation, BatchItem &item,
     }
 
     if (!engine) {
-        engine = std::make_shared<DefaultPageEngine>();
+        engine = std::make_shared<DefaultPageEngine>(options.renderDpi);
     }
 
     Result<int> count = engine->pageCount(item.inputPath);
