@@ -522,3 +522,26 @@ vcpkg dependency tree is now excluded on non-Windows hosts.
 qpdf, Tesseract, and ONNX Runtime were not built for Linux in this run, so the
 Linux suite exercises the honest "engine unavailable" paths for those
 features. macOS remains unverified on this machine.
+
+### Hosted CI verification on all three platforms (December 12, 2026)
+
+The GitHub Actions workflows ran on the hosted runners for commit
+`1f0ff74` and all three completed successfully:
+
+```
+completed  success  Windows  main  push  48911873471  5m33s
+completed  success  Linux    main  push  48911873299  5m16s
+completed  success  macOS    main  push  48911873255  5m29s
+```
+
+The macOS job is the first macOS build and test run of the project: it
+configured and built with Apple Clang and Qt 6.12.1 (clang_64) and passed the
+full CTest suite on an arm64 macOS runner. Two real macOS portability problems
+were found and fixed on the way: const-correct OpenSSL X509 handling in the
+signature verifier and its test, and path comparisons that did not account for
+the `/var` -> `/private/var` symlink in temporary directories.
+
+With that, macOS runtime verification is no longer environment-limited. The
+remaining environment-limited items are fully static linking (Qt is shared-only
+and Qt PDF needs PDFium), Office layout rendering through an external
+LibreOffice, and the ONNX Debug-only registry assertion (Release works).
