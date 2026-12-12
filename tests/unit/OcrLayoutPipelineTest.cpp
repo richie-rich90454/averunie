@@ -128,6 +128,9 @@ QString findTessdataDirectory()
 /// exercised, or an empty string when it can.
 QString prepareOcr()
 {
+    if (qEnvironmentVariable("QT_QPA_PLATFORM") == QStringLiteral("offscreen")) {
+        return QStringLiteral("The offscreen platform has no reliable font rendering.");
+    }
     ensureFont();
     if (QFontDatabase::families().isEmpty()) {
         return QStringLiteral("No font is available for rendering text.");
