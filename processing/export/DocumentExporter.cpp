@@ -7,6 +7,8 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QFontMetricsF>
+#include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -22,6 +24,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 
 #if defined(AVERUNIE_HAVE_QT_PDF)
 #include <QPdfDocument>
@@ -34,12 +37,21 @@
 namespace averunie {
 namespace {
 
+struct RenderedFile
+{
+    QString name;
+    QByteArray data;
+};
+
 struct RenderOutcome
 {
     QString content;
     /// Set for binary formats (PDF, EPUB, DOCX); takes precedence over content.
     QByteArray binary;
+    /// Set for multi-file formats; each entry becomes one file in the output directory.
+    QVector<RenderedFile> files;
     QString error;
+    std::optional<ErrorCode> errorCode;
     ContentSummary summary;
     QVector<UnsupportedFeature> unsupported;
     QStringList warnings;
@@ -2300,7 +2312,273 @@ RenderOutcome renderPdf(const Document &document)
     return outcome;
 }
 
-RenderOutcome render(const Document &document, ExportFormat format)
+// ---------------------------------------------------------------------------
+// Image-based exporters
+// ---------------------------------------------------------------------------
+
+QSize pagePixelSize(const QSizeF &points, const ExportOptions &options)
+{
+    constexpr qreal kRenderScale = 2.0; // ~144 dpi for vector-quality text
+    qreal width = qMax(1.0, points.width() * kRenderScale);
+    qreal height = qMax(1.0, points.height() * kRenderScale);
+    if (options.maximumImageDimension > 0) {
+        const qreal largest = qMax(width, height);
+        if (largest > options.maximumImageDimension) {
+            const qreal factor = options.maximumImageDimension / largest;
+            width *= factor;
+            height *= factor;
+        }
+    }
+    return QSize(qMax(1, qRound(width)), qMax(1, qRound(height)));
+}
+
+/// Rough, deterministic test for photographic pages: saturated, varied pixels
+/// win over near-white text pages.
+bool looksPhotoLike(const QImage &image)
+{
+    if (image.isNull()) {
+        return false;
+    }
+    const QImage rgb = image.convertToFormat(QImage::Format_RGB32);
+    int samples = 0;
+    int colorful = 0;
+    qint64 saturationSum = 0;
+    for (int y = 0; y < rgb.height(); y += 8) {
+        const auto *line = reinterpret_cast<const QRgb *>(rgb.constScanLine(y));
+        for (int x = 0; x < rgb.width(); x += 8) {
+            const QColor color(line[x]);
+            const int saturation = color.hsvSaturation();
+            ++samples;
+            saturationSum += saturation;
+            if (saturation > 40) {
+                ++colorful;
+            }
+        }
+    }
+    return samples > 0 && colorful * 10 > samples && saturationSum > samples * 20LL;
+}
+
+#if defined(AVERUNIE_HAVE_QT_PDF)
+bool openSourcePdf(const Document &document, QPdfDocument &pdf, RenderOutcome &outcome)
+{
+    const QFileInfo source(document.sourcePath);
+    if (document.sourcePath.isEmpty() || !source.exists() || !source.isFile()) {
+        outcome.error = QStringLiteral(
+            "The source document is not available, so its pages cannot be rendered.");
+        outcome.errorCode = ErrorCode::FileNotFound;
+        return false;
+    }
+    if (pdf.load(document.sourcePath) != QPdfDocument::Error::None) {
+        outcome.error = QStringLiteral(
+            "The source document cannot be rendered as pages; only PDF sources support image export.");
+        outcome.errorCode = ErrorCode::UnsupportedFormat;
+        return false;
+    }
+    return true;
+}
+#endif
+
+int boundedPageCount(int pageCount, const ExportOptions &options, RenderOutcome &outcome)
+{
+    if (options.maximumPages > 0 && pageCount > options.maximumPages) {
+        outcome.error = QStringLiteral(
+            "The document has %1 pages, which exceeds the export limit of %2 pages.")
+                            .arg(pageCount)
+                            .arg(options.maximumPages);
+        outcome.errorCode = ErrorCode::ResourceLimit;
+        return -1;
+    }
+    return pageCount;
+}
+
+RenderOutcome renderOriginalImagePdf(const Document &document, const ExportOptions &options)
+{
+    RenderOutcome outcome;
+#if defined(AVERUNIE_HAVE_QT_PDF)
+    QPdfDocument pdf;
+    if (!openSourcePdf(document, pdf, outcome)) {
+        return outcome;
+    }
+    const int pageCount = boundedPageCount(pdf.pageCount(), options, outcome);
+    if (pageCount < 0) {
+        return outcome;
+    }
+    if (pageCount == 0) {
+        outcome.error = QStringLiteral("The source document has no pages to export.");
+        return outcome;
+    }
+
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    {
+        QPdfWriter writer(&buffer);
+        writer.setResolution(72);
+        writer.setPageSize(QPageSize(pdf.pagePointSize(0), QPageSize::Point));
+        writer.setTitle(documentTitleOf(document));
+        writer.setCreator(QStringLiteral("Averunie"));
+        QPainter painter;
+        if (!painter.begin(&writer)) {
+            outcome.error = QStringLiteral("Could not start the PDF renderer.");
+            return outcome;
+        }
+        for (int index = 0; index < pageCount; ++index) {
+            const QSizeF size = pdf.pagePointSize(index);
+            if (index > 0) {
+                writer.setPageSize(QPageSize(size, QPageSize::Point));
+                writer.newPage();
+            }
+            const QImage image = pdf.render(index, pagePixelSize(size, options));
+            if (image.isNull()) {
+                outcome.warnings << QStringLiteral(
+                    "Page %1 could not be rendered and was left blank.").arg(index + 1);
+                continue;
+            }
+            painter.drawImage(QRectF(QPointF(0, 0), size), image);
+        }
+        painter.end();
+    }
+    buffer.close();
+
+    outcome.binary = buffer.data();
+    outcome.summary.pages = pageCount;
+    outcome.expectedRecords = pageCount;
+    if (outcome.binary.isEmpty()) {
+        outcome.error = QStringLiteral("The PDF renderer produced no output.");
+    }
+    noteUnsupported(outcome.unsupported,
+                    QStringLiteral("Selectable text"),
+                    QStringLiteral("Each page is an image without an invisible text layer, so its text is not selectable or searchable."));
+#else
+    Q_UNUSED(document);
+    Q_UNUSED(options);
+    outcome.error = QStringLiteral(
+        "Original-image PDF export requires Qt PDF, which is not available in this build.");
+    outcome.errorCode = ErrorCode::UnsupportedFormat;
+#endif
+    return outcome;
+}
+
+RenderOutcome renderPageImages(const Document &document, const ExportOptions &options)
+{
+    RenderOutcome outcome;
+#if defined(AVERUNIE_HAVE_QT_PDF)
+    QPdfDocument pdf;
+    if (!openSourcePdf(document, pdf, outcome)) {
+        return outcome;
+    }
+    const int pageCount = boundedPageCount(pdf.pageCount(), options, outcome);
+    if (pageCount < 0) {
+        return outcome;
+    }
+    for (int index = 0; index < pageCount; ++index) {
+        const QImage image = pdf.render(index, pagePixelSize(pdf.pagePointSize(index), options));
+        if (image.isNull()) {
+            outcome.warnings << QStringLiteral(
+                "Page %1 could not be rendered and was skipped.").arg(index + 1);
+            continue;
+        }
+        const bool photo = looksPhotoLike(image);
+        RenderedFile file;
+        file.name = QStringLiteral("page-%1.%2")
+                        .arg(index + 1, 3, 10, QLatin1Char('0'))
+                        .arg(photo ? QStringLiteral("jpg") : QStringLiteral("png"));
+        QBuffer buffer(&file.data);
+        buffer.open(QIODevice::WriteOnly);
+        if (!image.save(&buffer, photo ? "JPEG" : "PNG", photo ? 90 : -1)) {
+            outcome.warnings << QStringLiteral(
+                "Page %1 could not be encoded and was skipped.").arg(index + 1);
+            continue;
+        }
+        outcome.files.append(file);
+    }
+    outcome.summary.pages = static_cast<int>(outcome.files.size());
+    outcome.expectedRecords = static_cast<int>(outcome.files.size());
+    if (outcome.files.isEmpty()) {
+        outcome.error = QStringLiteral("No page could be rendered as an image.");
+    }
+#else
+    Q_UNUSED(document);
+    Q_UNUSED(options);
+    outcome.error = QStringLiteral(
+        "Page images require Qt PDF to render the source pages, and it is not available in this build.");
+    outcome.errorCode = ErrorCode::UnsupportedFormat;
+#endif
+    return outcome;
+}
+
+RenderOutcome renderExtractedImages(const Document &document)
+{
+    RenderOutcome outcome;
+    int index = 0;
+    int skipped = 0;
+    for (const Page &page : document.pages) {
+        for (const Block &block : page.blocks) {
+            if (block.type != BlockType::Image) {
+                continue;
+            }
+            QString reference = block.image.sourceReference;
+            if (reference.isEmpty()) {
+                reference = block.sourceReference;
+            }
+            if (reference.isEmpty()) {
+                ++skipped;
+                outcome.warnings << QStringLiteral(
+                    "An image block has no source reference and was skipped.");
+                continue;
+            }
+            QFileInfo info(reference);
+            if (info.isRelative() && !document.sourcePath.isEmpty()) {
+                info = QFileInfo(QFileInfo(document.sourcePath).absoluteDir().filePath(reference));
+            }
+            QImage image;
+            if (info.exists() && info.isFile()) {
+                image.load(info.absoluteFilePath());
+            }
+            if (image.isNull()) {
+                ++skipped;
+                outcome.warnings << QStringLiteral(
+                    "Image reference \"%1\" could not be resolved in the source and was skipped.")
+                                        .arg(reference);
+                continue;
+            }
+            QFile source(info.absoluteFilePath());
+            if (!source.open(QIODevice::ReadOnly)) {
+                ++skipped;
+                outcome.warnings << QStringLiteral(
+                    "Image reference \"%1\" could not be read and was skipped.").arg(reference);
+                continue;
+            }
+            QString suffix = info.suffix().toLower();
+            if (suffix.isEmpty()) {
+                suffix = QStringLiteral("png");
+            }
+            RenderedFile file;
+            file.name = QStringLiteral("image-%1.%2")
+                            .arg(++index, 3, 10, QLatin1Char('0'))
+                            .arg(suffix);
+            file.data = source.readAll();
+            outcome.files.append(file);
+            ++outcome.summary.blocks;
+            ++outcome.summary.images;
+        }
+    }
+    outcome.summary.pages = static_cast<int>(document.pages.size());
+    outcome.expectedRecords = static_cast<int>(outcome.files.size());
+    if (skipped > 0) {
+        noteUnsupported(outcome.unsupported,
+                        QStringLiteral("Unavailable image data"),
+                        QStringLiteral("Image references the source does not provide were skipped, not fabricated."));
+    }
+    if (outcome.files.isEmpty()) {
+        outcome.error = skipped > 0
+            ? QStringLiteral("None of the referenced images could be obtained from the source document.")
+            : QStringLiteral("The document contains no image blocks to export.");
+    }
+    return outcome;
+}
+
+RenderOutcome render(const Document &document, ExportFormat format,
+                     const ExportOptions &options)
 {
     switch (format) {
     case ExportFormat::PlainText:
@@ -2321,6 +2599,12 @@ RenderOutcome render(const Document &document, ExportFormat format)
         return renderEpub(document);
     case ExportFormat::Docx:
         return renderDocx(document);
+    case ExportFormat::OriginalImagePdf:
+        return renderOriginalImagePdf(document, options);
+    case ExportFormat::PageImages:
+        return renderPageImages(document, options);
+    case ExportFormat::ExtractedImages:
+        return renderExtractedImages(document);
     }
     return {};
 }
@@ -2453,7 +2737,8 @@ ValidationStatus validateOutput(const QString &path, ExportFormat format,
         }
         break;
     }
-    case ExportFormat::Pdf: {
+    case ExportFormat::Pdf:
+    case ExportFormat::OriginalImagePdf: {
         QFile file(path);
         if (!file.open(QIODevice::ReadOnly)) {
             status.failures << QStringLiteral("The PDF output could not be read back.");
@@ -2476,6 +2761,27 @@ ValidationStatus validateOutput(const QString &path, ExportFormat format,
         } else {
             status.checks << QStringLiteral("The PDF reopened with %1 page(s).")
                                  .arg(pdf.pageCount());
+            if (outcome.expectedRecords > 0 && pdf.pageCount() != outcome.expectedRecords) {
+                status.failures << QStringLiteral("Expected %1 PDF page(s) but found %2.")
+                                       .arg(outcome.expectedRecords)
+                                       .arg(pdf.pageCount());
+            }
+            if (format == ExportFormat::OriginalImagePdf) {
+                QString text;
+                for (int index = 0; index < pdf.pageCount(); ++index) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+                    text += pdf.getAllText(index).text();
+#else
+                    text += pdf.getSelection(index, QPointF(0, 0), pdf.pagePointSize(index)).text();
+#endif
+                }
+                if (!text.trimmed().isEmpty()) {
+                    status.failures << QStringLiteral(
+                        "The original-image PDF contains extractable text.");
+                } else {
+                    status.checks << QStringLiteral("The PDF contains no extractable text.");
+                }
+            }
         }
 #endif
         break;
@@ -2580,8 +2886,55 @@ ValidationStatus validateOutput(const QString &path, ExportFormat format,
             status.checks << QStringLiteral("The output contains readable text.");
         }
         break;
+    case ExportFormat::PageImages:
+    case ExportFormat::ExtractedImages:
+        // Multi-file outputs are validated by validateMultiFileOutput.
+        break;
     }
 
+    status.passed = status.failures.isEmpty();
+    return status;
+}
+
+ValidationStatus validateMultiFileOutput(const QStringList &paths, ExportFormat format,
+                                         const RenderOutcome &outcome)
+{
+    ValidationStatus status;
+    if (paths.isEmpty()) {
+        status.failures << QStringLiteral("No output files were written.");
+        return status;
+    }
+    if (paths.size() != outcome.files.size()) {
+        status.failures << QStringLiteral("Expected %1 output file(s) but wrote %2.")
+                               .arg(outcome.files.size())
+                               .arg(paths.size());
+    }
+    for (const QString &path : paths) {
+        const QFileInfo info(path);
+        if (!info.exists()) {
+            status.failures << QStringLiteral("The output file does not exist: %1")
+                                   .arg(info.fileName());
+            continue;
+        }
+        if (info.size() <= 0) {
+            status.failures << QStringLiteral("The output file is empty: %1")
+                                   .arg(info.fileName());
+            continue;
+        }
+        if (format == ExportFormat::PageImages || format == ExportFormat::ExtractedImages) {
+            QImageReader reader(path);
+            const QSize size = reader.size();
+            if (!size.isValid() || size.isEmpty()) {
+                status.failures << QStringLiteral("%1 is not a readable image: %2")
+                                       .arg(info.fileName(), reader.errorString());
+            } else {
+                status.checks << QStringLiteral("%1 is a readable %2x%3 image.")
+                                     .arg(info.fileName())
+                                     .arg(size.width())
+                                     .arg(size.height());
+            }
+        }
+    }
     status.passed = status.failures.isEmpty();
     return status;
 }
@@ -2590,7 +2943,8 @@ ValidationStatus validateOutput(const QString &path, ExportFormat format,
 
 ExportResult DocumentExporter::exportDocument(const Document &document,
                                               ExportFormat format,
-                                              const QString &outputPath) const
+                                              const QString &outputPath,
+                                              const ExportOptions &options) const
 {
     ExportResult result;
     result.format = format;
@@ -2606,29 +2960,85 @@ ExportResult DocumentExporter::exportDocument(const Document &document,
         return result;
     }
 
-    const QFileInfo target(outputPath);
-    if (target.isDir()) {
-        const QString message = QStringLiteral("The output path is a directory.");
-        result.warnings << message;
-        result.validation.failures << message;
-        return result;
-    }
-    if (!target.absoluteDir().exists()) {
-        const QString message = QStringLiteral(
-            "The output directory does not exist: %1").arg(target.absolutePath());
-        result.warnings << message;
-        result.validation.failures << message;
-        return result;
+    const bool multiFile = isMultiFile(format);
+    if (multiFile) {
+        const QFileInfo target(outputPath);
+        if (target.exists() && !target.isDir()) {
+            const QString message = QStringLiteral(
+                "The output path must be a directory for this format.");
+            result.warnings << message;
+            result.validation.failures << message;
+            return result;
+        }
+        if (!target.exists() && !QDir().mkpath(outputPath)) {
+            const QString message = QStringLiteral(
+                "The output directory could not be created: %1").arg(outputPath);
+            result.warnings << message;
+            result.validation.failures << message;
+            return result;
+        }
+    } else {
+        const QFileInfo target(outputPath);
+        if (target.isDir()) {
+            const QString message = QStringLiteral("The output path is a directory.");
+            result.warnings << message;
+            result.validation.failures << message;
+            return result;
+        }
+        if (!target.absoluteDir().exists()) {
+            const QString message = QStringLiteral(
+                "The output directory does not exist: %1").arg(target.absolutePath());
+            result.warnings << message;
+            result.validation.failures << message;
+            return result;
+        }
     }
 
-    const RenderOutcome outcome = render(document, format);
+    const RenderOutcome outcome = render(document, format, options);
     result.preserved = outcome.summary;
     result.unsupported = outcome.unsupported;
     result.warnings = outcome.warnings;
 
     if (!outcome.error.isEmpty()) {
+        result.errorCode = outcome.errorCode;
         result.warnings << outcome.error;
         result.validation.failures << outcome.error;
+        return result;
+    }
+
+    if (multiFile) {
+        const QDir directory(outputPath);
+        QStringList written;
+        qint64 totalBytes = 0;
+        for (const RenderedFile &rendered : outcome.files) {
+            const QString path = directory.filePath(rendered.name);
+            QSaveFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) {
+                result.warnings << QStringLiteral("Could not open the output file: %1")
+                                       .arg(file.errorString());
+                continue;
+            }
+            if (file.write(rendered.data) != static_cast<qint64>(rendered.data.size())
+                || !file.commit()) {
+                result.warnings << QStringLiteral("Could not write the output file: %1")
+                                       .arg(file.errorString());
+                continue;
+            }
+            written << path;
+            totalBytes += rendered.data.size();
+        }
+        result.outputFiles = written;
+        result.byteCount = totalBytes;
+        result.written = !written.isEmpty();
+        if (written.size() != outcome.files.size()) {
+            result.warnings << QStringLiteral(
+                "Some of the %1 output file(s) could not be written.").arg(outcome.files.size());
+        }
+        result.validation = validateMultiFileOutput(written, format, outcome);
+        if (!result.validation.passed) {
+            result.warnings << QStringLiteral(
+                "The output was written but did not pass validation.");
+        }
         return result;
     }
 
@@ -2687,6 +3097,9 @@ QString DocumentExporter::defaultExtension(ExportFormat format)
     case ExportFormat::Pdf: return QStringLiteral("pdf");
     case ExportFormat::Epub: return QStringLiteral("epub");
     case ExportFormat::Docx: return QStringLiteral("docx");
+    case ExportFormat::OriginalImagePdf: return QStringLiteral("pdf");
+    case ExportFormat::PageImages: return QStringLiteral("png");
+    case ExportFormat::ExtractedImages: return QStringLiteral("png");
     }
     return QStringLiteral("txt");
 }
@@ -2704,8 +3117,16 @@ QString DocumentExporter::formatName(ExportFormat format)
     case ExportFormat::Pdf: return QStringLiteral("PDF");
     case ExportFormat::Epub: return QStringLiteral("EPUB");
     case ExportFormat::Docx: return QStringLiteral("Word document (DOCX)");
+    case ExportFormat::OriginalImagePdf: return QStringLiteral("Original-image PDF");
+    case ExportFormat::PageImages: return QStringLiteral("Page images");
+    case ExportFormat::ExtractedImages: return QStringLiteral("Extracted images");
     }
     return QStringLiteral("Plain text");
+}
+
+bool DocumentExporter::isMultiFile(ExportFormat format)
+{
+    return format == ExportFormat::PageImages || format == ExportFormat::ExtractedImages;
 }
 
 } // namespace averunie

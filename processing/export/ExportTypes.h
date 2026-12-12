@@ -4,6 +4,10 @@
 #include <QStringList>
 #include <QVector>
 
+#include <optional>
+
+#include "core/errors/Result.h"
+
 namespace averunie {
 
 /// Output formats supported by DocumentExporter.
@@ -17,7 +21,19 @@ enum class ExportFormat
     AccessibilityReport,
     Pdf,
     Epub,
-    Docx
+    Docx,
+    OriginalImagePdf, ///< One image-only PDF page per source page, no text layer.
+    PageImages,       ///< One image file per source page, written into a directory.
+    ExtractedImages   ///< Image blocks the source actually provides, written into a directory.
+};
+
+/// Bounds and choices for exports that render pages or write many files.
+struct ExportOptions
+{
+    /// Maximum number of pages to render; 0 means no limit.
+    int maximumPages = 1000;
+    /// Longest side of a rendered page image, in pixels; 0 means no limit.
+    int maximumImageDimension = 8192;
 };
 
 /// A document feature that an export could not carry over.
@@ -68,6 +84,10 @@ struct ExportResult
     QVector<UnsupportedFeature> unsupported;
     QStringList warnings;
     ValidationStatus validation;
+    /// Files written by a multi-file export; empty for single-file formats.
+    QStringList outputFiles;
+    /// Set when the export failed for a machine-readable reason.
+    std::optional<ErrorCode> errorCode;
 
     [[nodiscard]] bool succeeded() const { return written && validation.passed; }
 };
