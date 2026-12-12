@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QVector>
 
+#include "core/domain/DocumentModel.h"
 #include "core/errors/Result.h"
 
 namespace averunie {
@@ -172,6 +173,80 @@ struct PdfRemediationReport
     [[nodiscard]] QString summary() const;
 };
 
+/// One marked-content item recorded for a page.
+struct McidContentItem
+{
+    /// Marked-content identifier inside the page.
+    int mcid = -1;
+    /// Role of the single structure element that owns the MCID, when known.
+    QString ownerRole;
+    /// The text drawn inside the marked content, whitespace-normalized.
+    QString text;
+    /// True when the MCID was found in the page's content stream, false when
+    /// only the structure tree references it.
+    bool presentInContent = false;
+};
+
+/// The marked-content items of one page, in content order.
+///
+/// The list is built from the page's /StructParents content items, the /K
+/// entries of the structure tree and the marked-content operators in the page
+/// content stream. Content-stream order comes first; structure-tree MCIDs that
+/// the stream never marks are appended in structure order.
+struct PageMcidContent
+{
+    QVector<McidContentItem> items;
+
+    /// The recorded item for `mcid`, or null when the page has none.
+    [[nodiscard]] const McidContentItem *find(int mcid) const;
+    [[nodiscard]] bool contains(int mcid) const { return find(mcid) != nullptr; }
+};
+
+/// One canonical block that could not be mapped to an MCID, and why.
+struct UnmappedBlock
+{
+    quint64 blockId = 0;
+    int pageIndex = -1;
+    QString reason;
+};
+
+/// The verified block-to-MCID mapping for a document.
+///
+/// ## Mapping rule
+///
+/// A canonical Block is mapped to an MCID only when the mapping can be
+/// verified against the page's recorded marked content:
+/// - Its `sourceReference` names an MCID, and that MCID exists on the block's
+///   page. Accepted forms are `mcid:<n>`, `mcid=<n>`, an optional
+///   `page:<p>` qualifier, or a bare integer.
+/// - Otherwise its whitespace-normalized text equals the extracted text span of
+///   exactly one marked-content item on the block's page.
+///
+/// A block with no sourceReference and no unique text match is left unmapped
+/// and reported in `unmapped`. The 1-based `Block::readingOrder` is never used
+/// as an MCID: it describes the block's position in the canonical model, not
+/// the marked-content identifier a structure element owns.
+struct BlockMcidMapping
+{
+    QHash<quint64, int> blockMcids;
+    QVector<UnmappedBlock> unmapped;
+
+    /// The verified MCID for `blockId`, or -1 when the block was not mapped.
+    [[nodiscard]] int mcidFor(quint64 blockId) const;
+};
+
+/// Reads each page's marked-content items in content order, with their owner
+/// role and extracted text.
+///
+/// Without qpdf this fails with ExternalToolUnavailable.
+[[nodiscard]] Result<QHash<int, PageMcidContent>> readPageMcidContent(
+    const QString &pdfPath, const QString &password = {});
+
+/// Maps the blocks of `document` to MCIDs using the rule documented on
+/// BlockMcidMapping. `pages` is the marked content read from the same PDF.
+[[nodiscard]] BlockMcidMapping mapBlocksToMcids(
+    const Document &document, const QHash<int, PageMcidContent> &pages);
+
 /// Applies a limited, verifiable set of accessibility remediations to a PDF.
 ///
 /// What it can do safely:
@@ -193,8 +268,9 @@ struct PdfRemediationReport
 ///
 /// What it deliberately cannot do:
 /// - It does not create a structure tree, tag content, or invent MCIDs.
-/// - It does not verify that an MCID is really present in the page content
-///   stream; it matches the structure tree only.
+/// - It checks every targeted MCID against the page's recorded marked content
+///   (/StructParents content items, /K entries and the content stream); an
+///   MCID that the page does not record is skipped rather than guessed.
 /// - It does not restructure the document, insert missing headings or table
 ///   cells, or change contrast. It only corrects values that already exist.
 /// - It does not claim PDF/UA conformance.

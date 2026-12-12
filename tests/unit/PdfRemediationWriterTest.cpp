@@ -31,6 +31,9 @@ using averunie::FigureAltTextRemediation;
 using averunie::PdfRemediationRequest;
 using averunie::PdfRemediationWriter;
 using averunie::ReadingOrderRemediation;
+using averunie::Block;
+using averunie::Document;
+using averunie::Page;
 
 QByteArray fileHash(const QString &path)
 {
@@ -878,6 +881,202 @@ std::vector<ElementView> elementViews(const QString &path, int mcid)
         collectElementViews(kids, mcid, views);
     }
     return views;
+}
+
+/// Replaces the first page's content with marked-content text and adds a
+/// structure tree plus a /ParentTree. MCID 8 exists only so that a block whose
+/// reading order is 9 would target it under a `readingOrder - 1` convention.
+bool tagMcidFixture(const QString &input, const QString &output)
+{
+    QPDF pdf;
+    openFile(pdf, input);
+    QPDFPageDocumentHelper helper(pdf);
+    auto pages = helper.getAllPages();
+    if (pages.empty()) {
+        return false;
+    }
+    QPDFObjectHandle page = pages.front().getObjectHandle();
+    QPDFObjectHandle root = pdf.getRoot();
+
+    QPDFObjectHandle markInfo = QPDFObjectHandle::newDictionary();
+    markInfo.replaceKey("/Marked", QPDFObjectHandle::newBool(true));
+    root.replaceKey("/MarkInfo", markInfo);
+
+    const std::string content =
+        "BT 72 700 Td /P <</MCID 0>> BDC (Alpha heading) Tj EMC ET\n"
+        "BT 72 680 Td /P <</MCID 1>> BDC (Beta heading) Tj EMC ET\n"
+        "BT 72 660 Td /P <</MCID 2>> BDC (Gamma figure) Tj EMC ET\n"
+        "BT 72 640 Td /P <</MCID 3>> BDC (Gamma link) Tj EMC ET\n"
+        "BT 72 620 Td /P <</MCID 4>> BDC (Duplicate text) Tj EMC ET\n"
+        "BT 72 600 Td /P <</MCID 5>> BDC (Duplicate text) Tj EMC ET\n"
+        "BT 72 580 Td /P <</MCID 8>> BDC (Wrong target) Tj EMC ET\n";
+    page.replaceKey("/Contents", QPDFObjectHandle::newStream(&pdf, content));
+
+    auto element = [&](const char *role, int mcid) {
+        QPDFObjectHandle dict = QPDFObjectHandle::newDictionary();
+        dict.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+        dict.replaceKey("/S", QPDFObjectHandle::newName(role));
+        dict.replaceKey("/Pg", page);
+        dict.replaceKey("/K", QPDFObjectHandle::newInteger(mcid));
+        return pdf.makeIndirectObject(dict);
+    };
+
+    QPDFObjectHandle headingA = element("/H2", 0);
+    QPDFObjectHandle headingB = element("/H2", 1);
+    QPDFObjectHandle figure = element("/Figure", 2);
+    QPDFObjectHandle link = element("/Link", 3);
+    QPDFObjectHandle duplicateA = element("/H1", 4);
+    QPDFObjectHandle duplicateB = element("/H1", 5);
+    QPDFObjectHandle wrongTarget = element("/H2", 8);
+
+    QPDFObjectHandle document = QPDFObjectHandle::newDictionary();
+    document.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+    document.replaceKey("/S", QPDFObjectHandle::newName("/Document"));
+    document.replaceKey("/Pg", page);
+    document.replaceKey("/K", arrayOf({headingA, headingB, figure, link,
+                                       duplicateA, duplicateB, wrongTarget}));
+
+    QPDFObjectHandle parentArray = QPDFObjectHandle::newArray();
+    for (int index = 0; index <= 8; ++index) {
+        parentArray.appendItem(QPDFObjectHandle::newNull());
+    }
+    parentArray.setArrayItem(0, headingA);
+    parentArray.setArrayItem(1, headingB);
+    parentArray.setArrayItem(2, figure);
+    parentArray.setArrayItem(3, link);
+    parentArray.setArrayItem(4, duplicateA);
+    parentArray.setArrayItem(5, duplicateB);
+    parentArray.setArrayItem(8, wrongTarget);
+
+    QPDFObjectHandle structRoot = QPDFObjectHandle::newDictionary();
+    structRoot.replaceKey("/Type", QPDFObjectHandle::newName("/StructTreeRoot"));
+    structRoot.replaceKey("/K", pdf.makeIndirectObject(document));
+    structRoot.replaceKey("/ParentTree", pdf.makeIndirectObject(arrayOf({parentArray})));
+    root.replaceKey("/StructTreeRoot", pdf.makeIndirectObject(structRoot));
+    page.replaceKey("/StructParents", QPDFObjectHandle::newInteger(0));
+
+    QPDFWriter writer(pdf, output.toStdString().c_str());
+    writer.write();
+    return true;
+}
+
+Document onePageBlockDocument(const Block &block)
+{
+    Document document;
+    document.sourcePath = QStringLiteral("fixture.pdf");
+    Page page;
+    page.index = 0;
+    page.blocks.append(block);
+    document.pages.append(page);
+    return document;
+}
+
+TEST(PdfRemediationWriter, MapsBlockByTextWhenReadingOrderIsNotMcidPlusOne)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString input = directory.filePath(QStringLiteral("input.pdf"));
+    const QString output = directory.filePath(QStringLiteral("output.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(tagMcidFixture(plain, input));
+
+    Block block;
+    block.id = 101;
+    block.text = QStringLiteral("Beta heading");
+    // The old convention would target MCID 8 ("Wrong target").
+    block.readingOrder = 9;
+    const Document document = onePageBlockDocument(block);
+
+    const auto content = averunie::readPageMcidContent(input);
+    ASSERT_TRUE(content) << (content ? "" : content.error().toString().toStdString());
+    const averunie::BlockMcidMapping mapping =
+        averunie::mapBlocksToMcids(document, *content);
+    ASSERT_EQ(mapping.mcidFor(101), 1);
+    EXPECT_TRUE(mapping.unmapped.isEmpty());
+
+    PdfRemediationRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    averunie::HeadingLevelRemediation heading;
+    heading.pageIndex = 0;
+    heading.mcid = mapping.mcidFor(101);
+    heading.level = 3;
+    request.headingLevels.append(heading);
+    ASSERT_TRUE(request.validate());
+
+    const auto result = PdfRemediationWriter::write(request);
+    ASSERT_TRUE(result) << (result ? "" : result.error().toString().toStdString());
+    EXPECT_EQ(result->headingLevelsReadBack, 1);
+
+    const std::vector<ElementView> corrected = elementViews(output, 1);
+    ASSERT_EQ(corrected.size(), 1u);
+    EXPECT_EQ(corrected.front().role, QStringLiteral("H3"));
+
+    const std::vector<ElementView> untouched = elementViews(output, 8);
+    ASSERT_EQ(untouched.size(), 1u);
+    EXPECT_EQ(untouched.front().role, QStringLiteral("H2"));
+}
+
+TEST(PdfRemediationWriter, SkipsAmbiguousTextMatchAndPrefersSourceReference)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString input = directory.filePath(QStringLiteral("input.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(tagMcidFixture(plain, input));
+
+    Document document;
+    document.sourcePath = QStringLiteral("fixture.pdf");
+    Page page;
+    page.index = 0;
+
+    Block ambiguous;
+    ambiguous.id = 201;
+    ambiguous.text = QStringLiteral("Duplicate text");
+    ambiguous.readingOrder = 1;
+    page.blocks.append(ambiguous);
+
+    Block referenced;
+    referenced.id = 202;
+    referenced.text = QStringLiteral("Duplicate text");
+    referenced.readingOrder = 2;
+    referenced.sourceReference = QStringLiteral("mcid:5");
+    page.blocks.append(referenced);
+
+    Block unmatched;
+    unmatched.id = 203;
+    unmatched.text = QStringLiteral("Text that is not marked");
+    unmatched.readingOrder = 3;
+    page.blocks.append(unmatched);
+    document.pages.append(page);
+
+    const auto content = averunie::readPageMcidContent(input);
+    ASSERT_TRUE(content) << (content ? "" : content.error().toString().toStdString());
+    const averunie::BlockMcidMapping mapping =
+        averunie::mapBlocksToMcids(document, *content);
+
+    // Two MCIDs share the text, so the block stays unmapped and is reported.
+    EXPECT_EQ(mapping.mcidFor(201), -1);
+    bool sawAmbiguous = false;
+    for (const averunie::UnmappedBlock &entry : mapping.unmapped) {
+        sawAmbiguous = sawAmbiguous
+            || (entry.blockId == 201 && entry.reason.contains(QStringLiteral("ambiguous")));
+    }
+    EXPECT_TRUE(sawAmbiguous);
+
+    // An explicit source reference wins over an ambiguous text match.
+    EXPECT_EQ(mapping.mcidFor(202), 5);
+
+    // Text with no marked-content match is reported too.
+    EXPECT_EQ(mapping.mcidFor(203), -1);
+    bool sawNoMatch = false;
+    for (const averunie::UnmappedBlock &entry : mapping.unmapped) {
+        sawNoMatch = sawNoMatch
+            || (entry.blockId == 203 && entry.reason.contains(QStringLiteral("No marked-content")));
+    }
+    EXPECT_TRUE(sawNoMatch);
 }
 
 TEST(PdfRemediationWriter, CorrectsUnambiguousHeadingAndSkipsAmbiguousOne)

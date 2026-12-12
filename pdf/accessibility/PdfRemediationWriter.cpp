@@ -8,6 +8,7 @@
 #include <QUuid>
 
 #include <algorithm>
+#include <cstdlib>
 #include <exception>
 #include <optional>
 #include <string>
@@ -18,9 +19,12 @@
 #include "pdf/security/SignatureInspector.h"
 
 #ifdef AVERUNIE_HAVE_QPDF
+#include <qpdf/Pl_Discard.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFPageDocumentHelper.hh>
+#include <qpdf/QPDFPageObjectHelper.hh>
+#include <qpdf/QPDFTokenizer.hh>
 #include <qpdf/QPDFWriter.hh>
 #endif
 
@@ -593,6 +597,254 @@ QVector<int> pageStructureMcids(QPDF &pdf, int pageIndex)
     return mcids;
 }
 
+QString decodePdfString(const std::string &bytes)
+{
+    const auto *data = reinterpret_cast<const unsigned char *>(bytes.data());
+    const std::size_t size = bytes.size();
+    if (size >= 2 && data[0] == 0xFE && data[1] == 0xFF) {
+        QString text;
+        for (std::size_t index = 2; index + 1 < size; index += 2) {
+            text.append(QChar(static_cast<char16_t>((data[index] << 8) | data[index + 1])));
+        }
+        return text;
+    }
+    return QString::fromUtf8(bytes.data(), static_cast<qsizetype>(size));
+}
+
+/// Collects the text drawn inside each marked-content item of one page, in
+/// content order. Nested marked content attributes text to the innermost MCID,
+/// which is the content item a structure element actually references.
+class McidTextCollector: public QPDFObjectHandle::TokenFilter
+{
+public:
+    McidTextCollector(QPDFObjectHandle properties, PageMcidContent &page,
+                      QHash<int, int> &indexByMcid) :
+        m_properties(std::move(properties)),
+        m_page(page),
+        m_indexByMcid(indexByMcid)
+    {
+    }
+
+    void handleToken(const QPDFTokenizer::Token &token) override
+    {
+        const auto type = token.getType();
+        if (type == QPDFTokenizer::tt_space || type == QPDFTokenizer::tt_comment) {
+            return;
+        }
+        if (type != QPDFTokenizer::tt_word) {
+            m_operands.push_back(token);
+            return;
+        }
+        const std::string op = token.getValue();
+        if (op == "BDC" || op == "BMC") {
+            pushMarkedContent(op == "BDC");
+        } else if (op == "EMC") {
+            if (!m_stack.isEmpty()) {
+                m_stack.removeLast();
+            }
+        } else if (op == "Tj" || op == "TJ" || op == "'" || op == "\"") {
+            appendShownText(op == "TJ");
+        }
+        m_operands.clear();
+    }
+
+private:
+    void pushMarkedContent(bool withProperties)
+    {
+        int mcid = -1;
+        if (withProperties) {
+            for (std::size_t index = 0; index + 1 < m_operands.size(); ++index) {
+                const auto &operand = m_operands[index];
+                if (operand.getType() != QPDFTokenizer::tt_name
+                    || operand.getValue() != "/MCID") {
+                    continue;
+                }
+                const auto &value = m_operands[index + 1];
+                if (value.getType() == QPDFTokenizer::tt_integer) {
+                    mcid = std::atoi(value.getValue().c_str());
+                }
+                break;
+            }
+            if (mcid < 0 && m_properties.isDictionary() && !m_operands.empty()
+                && m_operands.back().getType() == QPDFTokenizer::tt_name) {
+                QString name = QString::fromStdString(m_operands.back().getValue());
+                if (!name.startsWith(QLatin1Char('/'))) {
+                    name.prepend(QLatin1Char('/'));
+                }
+                QPDFObjectHandle property = m_properties.getKey(name.toStdString());
+                if (property.isDictionary()) {
+                    QPDFObjectHandle value = property.getKey("/MCID");
+                    if (value.isInteger()) {
+                        mcid = static_cast<int>(value.getIntValue());
+                    }
+                }
+            }
+        }
+        m_stack.append(mcid);
+    }
+
+    void appendShownText(bool array)
+    {
+        QString shown;
+        bool inArray = false;
+        for (const auto &operand : m_operands) {
+            const auto type = operand.getType();
+            if (type == QPDFTokenizer::tt_array_open) {
+                inArray = true;
+            } else if (type == QPDFTokenizer::tt_array_close) {
+                inArray = false;
+            } else if (type == QPDFTokenizer::tt_string && (!array || inArray)) {
+                shown += decodePdfString(operand.getValue());
+            }
+        }
+        if (shown.isEmpty()) {
+            return;
+        }
+        for (int index = m_stack.size() - 1; index >= 0; --index) {
+            if (m_stack.at(index) >= 0) {
+                addText(m_stack.at(index), shown);
+                break;
+            }
+        }
+    }
+
+    void addText(int mcid, const QString &shown)
+    {
+        int index = m_indexByMcid.value(mcid, -1);
+        if (index < 0) {
+            index = static_cast<int>(m_page.items.size());
+            McidContentItem item;
+            item.mcid = mcid;
+            item.presentInContent = true;
+            m_page.items.append(item);
+            m_indexByMcid.insert(mcid, index);
+        }
+        QString &text = m_page.items[index].text;
+        if (!text.isEmpty() && !text.endsWith(QLatin1Char(' '))
+            && !shown.startsWith(QLatin1Char(' '))) {
+            text += QLatin1Char(' ');
+        }
+        text += shown;
+    }
+
+    QPDFObjectHandle m_properties;
+    PageMcidContent &m_page;
+    QHash<int, int> &m_indexByMcid;
+    std::vector<QPDFTokenizer::Token> m_operands;
+    QVector<int> m_stack;
+};
+
+McidContentItem &recordMcid(PageMcidContent &page, QHash<int, int> &indexByMcid, int mcid)
+{
+    int index = indexByMcid.value(mcid, -1);
+    if (index < 0) {
+        index = static_cast<int>(page.items.size());
+        McidContentItem item;
+        item.mcid = mcid;
+        page.items.append(item);
+        indexByMcid.insert(mcid, index);
+    }
+    return page.items[index];
+}
+
+QString roleOfOwner(QPDFObjectHandle reference)
+{
+    QPDFObjectHandle element = reference;
+    if (element.isArray()) {
+        element = element.getArrayNItems() > 0 ? element.getArrayItem(0) : QPDFObjectHandle();
+    }
+    if (!element.isDictionary()) {
+        return {};
+    }
+    return objectText(element.getKey("/S"));
+}
+
+QPDFObjectHandle parentTreeEntry(QPDF &pdf, QPDFObjectHandle page)
+{
+    QPDFObjectHandle structParents = page.getKey("/StructParents");
+    if (!structParents.isInteger()) {
+        return {};
+    }
+    const int wanted = static_cast<int>(structParents.getIntValue());
+    QPDFObjectHandle parentTree =
+        pdf.getRoot().getKey("/StructTreeRoot").getKey("/ParentTree");
+    if (parentTree.isArray()) {
+        if (wanted >= 0 && wanted < parentTree.getArrayNItems()) {
+            return parentTree.getArrayItem(wanted);
+        }
+        return {};
+    }
+    if (parentTree.isDictionary()) {
+        QPDFObjectHandle numbers = parentTree.getKey("/Nums");
+        if (!numbers.isArray()) {
+            return {};
+        }
+        for (int index = 0; index + 1 < numbers.getArrayNItems(); index += 2) {
+            QPDFObjectHandle key = numbers.getArrayItem(index);
+            if (key.isInteger() && key.getIntValue() == wanted) {
+                return numbers.getArrayItem(index + 1);
+            }
+        }
+    }
+    return {};
+}
+
+QHash<int, PageMcidContent> collectPageMcidContent(QPDF &pdf)
+{
+    QHash<int, PageMcidContent> result;
+    const StructureOwners owners = scanStructureOwners(pdf);
+    QPDFPageDocumentHelper helper(pdf);
+    auto pages = helper.getAllPages();
+    int pageIndex = 0;
+    for (auto &pageObject : pages) {
+        QPDFObjectHandle page = pageObject.getObjectHandle();
+        PageMcidContent content;
+        QHash<int, int> indexByMcid;
+
+        QPDFObjectHandle resources = page.getKey("/Resources");
+        QPDFObjectHandle properties =
+            resources.isDictionary() ? resources.getKey("/Properties") : QPDFObjectHandle();
+        McidTextCollector collector(properties, content, indexByMcid);
+        Pl_Discard discard;
+        QPDFPageObjectHelper(page).filterContents(&collector, &discard);
+
+        // /StructParents content items list the MCIDs a structure element
+        // owns, indexed by MCID. They are merged after the content stream so
+        // stream order stays authoritative.
+        QPDFObjectHandle entry = parentTreeEntry(pdf, page);
+        if (entry.isArray()) {
+            for (int mcid = 0; mcid < entry.getArrayNItems(); ++mcid) {
+                QPDFObjectHandle reference = entry.getArrayItem(mcid);
+                if (reference.isNull()) {
+                    continue;
+                }
+                McidContentItem &item = recordMcid(content, indexByMcid, mcid);
+                if (item.ownerRole.isEmpty()) {
+                    item.ownerRole = roleOfOwner(reference);
+                }
+            }
+        }
+
+        // /K entries are the last source: an MCID the structure tree
+        // references but the content stream never marks still counts as
+        // present, in structure order.
+        for (int mcid : pageStructureMcids(pdf, pageIndex)) {
+            recordMcid(content, indexByMcid, mcid);
+        }
+
+        for (McidContentItem &item : content.items) {
+            const auto found = owners.content.constFind(mcidKey(pageIndex, item.mcid));
+            if (found != owners.content.constEnd() && found->size() == 1
+                && item.ownerRole.isEmpty()) {
+                item.ownerRole = found->front().role;
+            }
+        }
+        result.insert(pageIndex, content);
+        ++pageIndex;
+    }
+    return result;
+}
+
 QString mcidListText(const QVector<int> &mcids)
 {
     QStringList parts;
@@ -613,7 +865,161 @@ QString boolText(QPDFObjectHandle object)
 
 #endif // AVERUNIE_HAVE_QPDF
 
+/// Splits a source reference into an optional page and an MCID. Accepted forms
+/// are `mcid:<n>`, `mcid=<n>`, an optional `page:<p>` qualifier, or a bare
+/// integer.
+bool parseSourceReference(const QString &reference, int &pageIndex, int &mcid)
+{
+    pageIndex = -1;
+    mcid = -1;
+    const QString trimmed = reference.trimmed();
+    if (trimmed.isEmpty()) {
+        return false;
+    }
+    bool ok = false;
+    const int bare = trimmed.toInt(&ok);
+    if (ok) {
+        mcid = bare;
+        return true;
+    }
+
+    QString separated = trimmed;
+    for (qsizetype index = 0; index < separated.size(); ++index) {
+        if (!separated.at(index).isLetterOrNumber()) {
+            separated[index] = QLatin1Char(' ');
+        }
+    }
+    const QStringList parts = separated.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    for (int index = 0; index + 1 < parts.size(); ++index) {
+        bool valueOk = false;
+        const int value = parts.at(index + 1).toInt(&valueOk);
+        if (!valueOk) {
+            continue;
+        }
+        const QString key = parts.at(index).toLower();
+        if (key == QStringLiteral("mcid")) {
+            mcid = value;
+        } else if (key == QStringLiteral("page")) {
+            pageIndex = value;
+        }
+    }
+    return mcid >= 0;
+}
+
 } // namespace
+
+const McidContentItem *PageMcidContent::find(int mcid) const
+{
+    for (const McidContentItem &item : items) {
+        if (item.mcid == mcid) {
+            return &item;
+        }
+    }
+    return nullptr;
+}
+
+int BlockMcidMapping::mcidFor(quint64 blockId) const
+{
+    const auto found = blockMcids.constFind(blockId);
+    return found == blockMcids.constEnd() ? -1 : *found;
+}
+
+Result<QHash<int, PageMcidContent>> readPageMcidContent(
+    const QString &pdfPath, const QString &password)
+{
+#ifndef AVERUNIE_HAVE_QPDF
+    Q_UNUSED(pdfPath);
+    Q_UNUSED(password);
+    return fail(ErrorCode::ExternalToolUnavailable,
+                QStringLiteral("PDF marked content is not available"),
+                PdfRemediationWriter::unavailableReason());
+#else
+    if (!QFileInfo(pdfPath).isFile()) {
+        return fail(ErrorCode::FileNotFound, QStringLiteral("PDF not found"), pdfPath);
+    }
+    QPDF pdf;
+    try {
+        openPdf(pdf, pdfPath, password);
+    } catch (const std::exception &) {
+        return openError(password);
+    }
+    try {
+        return collectPageMcidContent(pdf);
+    } catch (const std::exception &exception) {
+        return fail(ErrorCode::InvalidDocument,
+                    QStringLiteral("The PDF marked content could not be read"),
+                    QString::fromUtf8(exception.what()));
+    }
+#endif
+}
+
+BlockMcidMapping mapBlocksToMcids(
+    const Document &document, const QHash<int, PageMcidContent> &pages)
+{
+    BlockMcidMapping mapping;
+    for (int pageIndex = 0; pageIndex < document.pages.size(); ++pageIndex) {
+        const Page &page = document.pages.at(pageIndex);
+        const PageMcidContent content = pages.value(pageIndex);
+        for (const Block &block : page.blocks) {
+            int referencePage = -1;
+            int referenceMcid = -1;
+            if (parseSourceReference(block.sourceReference, referencePage, referenceMcid)) {
+                if (referencePage >= 0 && referencePage != pageIndex) {
+                    mapping.unmapped.append(
+                        {block.id, pageIndex,
+                         QStringLiteral("The source reference names page %1 but the block is "
+                                        "on page %2.")
+                             .arg(referencePage + 1)
+                             .arg(pageIndex + 1)});
+                    continue;
+                }
+                if (content.contains(referenceMcid)) {
+                    mapping.blockMcids.insert(block.id, referenceMcid);
+                } else {
+                    mapping.unmapped.append(
+                        {block.id, pageIndex,
+                         QStringLiteral("The source reference names MCID %1, which page %2 "
+                                        "does not record.")
+                             .arg(referenceMcid)
+                             .arg(pageIndex + 1)});
+                }
+                continue;
+            }
+
+            const QString text = block.text.simplified();
+            int matches = 0;
+            int matchedMcid = -1;
+            if (!text.isEmpty()) {
+                for (const McidContentItem &item : content.items) {
+                    if (item.text.simplified() == text) {
+                        ++matches;
+                        matchedMcid = item.mcid;
+                    }
+                }
+            }
+            if (matches == 1) {
+                mapping.blockMcids.insert(block.id, matchedMcid);
+            } else if (matches == 0) {
+                mapping.unmapped.append(
+                    {block.id, pageIndex,
+                     text.isEmpty()
+                         ? QStringLiteral("The block has no source reference and no text to "
+                                          "match.")
+                         : QStringLiteral("No marked-content text on page %1 matches the "
+                                          "block's text.")
+                               .arg(pageIndex + 1)});
+            } else {
+                mapping.unmapped.append(
+                    {block.id, pageIndex,
+                     QStringLiteral("%1 marked-content items on page %2 share the block's "
+                                    "text; the mapping is ambiguous.")
+                         .arg(matches)
+                         .arg(pageIndex + 1)});
+            }
+        }
+    }
+    return mapping;
+}
 
 Status PdfRemediationRequest::validate() const
 {
@@ -842,6 +1248,31 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
 
         QPDFObjectHandle root = pdf.getRoot();
 
+        // The per-page marked content is the verified MCID table every
+        // structure remediation is checked against.
+        QHash<int, PageMcidContent> markedPages;
+        if (!request.figureAltTexts.isEmpty() || !request.headingLevels.isEmpty()
+            || !request.tableHeaders.isEmpty() || !request.linkDescriptions.isEmpty()
+            || !request.readingOrders.isEmpty()) {
+            markedPages = collectPageMcidContent(pdf);
+        }
+        const auto mcidRecorded = [&markedPages](int page, int mcid) {
+            const auto found = markedPages.constFind(page);
+            return found != markedPages.constEnd() && found->contains(mcid);
+        };
+        const auto unrecordedTarget = [&mcidRecorded](RemediationEntry &entry, const QString &kind,
+                                                      int page, int mcid) {
+            if (mcidRecorded(page, mcid)) {
+                return false;
+            }
+            entry.kind = kind;
+            entry.detail = QStringLiteral(
+                "MCID %1 is not recorded on page %2; it was not guessed.")
+                               .arg(mcid)
+                               .arg(page + 1);
+            return true;
+        };
+
         if (!request.language.trimmed().isEmpty()) {
             const QString language = request.language.trimmed();
             RemediationEntry entry;
@@ -955,6 +1386,11 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                 }
 
                 ElementOwner owner = found.front();
+                if (unrecordedTarget(entry, QStringLiteral("figure-alt-text"),
+                                     figure.pageIndex, figure.mcid)) {
+                    report.skipped.append(entry);
+                    continue;
+                }
                 entry.before = owner.altText;
                 entry.detail = QStringLiteral("Set /Alt on the Figure for MCID %1 on page %2.")
                                    .arg(figure.mcid)
@@ -1008,6 +1444,11 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                 }
 
                 ElementOwner owner = found.front();
+                if (unrecordedTarget(entry, QStringLiteral("heading-level"),
+                                     heading.pageIndex, heading.mcid)) {
+                    report.skipped.append(entry);
+                    continue;
+                }
                 entry.before = owner.role;
                 if (structureHeadingLevel(owner.role) == heading.level) {
                     entry.detail = QStringLiteral(
@@ -1043,6 +1484,15 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                     continue;
                 }
                 handledKeys.insert(key);
+
+                {
+                    RemediationEntry presence;
+                    if (unrecordedTarget(presence, QStringLiteral("table-header"),
+                                         header.pageIndex, header.mcid)) {
+                        report.skipped.append(presence);
+                        continue;
+                    }
+                }
 
                 std::vector<TableEntry> matches;
                 for (const TableEntry &table : owners.tables) {
@@ -1158,6 +1608,11 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                 }
 
                 ElementOwner owner = found.front();
+                if (unrecordedTarget(entry, QStringLiteral("link-description"),
+                                     link.pageIndex, link.mcid)) {
+                    report.skipped.append(entry);
+                    continue;
+                }
                 entry.before = owner.altText;
                 if (owner.altText == link.description) {
                     entry.detail = QStringLiteral(
@@ -1223,6 +1678,15 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                         continue;
                     }
                     seenMcids.insert(mcid);
+
+                    {
+                        RemediationEntry presence;
+                        if (unrecordedTarget(presence, QStringLiteral("reading-order"),
+                                             order.pageIndex, mcid)) {
+                            report.skipped.append(presence);
+                            continue;
+                        }
+                    }
 
                     const auto found = scan.owners.constFind(mcidKey(order.pageIndex, mcid));
                     const int count = found == scan.owners.constEnd()

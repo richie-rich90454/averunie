@@ -28,7 +28,6 @@
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
-#include <QSet>
 #include <QSplitter>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -214,15 +213,36 @@ bool hasWriteTargets(const PdfRemediationRequest &request)
 }
 
 PdfWritePlan buildPdfWritePlan(const Document &document,
-                               const QVector<AppliedRemediation> &changes,
-                               const QVector<ReadingOrderHint> &structureHints)
+                               const QVector<AppliedRemediation> &changes)
 {
     PdfWritePlan plan;
     plan.request.inputPath = document.sourcePath;
-    QSet<int> hintedPages;
-    for (const ReadingOrderHint &hint : structureHints) {
-        hintedPages.insert(hint.pageIndex);
+
+    // A block is mapped to an MCID only when the mapping is verified: from its
+    // sourceReference, or from a unique text match against the page's marked
+    // content. A block's reading order is never treated as an MCID.
+    // shortcut: the PDF is re-read for every plan build; cache by path and
+    // modification time if this ever shows up in profiles.
+    QHash<int, PageMcidContent> markedPages;
+    QString mappingProblem;
+    if (const auto read = readPageMcidContent(document.sourcePath, QString())) {
+        markedPages = *read;
+    } else {
+        mappingProblem = read.error().detail.isEmpty() ? read.error().message
+                                                       : read.error().detail;
     }
+    const BlockMcidMapping mapping = mapBlocksToMcids(document, markedPages);
+    const auto skipReasonFor = [&mapping, &mappingProblem](ObjectId blockId) {
+        if (!mappingProblem.isEmpty()) {
+            return mappingProblem;
+        }
+        for (const UnmappedBlock &entry : mapping.unmapped) {
+            if (entry.blockId == blockId) {
+                return entry.reason;
+            }
+        }
+        return QStringLiteral("The block could not be mapped to a marked-content identifier.");
+    };
 
     const auto blockAt = [&document](int pageIndex, ObjectId blockId) -> const Block * {
         if (pageIndex < 0 || pageIndex >= document.pages.size()) {
@@ -235,9 +255,7 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
         }
         return nullptr;
     };
-    // The structure tree addresses content by MCID; a block's 1-based reading
-    // order is the only identifier the document model shares with it.
-    const auto mcidFor = [](const Block &block) { return block.readingOrder - 1; };
+    const auto mcidFor = [&mapping](const Block &block) { return mapping.mcidFor(block.id); };
 
     for (const AppliedRemediation &change : changes) {
         switch (change.kind) {
@@ -258,17 +276,14 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
             }
             break;
         case RemediationKind::AddImageAltText: {
-            if (!hintedPages.contains(change.pageIndex)) {
-                plan.skipped << QStringLiteral(
-                    "Image description at %1 skipped: the document has no structure tree "
-                    "content mapped for this page.").arg(locationText(change.pageIndex));
-                break;
-            }
             const Block *block = blockAt(change.pageIndex, change.blockId);
             if (block == nullptr || mcidFor(*block) < 0) {
-                plan.skipped << QStringLiteral(
-                    "Image description at %1 skipped: the image has no marked-content "
-                    "identifier.").arg(locationText(change.pageIndex));
+                plan.skipped << QStringLiteral("Image description at %1 skipped: %2")
+                                    .arg(locationText(change.pageIndex),
+                                         block == nullptr
+                                             ? QStringLiteral(
+                                                   "the image is no longer in the document.")
+                                             : skipReasonFor(block->id));
                 break;
             }
             if (change.after.trimmed().isEmpty()) {
@@ -287,19 +302,24 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
             break;
         }
         case RemediationKind::FixHeadingLevel: {
-            if (!hintedPages.contains(change.pageIndex)) {
-                plan.skipped << QStringLiteral(
-                    "Heading change at %1 skipped: the document has no structure tree "
-                    "content mapped for this page.").arg(locationText(change.pageIndex));
-                break;
-            }
             const Block *block = blockAt(change.pageIndex, change.blockId);
             bool ok = false;
             const int level = change.after.toInt(&ok);
-            if (block == nullptr || mcidFor(*block) < 0 || !ok || level < 1 || level > 6) {
+            if (block == nullptr) {
                 plan.skipped << QStringLiteral(
-                    "Heading change at %1 skipped: the heading could not be matched to a "
-                    "structure element.").arg(locationText(change.pageIndex));
+                    "Heading change at %1 skipped: the heading is no longer in the document.")
+                    .arg(locationText(change.pageIndex));
+                break;
+            }
+            if (mcidFor(*block) < 0) {
+                plan.skipped << QStringLiteral("Heading change at %1 skipped: %2")
+                                    .arg(locationText(change.pageIndex), skipReasonFor(block->id));
+                break;
+            }
+            if (!ok || level < 1 || level > 6) {
+                plan.skipped << QStringLiteral(
+                    "Heading change at %1 skipped: the new heading level is invalid.")
+                    .arg(locationText(change.pageIndex));
                 break;
             }
             HeadingLevelRemediation remediation;
@@ -313,17 +333,14 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
             break;
         }
         case RemediationKind::MarkTableHeaders: {
-            if (!hintedPages.contains(change.pageIndex)) {
-                plan.skipped << QStringLiteral(
-                    "Table header change at %1 skipped: the document has no structure tree "
-                    "content mapped for this page.").arg(locationText(change.pageIndex));
-                break;
-            }
             const Block *block = blockAt(change.pageIndex, change.blockId);
             if (block == nullptr || mcidFor(*block) < 0) {
-                plan.skipped << QStringLiteral(
-                    "Table header change at %1 skipped: the table has no marked-content "
-                    "identifier.").arg(locationText(change.pageIndex));
+                plan.skipped << QStringLiteral("Table header change at %1 skipped: %2")
+                                    .arg(locationText(change.pageIndex),
+                                         block == nullptr
+                                             ? QStringLiteral(
+                                                   "the table is no longer in the document.")
+                                             : skipReasonFor(block->id));
                 break;
             }
             QVector<int> columns;
@@ -348,17 +365,14 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
             break;
         }
         case RemediationKind::ImproveLinkDescription: {
-            if (!hintedPages.contains(change.pageIndex)) {
-                plan.skipped << QStringLiteral(
-                    "Link description at %1 skipped: the document has no structure tree "
-                    "content mapped for this page.").arg(locationText(change.pageIndex));
-                break;
-            }
             const Block *block = blockAt(change.pageIndex, change.blockId);
             if (block == nullptr || mcidFor(*block) < 0) {
-                plan.skipped << QStringLiteral(
-                    "Link description at %1 skipped: the link has no marked-content "
-                    "identifier.").arg(locationText(change.pageIndex));
+                plan.skipped << QStringLiteral("Link description at %1 skipped: %2")
+                                    .arg(locationText(change.pageIndex),
+                                         block == nullptr
+                                             ? QStringLiteral(
+                                                   "the link is no longer in the document.")
+                                             : skipReasonFor(block->id));
                 break;
             }
             if (change.after.trimmed().isEmpty()) {
@@ -382,12 +396,6 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
                     "Reading-order change skipped: the page is no longer in the document.");
                 break;
             }
-            if (!hintedPages.contains(change.pageIndex)) {
-                plan.skipped << QStringLiteral(
-                    "Reading-order change at %1 skipped: the document has no structure tree "
-                    "reading order for this page.").arg(locationText(change.pageIndex));
-                break;
-            }
             ReadingOrderRemediation remediation;
             remediation.pageIndex = change.pageIndex;
             const QStringList parts =
@@ -400,8 +408,9 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
                 }
             }
             for (const Block &block : document.pages[change.pageIndex].blocks) {
-                if (block.readingOrder > 0) {
-                    remediation.blockMcids.insert(block.id, block.readingOrder - 1);
+                const int mcid = mcidFor(block);
+                if (mcid >= 0) {
+                    remediation.blockMcids.insert(block.id, mcid);
                 }
             }
             if (remediation.blockOrder.isEmpty()) {
@@ -1050,7 +1059,7 @@ void AccessibilityPage::updateWriteButton()
         m_writePdfButton->setAccessibleDescription(reason);
         return;
     }
-    const PdfWritePlan plan = buildPdfWritePlan(m_document, m_appliedChanges, m_structureHints);
+    const PdfWritePlan plan = buildPdfWritePlan(m_document, m_appliedChanges);
     if (!hasWriteTargets(plan.request)) {
         const QString reason =
             QStringLiteral("None of the applied remediations can be written to a PDF. "
@@ -1079,7 +1088,7 @@ void AccessibilityPage::writeRemediatedPdf()
         return;
     }
 
-    PdfWritePlan plan = buildPdfWritePlan(m_document, m_appliedChanges, m_structureHints);
+    PdfWritePlan plan = buildPdfWritePlan(m_document, m_appliedChanges);
     if (!hasWriteTargets(plan.request)) {
         QMessageBox::information(
             this, QStringLiteral("Nothing to write"),
