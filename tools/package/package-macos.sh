@@ -149,7 +149,7 @@ for artifact in "${ARTIFACTS[@]}"; do
 done
 
 info "Deploying Qt frameworks with '$MACDEPLOYQT'..."
-"$MACDEPLOYQT" "$DEST/Averunie.app" -always-overwrite -no-translations
+"$MACDEPLOYQT" "$DEST/Averunie.app" -always-overwrite
 
 # ------------------------------------------------------- themes and fonts ---
 
