@@ -659,6 +659,10 @@ Result<AnnotationWriteReport> PdfAnnotationWriter::write(const AnnotationWriteRe
     report.signatureInvalidated = signaturePresent && request.allowSignatureInvalidation;
     report.warning = report.signatureInvalidated ? signatureWarning : QString();
 
+    const SnapshotOptions snapshotOptions{/*includePageContent=*/true};
+    const auto beforeSnapshot =
+        DocumentPreservation::snapshot(request.inputPath, request.password, snapshotOptions);
+
     QVector<QRectF> expectedRectangles;
     try {
         QPDFPageDocumentHelper helper(pdf);
@@ -701,6 +705,29 @@ Result<AnnotationWriteReport> PdfAnnotationWriter::write(const AnnotationWriteRe
         return fail(ErrorCode::InvalidDocument,
                     QStringLiteral("The annotations could not be written"),
                     QString::fromUtf8(exception.what()));
+    }
+
+    // Prove that the write only added annotations: page count, page content,
+    // metadata, outline, forms, attachments and language must be intact.
+    const auto afterSnapshot =
+        DocumentPreservation::snapshot(request.outputPath, request.password, snapshotOptions);
+    if (beforeSnapshot && afterSnapshot) {
+        PreservationExpectation expectation;
+        expectation.operation = QStringLiteral("Add annotations");
+        expectation.expectedPageCount = report.pageCount;
+        expectation.expectAnnotationAdditions = true;
+        expectation.checkPageContent = true;
+        report.preservation = DocumentPreservation::compare(*beforeSnapshot, *afterSnapshot,
+                                                            expectation);
+        report.preservationWarnings = report.preservation.warnings();
+        report.notes += report.preservationWarnings;
+    } else {
+        const QString reason = !beforeSnapshot
+            ? beforeSnapshot.error().toString()
+            : afterSnapshot.error().toString();
+        report.preservationWarnings
+            << QStringLiteral("Preservation could not be compared: %1").arg(reason);
+        report.notes += report.preservationWarnings;
     }
 
     if (!request.validateOutput) {

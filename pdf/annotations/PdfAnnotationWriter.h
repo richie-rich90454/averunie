@@ -9,6 +9,7 @@
 #include <QVector>
 
 #include "core/errors/Result.h"
+#include "pdf/preservation/DocumentPreservation.h"
 
 namespace averunie {
 
@@ -93,6 +94,11 @@ struct AnnotationWriteReport
     /// Whether the written annotations were found again by the inspector.
     bool reinspectionChecked = false;
     bool reinspectionMatches = false;
+    /// Input-to-output structure comparison. Added annotations are Expected;
+    /// a Lost finding means the write dropped something it should not have.
+    PreservationDiff preservation;
+    /// The unexplained losses, already formatted for display.
+    QStringList preservationWarnings;
     QStringList notes;
 
     [[nodiscard]] QString summary() const;
