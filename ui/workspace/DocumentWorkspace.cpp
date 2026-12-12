@@ -27,6 +27,7 @@
 
 #include <functional>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <exception>
@@ -573,6 +574,9 @@ DocumentWorkspace::DocumentWorkspace(BookmarkService *bookmarkService, QWidget *
 
 DocumentWorkspace::~DocumentWorkspace()
 {
+    // Stop every background producer before the widgets it reports to die.
+    cancelThumbnailRendering();
+    cancelPageLabels();
     if (m_structureThread.joinable()) {
         m_structureThread.request_stop();
         m_structureThread.join();
@@ -2223,6 +2227,9 @@ void DocumentWorkspace::recreatePdfDocument()
 
 void DocumentWorkspace::releasePdfViews()
 {
+    // Detaching the document invalidates every queued render and every
+    // in-flight structure/label read for the old file.
+    cancelThumbnailRendering();
     cancelPageLabels();
 #ifdef AVERUNIE_HAVE_QT_PDF
     m_spreadActive = false;
@@ -2321,6 +2328,10 @@ void DocumentWorkspace::handlePageChange(int page)
     if (!m_hasDocument) {
         return;
     }
+    // A navigator can still emit the old page while a document is being
+    // swapped; clamp it so stale signals never write out-of-range UI state.
+    page = qBound(0, page, qMax(0, pageCount() - 1));
+    prioritizeThumbnailQueue(page);
     if (m_pageSpin != nullptr && m_pageSpin->value() != page + 1) {
         QSignalBlocker blocker(m_pageSpin);
         m_pageSpin->setValue(page + 1);
@@ -2333,6 +2344,11 @@ void DocumentWorkspace::handlePageChange(int page)
         m_bookmarkPanel->setCurrentPage(page);
     }
     updatePageLabelDisplay();
+    if (!m_thumbnailDocumentPath.isEmpty()) {
+        // Recompute the visible window on every page change so queued renders
+        // for pages the reader has moved away from are dropped immediately.
+        updateThumbnailRange();
+    }
     emit pageChanged(page, pageCount());
 }
 
@@ -2742,6 +2758,7 @@ void DocumentWorkspace::updatePageLabelDisplay()
 void DocumentWorkspace::resetThumbnails(const Document &document)
 {
     cancelThumbnailRendering();
+    m_thumbnailDocumentPath = document.sourcePath;
     if (m_thumbnailCache != nullptr) {
         m_thumbnailCache->clear();
     }
@@ -2774,12 +2791,27 @@ void DocumentWorkspace::resetThumbnails(const Document &document)
 
 void DocumentWorkspace::cancelThumbnailRendering()
 {
+    ++m_thumbnailGeneration;
+    m_thumbnailDocumentPath.clear();
     m_thumbnailQueue.clear();
     m_queuedThumbnails.clear();
     m_loadedThumbnails.clear();
     if (m_thumbnailTimer != nullptr) {
         m_thumbnailTimer->stop();
     }
+}
+
+void DocumentWorkspace::prioritizeThumbnailQueue(int page)
+{
+    if (m_thumbnailQueue.size() < 2) {
+        return;
+    }
+    // Nearest pages first: a quick page change renders what is on screen
+    // before the prefetched neighbours.
+    std::stable_sort(m_thumbnailQueue.begin(), m_thumbnailQueue.end(),
+                     [page](int left, int right) {
+                         return qAbs(left - page) < qAbs(right - page);
+                     });
 }
 
 void DocumentWorkspace::updateThumbnailRange()
@@ -2846,6 +2878,8 @@ void DocumentWorkspace::updateThumbnailRange()
         }
         m_thumbnailQueue = kept;
     }
+    const int anchor = m_thumbnailList->currentRow();
+    prioritizeThumbnailQueue(anchor >= 0 ? anchor : first);
     updateThumbnailCacheStatus();
 }
 
@@ -2853,7 +2887,7 @@ void DocumentWorkspace::ensureThumbnail(int page)
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
     if (!isPdf() || m_pdfDocument == nullptr || m_thumbnailCache == nullptr
-        || m_thumbnailList == nullptr) {
+        || m_thumbnailList == nullptr || m_thumbnailDocumentPath.isEmpty()) {
         return;
     }
     if (page < 0 || page >= m_thumbnailList->count() || m_loadedThumbnails.contains(page)
@@ -2865,7 +2899,7 @@ void DocumentWorkspace::ensureThumbnail(int page)
         return;
     }
     const QSize target = thumbnailTargetSize(pointSize);
-    const QString key = thumbnailCacheKey(m_document.sourcePath, page, target);
+    const QString key = thumbnailCacheKey(m_thumbnailDocumentPath, page, target);
     if (m_thumbnailCache->contains(key)) {
         if (const std::optional<QImage> cached = m_thumbnailCache->get(key)) {
             applyThumbnailIcon(page, *cached);
@@ -2892,7 +2926,8 @@ void DocumentWorkspace::enqueueThumbnail(int page)
 
 void DocumentWorkspace::applyThumbnailIcon(int page, const QImage &image)
 {
-    if (m_thumbnailList == nullptr || image.isNull()) {
+    if (m_thumbnailList == nullptr || image.isNull() || page < 0
+        || page >= m_thumbnailPageCount) {
         return;
     }
     QListWidgetItem *item = m_thumbnailList->item(page);
@@ -2915,41 +2950,56 @@ void DocumentWorkspace::updateThumbnailCacheStatus()
         return;
     }
     const PageCacheStats stats = m_thumbnailCache->statistics();
-    m_thumbnailCacheStatus->setText(
-        QStringLiteral("Thumbs %1 hit \u00b7 %2 miss \u00b7 %3 evicted")
-            .arg(stats.hits)
-            .arg(stats.misses)
-            .arg(stats.evictions));
+    // PageCache enforces the budget on every insertion; this keeps a future
+    // regression visible in debug builds instead of silently growing memory.
+    Q_ASSERT(stats.budgetBytes == 0 || stats.bytes <= stats.budgetBytes);
     const double usedMb = static_cast<double>(stats.bytes) / (1024.0 * 1024.0);
     const double budgetMb = static_cast<double>(stats.budgetBytes) / (1024.0 * 1024.0);
+    m_thumbnailCacheStatus->setText(
+        QStringLiteral("Thumbs %1 hit \u00b7 %2 miss \u00b7 %3 evicted \u00b7 %4/%5 MB")
+            .arg(stats.hits)
+            .arg(stats.misses)
+            .arg(stats.evictions)
+            .arg(QString::number(usedMb, 'f', 1))
+            .arg(QString::number(budgetMb, 'f', 0)));
     m_thumbnailCacheStatus->setToolTip(
-        QStringLiteral("Thumbnail cache: %1 hits, %2 misses, %3 evictions, "
-                       "%4 rejection(s). %5 of %6 MB in use across %7 thumbnail(s).")
+        QStringLiteral("Thumbnail cache (LRU, %1 MB budget): %2 hits, %3 misses, "
+                       "%4 evictions, %5 rejection(s). %6 MB in use across %7 "
+                       "thumbnail(s). Icons are retained only within %8 rows of the "
+                       "visible range; full-page images are cached separately by "
+                       "the PDF viewer and released when the document is detached.")
+            .arg(QString::number(budgetMb, 'f', 0))
             .arg(stats.hits)
             .arg(stats.misses)
             .arg(stats.evictions)
             .arg(stats.rejections)
             .arg(QString::number(usedMb, 'f', 1))
-            .arg(QString::number(budgetMb, 'f', 0))
-            .arg(stats.entries));
+            .arg(stats.entries)
+            .arg(kThumbnailRetentionMargin));
 }
 
 void DocumentWorkspace::renderNextThumbnail()
 {
 #ifdef AVERUNIE_HAVE_QT_PDF
     if (!isPdf() || m_pdfDocument == nullptr || m_thumbnailCache == nullptr
-        || m_thumbnailQueue.isEmpty()) {
+        || m_thumbnailQueue.isEmpty() || m_thumbnailDocumentPath.isEmpty()) {
         return;
     }
+    const int generation = m_thumbnailGeneration;
+    const QString documentPath = m_thumbnailDocumentPath;
     const int page = m_thumbnailQueue.takeFirst();
     m_queuedThumbnails.remove(page);
     if (page >= 0 && page < m_thumbnailPageCount) {
         const QSizeF pointSize = m_pdfDocument->pagePointSize(page);
         if (!pointSize.isEmpty()) {
             const QSize target = thumbnailTargetSize(pointSize);
-            const QString key = thumbnailCacheKey(m_document.sourcePath, page, target);
+            const QString key = thumbnailCacheKey(documentPath, page, target);
             const QImage image = m_pdfDocument->render(page, target);
-            if (!image.isNull()) {
+            // A document switch or a new retention window may have happened
+            // while the page was rendering; never let that result reach the
+            // new document's list or cache.
+            if (!image.isNull() && generation == m_thumbnailGeneration
+                && documentPath == m_thumbnailDocumentPath) {
                 m_thumbnailCache->insert(key, image);
                 applyThumbnailIcon(page, image);
             }

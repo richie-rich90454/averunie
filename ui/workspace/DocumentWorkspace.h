@@ -133,6 +133,7 @@ private:
     void updatePageLabelDisplay();
     void resetThumbnails(const Document &document);
     void cancelThumbnailRendering();
+    void prioritizeThumbnailQueue(int page);
     void updateThumbnailRange();
     void ensureThumbnail(int page);
     void enqueueThumbnail(int page);
@@ -248,12 +249,22 @@ private:
     /// One item per page exists, but only the items near the visible range
     /// hold a QIcon. Offscreen items fall back to a text placeholder and are
     /// restored from the bounded cache when they scroll back into view.
+    ///
+    /// Retention policy: icons stay attached only within
+    /// kThumbnailRetentionMargin rows of the visible range, and the LRU cache
+    /// keeps at most kThumbnailCacheBudgetBytes of decoded thumbnails. Queued
+    /// renders outside that window are dropped on every range update, and the
+    /// generation below invalidates anything queued for a previous document.
     std::unique_ptr<PageCache> m_thumbnailCache;
     QLabel *m_thumbnailCacheStatus = nullptr;
     QTimer *m_thumbnailTimer = nullptr;
     QList<int> m_thumbnailQueue;
     QSet<int> m_queuedThumbnails;
     QSet<int> m_loadedThumbnails;
+    /// Bumped whenever the thumbnail pipeline is reset. A render that started
+    /// for an older document is discarded instead of updating the new list.
+    int m_thumbnailGeneration = 0;
+    QString m_thumbnailDocumentPath;
 
     // The structure analysis runs off the GUI thread. A new document only
     // requests a stop and records the newest path; the running read is joined
