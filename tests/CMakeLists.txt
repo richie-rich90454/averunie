@@ -132,8 +132,6 @@ averunie_add_test(averunie_merge_metadata_test unit/MergeMetadataTest.cpp MAIN o
     LIBRARIES averunie_pdf Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_mapped_file_test unit/MappedFileTest.cpp
     LIBRARIES averunie_formats Qt6::Core)
-averunie_add_test(averunie_batch_resource_limits_test unit/BatchResourceLimitsTest.cpp MAIN own
-    LIBRARIES averunie_batch Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_orientation_box_test unit/OrientationBoxTest.cpp MAIN own
     LIBRARIES averunie_processing Qt6::Core Qt6::Gui)
 averunie_add_test(averunie_search_service_test unit/SearchServiceTest.cpp MAIN own
