@@ -1,5 +1,9 @@
 # Averunie
 
+[![Windows](https://github.com/richie-rich90454/averunie/actions/workflows/windows.yml/badge.svg)](https://github.com/richie-rich90454/averunie/actions/workflows/windows.yml)
+[![Linux](https://github.com/richie-rich90454/averunie/actions/workflows/linux.yml/badge.svg)](https://github.com/richie-rich90454/averunie/actions/workflows/linux.yml)
+[![macOS](https://github.com/richie-rich90454/averunie/actions/workflows/macos.yml/badge.svg)](https://github.com/richie-rich90454/averunie/actions/workflows/macos.yml)
+[![Latest release](https://img.shields.io/github/v/release/richie-rich90454/averunie)](https://github.com/richie-rich90454/averunie/releases)
 [![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
 [![C++23](https://img.shields.io/badge/C%2B%2B-23-00599C.svg)](#)
 [![Qt 6 Widgets](https://img.shields.io/badge/Qt-6.12%20Widgets-41CD52.svg)](#)
