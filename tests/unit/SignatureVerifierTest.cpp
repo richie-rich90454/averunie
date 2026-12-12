@@ -111,12 +111,15 @@ TestCertificate makeSelfSignedCertificate()
     X509_gmtime_adj(X509_getm_notAfter(certificate), 24 * 60 * 60);
     X509_set_pubkey(certificate, identity.key);
 
-    X509_NAME *name = X509_get_subject_name(certificate);
+    // Newer OpenSSL returns a const name from the getter while the mutating
+    // functions still take a non-const pointer.
+    const X509_NAME *name = X509_get_subject_name(certificate);
+    X509_NAME *mutableName = const_cast<X509_NAME *>(name);
     X509_NAME_add_entry_by_txt(
-        name, "CN", MBSTRING_ASC,
+        mutableName, "CN", MBSTRING_ASC,
         reinterpret_cast<const unsigned char *>("Averunie Self-Signed Test"),
         -1, -1, 0);
-    X509_set_issuer_name(certificate, name);
+    X509_set_issuer_name(certificate, mutableName);
 
     if (X509_sign(certificate, identity.key, EVP_sha256()) <= 0) {
         X509_free(certificate);
