@@ -3,7 +3,7 @@
   "description": "Dependency manifest consumed by tools/license-audit/collect-licenses.ps1. Versions marked 'unpinned' are not yet recorded in the repository and must be pinned before release.",
   "application": {
     "name": "Averunie",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "license": "GPL-3.0-or-later",
     "sourceUrl": "https://github.com/richie-rich90454/averunie",
     "licenseFile": "LICENSE"
@@ -154,6 +154,7 @@
     }
   ]
 }
+
 
 
 

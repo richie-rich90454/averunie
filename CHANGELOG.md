@@ -2,10 +2,9 @@
 
 All notable changes to Averunie are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
-[Semantic Versioning](https://semver.org/). No release has been tagged; the
-version in `CMakeLists.txt` is `0.1.0`.
+[Semantic Versioning](https://semver.org/). The first release is `1.0.0`.
 
-## Unreleased
+## [1.0.0] - 2026-12-13
 
 ### Added
 
@@ -139,3 +138,4 @@ version in `CMakeLists.txt` is `0.1.0`.
 - Ghostscript and LibreOffice are never bundled; they are optional external
   programs that the user installs.
 - Windows is the only platform developed and tested directly.
+

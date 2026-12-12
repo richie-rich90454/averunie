@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 
 project(Averunie
-    VERSION 0.1.0
+    VERSION 1.0.0
     DESCRIPTION "Local-first document accessibility and transformation environment"
     HOMEPAGE_URL "https://github.com/averunie/averunie"
     LANGUAGES C CXX
@@ -114,3 +114,4 @@ if(AVERUNIE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
 endif()
+
