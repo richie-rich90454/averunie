@@ -1,0 +1,40 @@
+name: Bug report
+description: Something does not work as advertised
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not paste confidential documents. A minimized synthetic file is enough."
+  - type: input
+    id: version
+    attributes:
+      label: Averunie version
+      description: From Help > About, or the release name.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Platform
+      description: Windows, Linux, or macOS, including the version.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or crash report
+      description: Logs live in the data directory (Settings > Diagnostics) or the portable logs folder.
+    validations:
+      required: false
