@@ -575,3 +575,32 @@ that can be done on this machine; none requires the environment-limited assets.
     absent).
 13. **License automation.** Pin ONNX Runtime in `licenses/dependencies.json` and
     add a CI step that rejects unapproved dependencies.
+
+## Final acceptance summary (December 12, 2026)
+
+Implemented and verified on Windows, Linux (WSL GCC 13), and macOS (hosted
+CI): the full PLAN.md capability set, including PDF viewing and page
+operations, compression with honest reporting and preservation checks, OCR
+with orientation correction, tiling, correction, and multi-page searchable
+PDFs, ONNX recognition (Release) with a bundled Apache-2.0 model, accessibility
+inspection and verified remediation writing, Office/ODF/EPUB extraction,
+reader, batch processing with resource limits, full-text search, collections,
+multi-document sessions, the CLI, the isolated worker, local crash
+diagnostics, and the portable package.
+
+Evidence: 71/71 local CTest suites, and Windows/Linux/macOS workflows all
+succeeded on commit c2a696c (runs 48972773728, 48972773667, 48972773655).
+
+Four items remain and require acceptance because they are outside what this
+environment or the PLAN itself permits:
+
+- Fully static linking: Qt is shared-only here, and PLAN section 31.1
+  explicitly prefers dynamic Qt linking for LGPL compliance. Static Qt PDF
+  would additionally require PDFium.
+- Office layout rendering: PLAN section 16.5 specifies optional LibreOffice
+  integration, which is implemented; LibreOffice is intentionally not
+  bundled.
+- QPdfView's internal full-page cache: Qt exposes no public control; all
+  Averunie-owned caches are bounded and tested.
+- ONNX in Debug builds: the vcpkg static ONNX package asserts in Debug. ONNX
+  is enabled and validated in the Release configuration, which is what ships.
