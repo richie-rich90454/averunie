@@ -30,6 +30,7 @@ namespace {
 using averunie::FigureAltTextRemediation;
 using averunie::PdfRemediationRequest;
 using averunie::PdfRemediationWriter;
+using averunie::ReadingOrderRemediation;
 
 QByteArray fileHash(const QString &path)
 {
@@ -501,6 +502,235 @@ TEST(PdfRemediationWriter, RefusesSignedDocumentUnlessAllowed)
     EXPECT_TRUE(allowed->signaturePresent);
     EXPECT_TRUE(allowed->signatureInvalidated);
     EXPECT_FALSE(allowed->warning.isEmpty());
+    EXPECT_TRUE(QFile::exists(allowedOutput));
+}
+
+/// Adds a structure tree with three ordered paragraphs and a duplicated MCID
+/// to a PDF produced by QPdfWriter, so the writer has an order to change.
+bool tagReadingOrderFixture(const QString &input, const QString &output)
+{
+    QPDF pdf;
+    openFile(pdf, input);
+    QPDFPageDocumentHelper helper(pdf);
+    auto pages = helper.getAllPages();
+    if (pages.empty()) {
+        return false;
+    }
+    QPDFObjectHandle page = pages.front().getObjectHandle();
+    QPDFObjectHandle root = pdf.getRoot();
+
+    QPDFObjectHandle markInfo = QPDFObjectHandle::newDictionary();
+    markInfo.replaceKey("/Marked", QPDFObjectHandle::newBool(true));
+    root.replaceKey("/MarkInfo", markInfo);
+
+    auto paragraph = [&](int mcid) {
+        QPDFObjectHandle dict = QPDFObjectHandle::newDictionary();
+        dict.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+        dict.replaceKey("/S", QPDFObjectHandle::newName("/P"));
+        dict.replaceKey("/Pg", page);
+        dict.replaceKey("/K", QPDFObjectHandle::newInteger(mcid));
+        return pdf.makeIndirectObject(dict);
+    };
+
+    QPDFObjectHandle first = paragraph(1);
+    QPDFObjectHandle second = paragraph(2);
+    QPDFObjectHandle third = paragraph(3);
+    QPDFObjectHandle duplicateA = paragraph(9);
+    QPDFObjectHandle duplicateB = paragraph(9);
+
+    QPDFObjectHandle document = QPDFObjectHandle::newDictionary();
+    document.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+    document.replaceKey("/S", QPDFObjectHandle::newName("/Document"));
+    document.replaceKey("/Pg", page);
+    document.replaceKey("/K", arrayOf({first, second, third, duplicateA, duplicateB}));
+
+    QPDFObjectHandle structRoot = QPDFObjectHandle::newDictionary();
+    structRoot.replaceKey("/Type", QPDFObjectHandle::newName("/StructTreeRoot"));
+    structRoot.replaceKey("/K", pdf.makeIndirectObject(document));
+    root.replaceKey("/StructTreeRoot", pdf.makeIndirectObject(structRoot));
+
+    QPDFWriter writer(pdf, output.toStdString().c_str());
+    writer.write();
+    return true;
+}
+
+/// The page's MCIDs in structure-tree order.
+void collectStructureMcids(QPDFObjectHandle node, QVector<int> &mcids)
+{
+    if (!node.isDictionary()) {
+        return;
+    }
+    QPDFObjectHandle kids = node.getKey("/K");
+    auto handle = [&](QPDFObjectHandle kid) {
+        if (kid.isInteger()) {
+            mcids.append(static_cast<int>(kid.getIntValue()));
+        } else if (kid.isDictionary() && kid.getKey("/Type").isName()
+                   && kid.getKey("/Type").getName() == "/MCR"
+                   && kid.getKey("/MCID").isInteger()) {
+            mcids.append(static_cast<int>(kid.getKey("/MCID").getIntValue()));
+        } else if (kid.isDictionary()) {
+            collectStructureMcids(kid, mcids);
+        }
+    };
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            handle(kids.getArrayItem(index));
+        }
+    } else {
+        handle(kids);
+    }
+}
+
+QVector<int> structureMcidOrder(const QString &path)
+{
+    QPDF pdf;
+    openFile(pdf, path);
+    QVector<int> mcids;
+    QPDFObjectHandle structRoot = pdf.getRoot().getKey("/StructTreeRoot");
+    if (!structRoot.isDictionary()) {
+        return mcids;
+    }
+    QPDFObjectHandle kids = structRoot.getKey("/K");
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            collectStructureMcids(kids.getArrayItem(index), mcids);
+        }
+    } else {
+        collectStructureMcids(kids, mcids);
+    }
+    return mcids;
+}
+
+QByteArray pageContent(const QString &path)
+{
+    QPDF pdf;
+    openFile(pdf, path);
+    QPDFPageDocumentHelper helper(pdf);
+    auto pages = helper.getAllPages();
+    if (pages.empty()) {
+        return {};
+    }
+    QPDFObjectHandle contents = pages.front().getObjectHandle().getKey("/Contents");
+    const auto data = contents.getStreamData(qpdf_dl_all);
+    if (!data) {
+        return {};
+    }
+    return QByteArray(reinterpret_cast<const char *>(data->getBuffer()),
+                      static_cast<int>(data->getSize()));
+}
+
+TEST(PdfRemediationWriter, ReordersStructureTreeToRequestedBlockOrder)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString input = directory.filePath(QStringLiteral("input.pdf"));
+    const QString output = directory.filePath(QStringLiteral("output.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(tagReadingOrderFixture(plain, input));
+    ASSERT_EQ(structureMcidOrder(input), (QVector<int>{1, 2, 3, 9, 9}));
+
+    const QByteArray inputHash = fileHash(input);
+    const QByteArray inputContent = pageContent(input);
+    ASSERT_FALSE(inputHash.isEmpty());
+    ASSERT_FALSE(inputContent.isEmpty());
+
+    PdfRemediationRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    ReadingOrderRemediation order;
+    order.pageIndex = 0;
+    order.blockOrder = {103, 102, 101};
+    order.blockMcids.insert(101, 1);
+    order.blockMcids.insert(102, 2);
+    order.blockMcids.insert(103, 3);
+    request.readingOrders.append(order);
+    ASSERT_TRUE(request.validate());
+
+    const auto result = PdfRemediationWriter::write(request);
+    ASSERT_TRUE(result) << (result ? "" : result.error().toString().toStdString());
+    EXPECT_TRUE(result->outputReopened);
+    EXPECT_TRUE(result->pageCountMatches);
+    EXPECT_EQ(result->readingOrdersReadBack, 1);
+    EXPECT_EQ(result->skippedCount(), 0);
+
+    // The order was reversed and read back; the duplicated MCID is untouched.
+    EXPECT_EQ(structureMcidOrder(output), (QVector<int>{3, 2, 1, 9, 9}));
+
+    // The input is never modified and the page content is unchanged.
+    EXPECT_EQ(fileHash(input), inputHash);
+    EXPECT_EQ(pageContent(output), inputContent);
+}
+
+TEST(PdfRemediationWriter, SkipsAmbiguousMcidsInReadingOrder)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString input = directory.filePath(QStringLiteral("input.pdf"));
+    const QString output = directory.filePath(QStringLiteral("output.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(tagReadingOrderFixture(plain, input));
+
+    PdfRemediationRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    ReadingOrderRemediation order;
+    order.pageIndex = 0;
+    order.blockOrder = {103, 102, 101};
+    order.blockMcids.insert(101, 1);
+    order.blockMcids.insert(102, 9);
+    order.blockMcids.insert(103, 3);
+    request.readingOrders.append(order);
+    ASSERT_TRUE(request.validate());
+
+    const auto result = PdfRemediationWriter::write(request);
+    ASSERT_TRUE(result) << (result ? "" : result.error().toString().toStdString());
+    EXPECT_EQ(result->readingOrdersReadBack, 1);
+    ASSERT_GE(result->skippedCount(), 1);
+    bool sawAmbiguous = false;
+    for (const averunie::RemediationEntry &entry : result->skipped) {
+        sawAmbiguous = sawAmbiguous || entry.detail.contains(QStringLiteral("ambiguous"));
+    }
+    EXPECT_TRUE(sawAmbiguous);
+
+    // Only MCIDs 1 and 3 swapped; the ambiguous MCID 9 kept its place.
+    EXPECT_EQ(structureMcidOrder(output), (QVector<int>{3, 2, 1, 9, 9}));
+}
+
+TEST(PdfRemediationWriter, RefusesSignedReadingOrderUnlessAllowed)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString signedInput = directory.filePath(QStringLiteral("signed.pdf"));
+    const QString refusedOutput = directory.filePath(QStringLiteral("refused.pdf"));
+    const QString allowedOutput = directory.filePath(QStringLiteral("allowed.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(addSyntheticSignature(plain, signedInput));
+
+    PdfRemediationRequest request;
+    request.inputPath = signedInput;
+    request.outputPath = refusedOutput;
+    ReadingOrderRemediation order;
+    order.pageIndex = 0;
+    order.blockOrder = {2, 1};
+    order.blockMcids.insert(1, 1);
+    order.blockMcids.insert(2, 2);
+    request.readingOrders.append(order);
+    ASSERT_TRUE(request.validate());
+
+    const auto refused = PdfRemediationWriter::write(request);
+    ASSERT_FALSE(refused);
+    EXPECT_FALSE(QFile::exists(refusedOutput));
+
+    request.outputPath = allowedOutput;
+    request.allowSignatureInvalidation = true;
+    request.validateOutput = false;
+    const auto allowed = PdfRemediationWriter::write(request);
+    ASSERT_TRUE(allowed) << (allowed ? "" : allowed.error().toString().toStdString());
+    EXPECT_TRUE(allowed->signaturePresent);
+    EXPECT_TRUE(allowed->signatureInvalidated);
     EXPECT_TRUE(QFile::exists(allowedOutput));
 }
 

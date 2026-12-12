@@ -28,6 +28,7 @@
 #include <QMessageBox>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QSet>
 #include <QSplitter>
 #include <QTextBrowser>
 #include <QVBoxLayout>
@@ -205,10 +206,15 @@ struct PdfWritePlan
 };
 
 PdfWritePlan buildPdfWritePlan(const Document &document,
-                               const QVector<AppliedRemediation> &changes)
+                               const QVector<AppliedRemediation> &changes,
+                               const QVector<ReadingOrderHint> &structureHints)
 {
     PdfWritePlan plan;
     plan.request.inputPath = document.sourcePath;
+    QSet<int> hintedPages;
+    for (const ReadingOrderHint &hint : structureHints) {
+        hintedPages.insert(hint.pageIndex);
+    }
 
     for (const AppliedRemediation &change : changes) {
         switch (change.kind) {
@@ -249,11 +255,46 @@ PdfWritePlan buildPdfWritePlan(const Document &document,
                 "Link description at %1 skipped: the PDF writer does not change link structure "
                 "elements.").arg(locationText(change.pageIndex));
             break;
-        case RemediationKind::ReorderReadingOrder:
-            plan.skipped << QStringLiteral(
-                "Reading-order change at %1 skipped: the PDF writer does not reorder page "
-                "content.").arg(locationText(change.pageIndex));
+        case RemediationKind::ReorderReadingOrder: {
+            if (change.pageIndex < 0 || change.pageIndex >= document.pages.size()) {
+                plan.skipped << QStringLiteral(
+                    "Reading-order change skipped: the page is no longer in the document.");
+                break;
+            }
+            if (!hintedPages.contains(change.pageIndex)) {
+                plan.skipped << QStringLiteral(
+                    "Reading-order change at %1 skipped: the document has no structure tree "
+                    "reading order for this page.").arg(locationText(change.pageIndex));
+                break;
+            }
+            ReadingOrderRemediation remediation;
+            remediation.pageIndex = change.pageIndex;
+            const QStringList parts =
+                change.after.split(QLatin1Char(','), Qt::SkipEmptyParts);
+            for (const QString &part : parts) {
+                bool ok = false;
+                const qulonglong id = part.toULongLong(&ok);
+                if (ok) {
+                    remediation.blockOrder.append(id);
+                }
+            }
+            for (const Block &block : document.pages[change.pageIndex].blocks) {
+                if (block.readingOrder > 0) {
+                    remediation.blockMcids.insert(block.id, block.readingOrder - 1);
+                }
+            }
+            if (remediation.blockOrder.isEmpty()) {
+                plan.skipped << QStringLiteral(
+                    "Reading-order change at %1 skipped: the new order is empty.")
+                                    .arg(locationText(change.pageIndex));
+                break;
+            }
+            plan.request.readingOrders.append(remediation);
+            plan.written << QStringLiteral(
+                "Reorder the structure tree on page %1 to the page content's reading order.")
+                                .arg(change.pageIndex + 1);
             break;
+        }
         }
     }
 
@@ -279,6 +320,11 @@ bool hasWritablePdfChange(const QVector<AppliedRemediation> &changes)
         case RemediationKind::SetDocumentLanguage:
         case RemediationKind::SetDocumentMetadata:
             if (!change.after.trimmed().isEmpty()) {
+                return true;
+            }
+            break;
+        case RemediationKind::ReorderReadingOrder:
+            if (!change.after.trimmed().isEmpty() && change.pageIndex >= 0) {
                 return true;
             }
             break;
@@ -909,7 +955,7 @@ void AccessibilityPage::updateWriteButton()
     if (!hasWritablePdfChange(m_appliedChanges)) {
         const QString reason =
             QStringLiteral("None of the applied remediations can be written to a PDF. "
-                           "Apply a title or language remediation first.");
+                           "Apply a title, language, or reading-order remediation first.");
         m_writePdfButton->setEnabled(false);
         m_writePdfButton->setToolTip(reason);
         m_writePdfButton->setAccessibleDescription(reason);
@@ -934,8 +980,9 @@ void AccessibilityPage::writeRemediatedPdf()
         return;
     }
 
-    PdfWritePlan plan = buildPdfWritePlan(m_document, m_appliedChanges);
-    if (plan.request.title.isEmpty() && plan.request.language.isEmpty()) {
+    PdfWritePlan plan = buildPdfWritePlan(m_document, m_appliedChanges, m_structureHints);
+    if (plan.request.title.isEmpty() && plan.request.language.isEmpty()
+        && plan.request.readingOrders.isEmpty()) {
         QMessageBox::information(
             this, QStringLiteral("Nothing to write"),
             QStringLiteral("The applied remediations cannot be written to a PDF.\n\n%1")

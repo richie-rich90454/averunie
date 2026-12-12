@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QHash>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -23,6 +24,24 @@ struct FigureAltTextRemediation
     QString altText;
 };
 
+/// One reading-order remediation for a page.
+///
+/// The requested order is expressed in block ids, the same ids the document
+/// model uses. The structure tree addresses content by marked-content
+/// identifier, so the caller also supplies the MCID each block owns (when it
+/// knows one). The writer only reorders structure elements that already exist
+/// and whose MCID mapping is unambiguous; everything else is skipped and
+/// reported.
+struct ReadingOrderRemediation
+{
+    /// Zero-based page index.
+    int pageIndex = -1;
+    /// Block ids in the requested reading order.
+    QVector<quint64> blockOrder;
+    /// The marked-content identifier owned by each block id, when known.
+    QHash<quint64, int> blockMcids;
+};
+
 /// A request to apply a set of accessibility remediations to a PDF.
 ///
 /// Every field is optional. An empty language or title leaves that entry
@@ -43,6 +62,8 @@ struct PdfRemediationRequest
     bool setDisplayDocTitle = false;
     /// Figure descriptions to apply, each keyed by page and MCID.
     QVector<FigureAltTextRemediation> figureAltTexts;
+    /// Reading-order changes, one per page.
+    QVector<ReadingOrderRemediation> readingOrders;
     /// A signed document is refused unless this is set explicitly.
     bool allowSignatureInvalidation = false;
     /// Reopen the output with qpdf and read every written value back.
@@ -55,7 +76,7 @@ struct PdfRemediationRequest
 struct RemediationEntry
 {
     /// Stable kind name: "language", "title", "display-doc-title", "xmp-title",
-    /// or "figure-alt-text".
+    /// "figure-alt-text", or "reading-order".
     QString kind;
     /// What was done, or why it was skipped.
     QString detail;
@@ -86,6 +107,8 @@ struct PdfRemediationReport
     bool titleReadBack = false;
     /// How many written figure descriptions were found again.
     int altTextsReadBack = 0;
+    /// How many written reading orders were found again.
+    int readingOrdersReadBack = 0;
     QStringList notes;
 
     [[nodiscard]] int appliedCount() const { return static_cast<int>(applied.size()); }
@@ -103,14 +126,17 @@ struct PdfRemediationReport
 /// - Set ViewerPreferences /DisplayDocTitle.
 /// - Add /Alt text to a Figure structure element that is identified
 ///   unambiguously by page and MCID.
+/// - Reorder an existing structure tree's /K arrays so a page's structure
+///   order matches a requested block order. Only elements whose MCID mapping
+///   is unambiguous and that share one /K array are reordered; the page
+///   content itself is never changed.
 ///
 /// What it deliberately cannot do:
 /// - It does not create a structure tree, tag content, or invent MCIDs.
 /// - It does not verify that an MCID is really present in the page content
 ///   stream; it matches the structure tree only.
-/// - It does not correct heading order, table headers, link descriptions,
-///   reading order, or contrast. Those need human judgment and are not
-///   written here.
+/// - It does not correct heading order, table headers, link descriptions, or
+///   contrast. Those need human judgment and are not written here.
 /// - It does not claim PDF/UA conformance.
 ///
 /// Every write goes to a separate output path; the input is never modified.

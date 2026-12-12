@@ -7,6 +7,7 @@
 #include <QSet>
 #include <QUuid>
 
+#include <algorithm>
 #include <exception>
 #include <optional>
 #include <string>
@@ -320,6 +321,201 @@ OwnerMap scanFigureOwners(QPDF &pdf)
     return owners;
 }
 
+/// One place where a structure element owns a page/MCID pair: the element
+/// itself, its slot in the parent /K array, and how much content its subtree
+/// holds.
+struct McidOwner
+{
+    QPDFObjectHandle element;
+    int elementId = -1;
+    int arrayIndex = -1;
+    int itemIndex = -1;
+};
+
+struct StructureScan
+{
+    QHash<QString, std::vector<McidOwner>> owners;
+    std::vector<QPDFObjectHandle> arrays;
+    /// Content references in each element's subtree, keyed by element id.
+    QHash<int, int> subtreeContent;
+    int nextElementId = 0;
+};
+
+int collectMcidOwners(QPDFObjectHandle node, int inheritedPage,
+                      const QHash<QString, int> &pages, StructureScan &scan,
+                      int parentArray, int parentIndex, int elementId)
+{
+    if (!node.isDictionary()) {
+        return 0;
+    }
+
+    int elementPage = inheritedPage;
+    if (node.getKey("/Pg").isDictionary()) {
+        const int resolved = pageIndexFor(node.getKey("/Pg"), pages);
+        if (resolved >= 0) {
+            elementPage = resolved;
+        }
+    }
+
+    int contentCount = 0;
+    auto record = [&](int page, int mcid) {
+        if (page < 0 || mcid < 0) {
+            return;
+        }
+        scan.owners[mcidKey(page, mcid)].push_back(
+            McidOwner{node, elementId, parentArray, parentIndex});
+        ++contentCount;
+    };
+
+    QPDFObjectHandle kids = node.getKey("/K");
+    if (kids.isArray()) {
+        const int arrayIndex = static_cast<int>(scan.arrays.size());
+        scan.arrays.push_back(kids);
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            QPDFObjectHandle kid = kids.getArrayItem(index);
+            if (kid.isInteger()) {
+                record(elementPage, static_cast<int>(kid.getIntValue()));
+            } else if (isMarkedContentReference(kid)) {
+                QPDFObjectHandle mcid = kid.getKey("/MCID");
+                if (!mcid.isInteger()) {
+                    continue;
+                }
+                int page = elementPage;
+                QPDFObjectHandle pageReference = kid.getKey("/Pg");
+                if (pageReference.isDictionary()) {
+                    page = pageIndexFor(pageReference, pages);
+                }
+                record(page, static_cast<int>(mcid.getIntValue()));
+            } else if (kid.isDictionary()) {
+                contentCount += collectMcidOwners(kid, elementPage, pages, scan,
+                                                  arrayIndex, index, scan.nextElementId++);
+            }
+        }
+        scan.subtreeContent.insert(elementId, contentCount);
+        return contentCount;
+    }
+
+    if (kids.isInteger()) {
+        record(elementPage, static_cast<int>(kids.getIntValue()));
+    } else if (isMarkedContentReference(kids)) {
+        QPDFObjectHandle mcid = kids.getKey("/MCID");
+        if (mcid.isInteger()) {
+            int page = elementPage;
+            QPDFObjectHandle pageReference = kids.getKey("/Pg");
+            if (pageReference.isDictionary()) {
+                page = pageIndexFor(pageReference, pages);
+            }
+            record(page, static_cast<int>(mcid.getIntValue()));
+        }
+    } else if (kids.isDictionary()) {
+        contentCount += collectMcidOwners(kids, elementPage, pages, scan,
+                                          parentArray, parentIndex, scan.nextElementId++);
+    }
+    scan.subtreeContent.insert(elementId, contentCount);
+    return contentCount;
+}
+
+StructureScan scanStructure(QPDF &pdf)
+{
+    StructureScan scan;
+    const QHash<QString, int> pages = buildPageLookup(pdf);
+    QPDFObjectHandle structRoot = pdf.getRoot().getKey("/StructTreeRoot");
+    if (!structRoot.isDictionary()) {
+        return scan;
+    }
+    QPDFObjectHandle kids = structRoot.getKey("/K");
+    if (kids.isArray()) {
+        const int arrayIndex = static_cast<int>(scan.arrays.size());
+        scan.arrays.push_back(kids);
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            collectMcidOwners(kids.getArrayItem(index), -1, pages, scan,
+                              arrayIndex, index, scan.nextElementId++);
+        }
+    } else {
+        collectMcidOwners(kids, -1, pages, scan, -1, -1, scan.nextElementId++);
+    }
+    return scan;
+}
+
+/// The page's MCIDs in structure-tree order, as a reader would follow them.
+void collectPageMcids(QPDFObjectHandle node, int inheritedPage,
+                      const QHash<QString, int> &pages, int wantedPage,
+                      QVector<int> &mcids)
+{
+    if (!node.isDictionary()) {
+        return;
+    }
+
+    int elementPage = inheritedPage;
+    if (node.getKey("/Pg").isDictionary()) {
+        const int resolved = pageIndexFor(node.getKey("/Pg"), pages);
+        if (resolved >= 0) {
+            elementPage = resolved;
+        }
+    }
+
+    auto handle = [&](QPDFObjectHandle kid, int page) {
+        if (kid.isInteger()) {
+            if (page == wantedPage) {
+                mcids.append(static_cast<int>(kid.getIntValue()));
+            }
+        } else if (isMarkedContentReference(kid)) {
+            QPDFObjectHandle mcid = kid.getKey("/MCID");
+            if (!mcid.isInteger()) {
+                return;
+            }
+            int contentPage = page;
+            QPDFObjectHandle pageReference = kid.getKey("/Pg");
+            if (pageReference.isDictionary()) {
+                contentPage = pageIndexFor(pageReference, pages);
+            }
+            if (contentPage == wantedPage) {
+                mcids.append(static_cast<int>(mcid.getIntValue()));
+            }
+        } else if (kid.isDictionary()) {
+            collectPageMcids(kid, page, pages, wantedPage, mcids);
+        }
+    };
+
+    QPDFObjectHandle kids = node.getKey("/K");
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            handle(kids.getArrayItem(index), elementPage);
+        }
+    } else {
+        handle(kids, elementPage);
+    }
+}
+
+QVector<int> pageStructureMcids(QPDF &pdf, int pageIndex)
+{
+    QVector<int> mcids;
+    const QHash<QString, int> pages = buildPageLookup(pdf);
+    QPDFObjectHandle structRoot = pdf.getRoot().getKey("/StructTreeRoot");
+    if (!structRoot.isDictionary()) {
+        return mcids;
+    }
+    QPDFObjectHandle kids = structRoot.getKey("/K");
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            collectPageMcids(kids.getArrayItem(index), -1, pages, pageIndex, mcids);
+        }
+    } else {
+        collectPageMcids(kids, -1, pages, pageIndex, mcids);
+    }
+    return mcids;
+}
+
+QString mcidListText(const QVector<int> &mcids)
+{
+    QStringList parts;
+    parts.reserve(mcids.size());
+    for (int mcid : mcids) {
+        parts.append(QString::number(mcid));
+    }
+    return parts.join(QStringLiteral(", "));
+}
+
 QString boolText(QPDFObjectHandle object)
 {
     if (!object.isBool()) {
@@ -360,8 +556,18 @@ Status PdfRemediationRequest::validate() const
                         QStringLiteral("Enter alternate text for the figure, or leave it out."));
         }
     }
+    for (const ReadingOrderRemediation &order : readingOrders) {
+        if (order.pageIndex < 0) {
+            return fail(QStringLiteral("Invalid reading-order page"),
+                        QStringLiteral("Reading-order page indexes start at 0."));
+        }
+        if (order.blockOrder.isEmpty()) {
+            return fail(QStringLiteral("Empty reading order"),
+                        QStringLiteral("A reading-order remediation needs at least one block id."));
+        }
+    }
     if (language.trimmed().isEmpty() && title.trimmed().isEmpty() && !setDisplayDocTitle
-        && figureAltTexts.isEmpty()) {
+        && figureAltTexts.isEmpty() && readingOrders.isEmpty()) {
         return fail(QStringLiteral("Nothing to remediate"),
                     QStringLiteral("Select at least one remediation to apply."));
     }
@@ -385,14 +591,15 @@ QString PdfRemediationReport::summary() const
         lines << QStringLiteral("- skipped %1: %2").arg(entry.kind, entry.detail);
     }
     if (outputReopened) {
-        lines << QStringLiteral("Output reopened: page count %1, language %2, title %3, alt texts %4.")
+        lines << QStringLiteral("Output reopened: page count %1, language %2, title %3, alt texts %4, reading orders %5.")
                      .arg(pageCountMatches ? QStringLiteral("verified")
                                            : QStringLiteral("mismatch"),
                           languageReadBack ? QStringLiteral("verified")
                                            : QStringLiteral("not verified"),
                           titleReadBack ? QStringLiteral("verified")
                                         : QStringLiteral("not verified"))
-                     .arg(altTextsReadBack);
+                     .arg(altTextsReadBack)
+                     .arg(readingOrdersReadBack);
     }
     if (!warning.isEmpty()) {
         lines << warning;
@@ -470,6 +677,12 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
 
     QVector<QPair<int, int>> appliedFigureTargets;
     QVector<QString> appliedFigureTexts;
+    struct AppliedReadingOrder
+    {
+        int pageIndex = -1;
+        QVector<int> mcids;
+    };
+    QVector<AppliedReadingOrder> appliedReadingOrders;
     QStringList validationProblems;
 
     try {
@@ -604,6 +817,177 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
             }
         }
 
+        if (!request.readingOrders.isEmpty()) {
+            StructureScan scan = scanStructure(pdf);
+            QSet<int> handledPages;
+            for (const ReadingOrderRemediation &order : request.readingOrders) {
+                const QString pageText = QString::number(order.pageIndex + 1);
+                if (handledPages.contains(order.pageIndex)) {
+                    RemediationEntry entry;
+                    entry.kind = QStringLiteral("reading-order");
+                    entry.detail = QStringLiteral(
+                        "Another reading-order proposal already targeted page %1.").arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+                handledPages.insert(order.pageIndex);
+
+                struct Target
+                {
+                    int mcid = -1;
+                    McidOwner owner;
+                };
+                QVector<Target> targets;
+                QSet<int> seenMcids;
+                QSet<int> seenElements;
+                for (quint64 blockId : order.blockOrder) {
+                    const auto mapped = order.blockMcids.constFind(blockId);
+                    if (mapped == order.blockMcids.constEnd() || *mapped < 0) {
+                        RemediationEntry entry;
+                        entry.kind = QStringLiteral("reading-order");
+                        entry.detail = QStringLiteral(
+                            "Block %1 on page %2 has no MCID mapping; it was not reordered.")
+                                           .arg(blockId)
+                                           .arg(pageText);
+                        report.skipped.append(entry);
+                        continue;
+                    }
+                    const int mcid = *mapped;
+                    if (seenMcids.contains(mcid)) {
+                        RemediationEntry entry;
+                        entry.kind = QStringLiteral("reading-order");
+                        entry.detail = QStringLiteral(
+                            "MCID %1 on page %2 was requested twice; the repeat was ignored.")
+                                           .arg(mcid)
+                                           .arg(pageText);
+                        report.skipped.append(entry);
+                        continue;
+                    }
+                    seenMcids.insert(mcid);
+
+                    const auto found = scan.owners.constFind(mcidKey(order.pageIndex, mcid));
+                    const int count = found == scan.owners.constEnd()
+                        ? 0
+                        : static_cast<int>(found->size());
+                    if (count != 1) {
+                        RemediationEntry entry;
+                        entry.kind = QStringLiteral("reading-order");
+                        entry.detail = count == 0
+                            ? QStringLiteral(
+                                  "No structure element owns MCID %1 on page %2; it was not guessed.")
+                                  .arg(mcid)
+                                  .arg(pageText)
+                            : QStringLiteral(
+                                  "%1 structure elements own MCID %2 on page %3; the target is ambiguous.")
+                                  .arg(count)
+                                  .arg(mcid)
+                                  .arg(pageText);
+                        report.skipped.append(entry);
+                        continue;
+                    }
+
+                    const McidOwner owner = found->front();
+                    if (owner.arrayIndex < 0) {
+                        RemediationEntry entry;
+                        entry.kind = QStringLiteral("reading-order");
+                        entry.detail = QStringLiteral(
+                            "The structure element owning MCID %1 on page %2 has no parent /K array to reorder.")
+                                           .arg(mcid)
+                                           .arg(pageText);
+                        report.skipped.append(entry);
+                        continue;
+                    }
+                    if (scan.subtreeContent.value(owner.elementId, 0) != 1) {
+                        RemediationEntry entry;
+                        entry.kind = QStringLiteral("reading-order");
+                        entry.detail = QStringLiteral(
+                            "The structure element owning MCID %1 on page %2 contains several "
+                            "content items; moving it would not change only that MCID.")
+                                           .arg(mcid)
+                                           .arg(pageText);
+                        report.skipped.append(entry);
+                        continue;
+                    }
+                    if (seenElements.contains(owner.elementId)) {
+                        RemediationEntry entry;
+                        entry.kind = QStringLiteral("reading-order");
+                        entry.detail = QStringLiteral(
+                            "The structure element owning MCID %1 on page %2 was requested twice.")
+                                           .arg(mcid)
+                                           .arg(pageText);
+                        report.skipped.append(entry);
+                        continue;
+                    }
+                    seenElements.insert(owner.elementId);
+                    targets.append(Target{mcid, owner});
+                }
+
+                if (targets.size() < 2) {
+                    continue;
+                }
+
+                const int arrayIndex = targets.front().owner.arrayIndex;
+                const bool sharedArray = std::all_of(
+                    targets.cbegin(), targets.cend(),
+                    [arrayIndex](const Target &target) {
+                        return target.owner.arrayIndex == arrayIndex;
+                    });
+                if (!sharedArray) {
+                    RemediationEntry entry;
+                    entry.kind = QStringLiteral("reading-order");
+                    entry.detail = QStringLiteral(
+                        "The structure elements for page %1 sit in different /K arrays; "
+                        "they were left in place.").arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                QVector<int> itemSlots;
+                itemSlots.reserve(targets.size());
+                for (const Target &target : targets) {
+                    itemSlots.append(target.owner.itemIndex);
+                }
+                std::sort(itemSlots.begin(), itemSlots.end());
+
+                QPDFObjectHandle array = scan.arrays[static_cast<size_t>(arrayIndex)];
+                QVector<Target> bySlot = targets;
+                std::sort(bySlot.begin(), bySlot.end(),
+                          [](const Target &left, const Target &right) {
+                              return left.owner.itemIndex < right.owner.itemIndex;
+                          });
+                QVector<int> currentMcids;
+                currentMcids.reserve(bySlot.size());
+                for (const Target &target : std::as_const(bySlot)) {
+                    currentMcids.append(target.mcid);
+                }
+                QVector<int> requestedMcids;
+                requestedMcids.reserve(targets.size());
+                for (const Target &target : targets) {
+                    requestedMcids.append(target.mcid);
+                }
+
+                RemediationEntry entry;
+                entry.kind = QStringLiteral("reading-order");
+                entry.before = mcidListText(currentMcids);
+                entry.after = mcidListText(requestedMcids);
+                if (currentMcids == requestedMcids) {
+                    entry.detail = QStringLiteral(
+                        "The structure order on page %1 already matches.").arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                for (int index = 0; index < itemSlots.size(); ++index) {
+                    array.setArrayItem(itemSlots.at(index), targets.at(index).owner.element);
+                }
+                entry.detail = QStringLiteral(
+                    "Reordered the structure tree on page %1 from MCIDs %2 to %3.")
+                                   .arg(pageText, entry.before, entry.after);
+                report.applied.append(entry);
+                appliedReadingOrders.append(AppliedReadingOrder{order.pageIndex, requestedMcids});
+            }
+        }
+
         if (const Status status = writeOutput(pdf, request.outputPath); !status) {
             return std::unexpected(status.error());
         }
@@ -670,6 +1054,23 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                                               .arg(mcid)
                                               .arg(page + 1);
                 }
+            }
+        }
+        for (const AppliedReadingOrder &order : std::as_const(appliedReadingOrders)) {
+            QVector<int> readBack;
+            const QSet<int> expected(order.mcids.cbegin(), order.mcids.cend());
+            for (int mcid : pageStructureMcids(reopened, order.pageIndex)) {
+                if (expected.contains(mcid)) {
+                    readBack.append(mcid);
+                }
+            }
+            if (readBack == order.mcids) {
+                ++report.readingOrdersReadBack;
+            } else {
+                validationProblems << QStringLiteral(
+                    "The reading order on page %1 read back as %2 instead of %3.")
+                                          .arg(order.pageIndex + 1)
+                                          .arg(mcidListText(readBack), mcidListText(order.mcids));
             }
         }
     } catch (const std::exception &exception) {
