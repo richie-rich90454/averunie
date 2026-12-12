@@ -45,6 +45,8 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDialog>
+#include <QPalette>
+#include <QStyle>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -282,6 +284,139 @@ private:
     QPushButton *m_colorButton = nullptr;
     QPlainTextEdit *m_contents = nullptr;
 };
+
+/// Shows the outcome of an annotation write together with its preservation
+/// report. A write that lost structure is never presented as a plain success:
+/// the title says so, every warning is listed, and the dialog stays open until
+/// the user dismisses it. Returns true when the user asked to open the output.
+bool showAnnotationWriteResult(QWidget *parent, const AnnotationWriteReport &report)
+{
+    const PreservationSummary preservation = report.preservation.summaryStruct();
+    const bool losses = report.preservation.hasUnexpectedLosses();
+    const bool warned = losses || !report.preservationWarnings.isEmpty();
+
+    QDialog dialog(parent);
+    dialog.setObjectName(QStringLiteral("annotationWriteResult"));
+    dialog.setWindowTitle(losses
+        ? QStringLiteral("Annotation written with preservation losses")
+        : (warned ? QStringLiteral("Annotation written with warnings")
+                  : QStringLiteral("Annotations written")));
+    dialog.setAccessibleName(dialog.windowTitle());
+    dialog.setAccessibleDescription(QStringLiteral(
+        "Preservation report for the annotated copy, including its output path."));
+    dialog.setModal(true);
+
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->setContentsMargins(16, 16, 16, 16);
+    layout->setSpacing(10);
+
+    // The banner takes its colors from the palette so it follows the theme.
+    auto *banner = new QFrame(&dialog);
+    banner->setObjectName(QStringLiteral("annotationWriteBanner"));
+    banner->setAutoFillBackground(true);
+    QPalette bannerPalette = banner->palette();
+    bannerPalette.setColor(QPalette::Window, bannerPalette.color(QPalette::ToolTipBase));
+    bannerPalette.setColor(QPalette::WindowText, bannerPalette.color(QPalette::ToolTipText));
+    banner->setPalette(bannerPalette);
+    auto *bannerLayout = new QHBoxLayout(banner);
+    bannerLayout->setContentsMargins(10, 8, 10, 8);
+    bannerLayout->setSpacing(8);
+
+    auto *icon = new QLabel(banner);
+    icon->setPixmap(banner->style()
+                       ->standardIcon(warned ? QStyle::SP_MessageBoxWarning
+                                             : QStyle::SP_MessageBoxInformation)
+                       .pixmap(24, 24));
+    icon->setAccessibleName(QStringLiteral("Write status icon"));
+    auto *title = new QLabel(dialog.windowTitle(), banner);
+    title->setWordWrap(true);
+    QFont titleFont = title->font();
+    titleFont.setBold(true);
+    title->setFont(titleFont);
+    bannerLayout->addWidget(icon, 0, Qt::AlignTop);
+    bannerLayout->addWidget(title, 1);
+    layout->addWidget(banner);
+
+    auto *summary = new QLabel(&dialog);
+    summary->setObjectName(QStringLiteral("annotationWriteSummary"));
+    summary->setAccessibleName(QStringLiteral("Preservation summary"));
+    summary->setWordWrap(true);
+    summary->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    summary->setText(preservation.checked
+        ? QStringLiteral("%1 preserved \u00b7 %2 changed \u00b7 %3 expected \u00b7 %4 lost")
+              .arg(preservation.preserved)
+              .arg(preservation.changed)
+              .arg(preservation.expected)
+              .arg(preservation.lost)
+        : QStringLiteral("Preservation was not checked."));
+    layout->addWidget(summary);
+
+    auto *path = new QLabel(
+        QStringLiteral("Output: %1").arg(QDir::toNativeSeparators(report.outputPath)), &dialog);
+    path->setObjectName(QStringLiteral("annotationWriteOutputPath"));
+    path->setAccessibleName(QStringLiteral("Output path"));
+    path->setWordWrap(true);
+    path->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    layout->addWidget(path);
+
+    QStringList details;
+    if (!report.warning.isEmpty()) {
+        details << report.warning;
+    }
+    details << (preservation.checked ? preservation.headline
+                                     : QStringLiteral("Preservation was not checked."));
+    if (!report.preservationWarnings.isEmpty()) {
+        details << QString();
+        details << QStringLiteral("Warnings (%1)").arg(report.preservationWarnings.size());
+        for (const QString &warning : report.preservationWarnings) {
+            details << QStringLiteral("\u2022 ") + warning;
+        }
+    }
+    QStringList problems;
+    for (const PreservationFinding &finding : report.preservation.findings) {
+        if (finding.state != PreservationState::Preserved
+            && finding.state != PreservationState::Expected) {
+            problems << finding.summaryLine();
+        }
+    }
+    if (!problems.isEmpty()) {
+        details << QString();
+        details << QStringLiteral("Changed or lost items");
+        details += problems;
+    }
+
+    auto *detailsView = new QTextBrowser(&dialog);
+    detailsView->setObjectName(QStringLiteral("annotationWriteDetails"));
+    detailsView->setAccessibleName(QStringLiteral("Preservation details and warnings"));
+    detailsView->setAccessibleDescription(QStringLiteral(
+        "Every warning and every changed or lost item reported for the annotated copy."));
+    detailsView->setFrameShape(QFrame::StyledPanel);
+    detailsView->setPlainText(details.join(QLatin1Char('\n')));
+    layout->addWidget(detailsView, 1);
+
+    auto *buttons = new QHBoxLayout();
+    buttons->addStretch(1);
+    auto *openButton = new QPushButton(QStringLiteral("Open output"), &dialog);
+    openButton->setAccessibleName(QStringLiteral("Open the annotated PDF in a new tab"));
+    openButton->setEnabled(QFileInfo::exists(report.outputPath));
+    auto *closeButton = new QPushButton(QStringLiteral("Close"), &dialog);
+    closeButton->setAccessibleName(QStringLiteral("Dismiss the annotation result"));
+    closeButton->setDefault(true);
+    buttons->addWidget(openButton);
+    buttons->addWidget(closeButton);
+    layout->addLayout(buttons);
+
+    bool openRequested = false;
+    QObject::connect(openButton, &QPushButton::clicked, &dialog, [&dialog, &openRequested]() {
+        openRequested = true;
+        dialog.accept();
+    });
+    QObject::connect(closeButton, &QPushButton::clicked, &dialog, &QDialog::accept);
+
+    dialog.resize(540, 400);
+    dialog.exec();
+    return openRequested;
+}
 
 /// One normalized rectangle per selected text line, clamped to the page.
 QVector<QRectF> normalizedSelectionLines(const QPdfSelection &selection,
@@ -1300,13 +1435,19 @@ void DocumentWorkspace::authorAnnotation(AnnotationType type, int page,
         return;
     }
 
-    QMessageBox::information(this, QStringLiteral("Annotations written"),
-                             written->summary());
+    const bool openOutput = showAnnotationWriteResult(this, *written);
     refreshAnnotationsTab(written->outputPath);
-    showAnnotationStatus(QStringLiteral("Wrote %1 annotation%2 to %3.")
-                             .arg(written->annotationCount)
-                             .arg(written->annotationCount == 1 ? QString() : QStringLiteral("s"),
-                                  QFileInfo(written->outputPath).fileName()));
+    if (openOutput) {
+        emit openDocumentRequested(written->outputPath);
+    }
+    const QString outputName = QFileInfo(written->outputPath).fileName();
+    const QString countText = QStringLiteral("%1 annotation%2")
+                                  .arg(written->annotationCount)
+                                  .arg(written->annotationCount == 1 ? QString()
+                                                                    : QStringLiteral("s"));
+    showAnnotationStatus(written->preservation.hasUnexpectedLosses()
+        ? QStringLiteral("Wrote %1 to %2 with preservation losses.").arg(countText, outputName)
+        : QStringLiteral("Wrote %1 to %2.").arg(countText, outputName));
 }
 
 void DocumentWorkspace::refreshAnnotationsTab(const QString &path)
