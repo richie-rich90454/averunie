@@ -210,14 +210,94 @@ QString mcidKey(int page, int mcid)
     return QStringLiteral("%1:%2").arg(page).arg(mcid);
 }
 
-/// One Figure element that owns a page/MCID pair.
-struct FigureOwner
+/// One structure element that owns a page/MCID pair.
+struct ElementOwner
 {
     QPDFObjectHandle element;
+    QString role;
     QString altText;
 };
 
-using OwnerMap = QHash<QString, std::vector<FigureOwner>>;
+using OwnerMap = QHash<QString, std::vector<ElementOwner>>;
+
+/// One Table element and every page/MCID pair inside its subtree.
+struct TableEntry
+{
+    QPDFObjectHandle element;
+    QSet<QString> mcids;
+};
+
+struct StructureOwners
+{
+    OwnerMap content;
+    std::vector<TableEntry> tables;
+};
+
+std::vector<ElementOwner> ownersWithRole(const OwnerMap &owners, const QString &key,
+                                         StructureRole wanted)
+{
+    std::vector<ElementOwner> result;
+    const auto found = owners.constFind(key);
+    if (found == owners.constEnd()) {
+        return result;
+    }
+    for (const ElementOwner &owner : *found) {
+        if (classifyStructureRole(owner.role) == wanted) {
+            result.push_back(owner);
+        }
+    }
+    return result;
+}
+
+std::vector<QPDFObjectHandle> kidHandles(QPDFObjectHandle node)
+{
+    std::vector<QPDFObjectHandle> kids;
+    QPDFObjectHandle list = node.getKey("/K");
+    if (list.isArray()) {
+        for (int index = 0; index < list.getArrayNItems(); ++index) {
+            kids.push_back(list.getArrayItem(index));
+        }
+    } else if (list.isDictionary()) {
+        kids.push_back(list);
+    }
+    return kids;
+}
+
+/// The first /TR in a table's subtree, following /THead and /TBody wrappers.
+QPDFObjectHandle findFirstRow(QPDFObjectHandle node, int depth)
+{
+    if (depth > 16) {
+        return {};
+    }
+    for (QPDFObjectHandle kid : kidHandles(node)) {
+        if (!kid.isDictionary()) {
+            continue;
+        }
+        if (objectText(kid.getKey("/S")) == QStringLiteral("TR")) {
+            return kid;
+        }
+        QPDFObjectHandle nested = findFirstRow(kid, depth + 1);
+        if (nested.isDictionary()) {
+            return nested;
+        }
+    }
+    return {};
+}
+
+std::vector<QPDFObjectHandle> rowCells(QPDFObjectHandle row)
+{
+    std::vector<QPDFObjectHandle> cells;
+    for (QPDFObjectHandle kid : kidHandles(row)) {
+        if (!kid.isDictionary()) {
+            continue;
+        }
+        const QString role = objectText(kid.getKey("/S"));
+        if (role == QStringLiteral("TH") || role == QStringLiteral("TD")) {
+            cells.push_back(kid);
+        }
+    }
+    return cells;
+}
 
 bool isMarkedContentReference(QPDFObjectHandle object)
 {
@@ -251,7 +331,8 @@ void collectDirectContent(QPDFObjectHandle kid, int elementPage,
 }
 
 void walkStructure(QPDFObjectHandle node, int inheritedPage,
-                   const QHash<QString, int> &pages, OwnerMap &owners)
+                   const QHash<QString, int> &pages, StructureOwners &owners,
+                   std::vector<int> tables)
 {
     if (!node.isDictionary()) {
         return;
@@ -281,30 +362,36 @@ void walkStructure(QPDFObjectHandle node, int inheritedPage,
     }
 
     const QString role = objectText(node.getKey("/S"));
-    if (classifyStructureRole(role) == StructureRole::Figure) {
-        const QString altText = objectText(node.getKey("/Alt"));
-        QSet<QString> seen;
-        for (const auto &[page, mcid] : direct) {
-            if (page < 0 || mcid < 0) {
-                continue;
-            }
-            const QString key = mcidKey(page, mcid);
-            if (seen.contains(key)) {
-                continue;
-            }
-            seen.insert(key);
-            owners[key].push_back(FigureOwner{node, altText});
+    if (classifyStructureRole(role) == StructureRole::Table) {
+        owners.tables.push_back(TableEntry{node, {}});
+        tables.push_back(static_cast<int>(owners.tables.size()) - 1);
+    }
+
+    const QString altText = objectText(node.getKey("/Alt"));
+    QSet<QString> seen;
+    for (const auto &[page, mcid] : direct) {
+        if (page < 0 || mcid < 0) {
+            continue;
+        }
+        const QString key = mcidKey(page, mcid);
+        if (seen.contains(key)) {
+            continue;
+        }
+        seen.insert(key);
+        owners.content[key].push_back(ElementOwner{node, role, altText});
+        for (int tableIndex : tables) {
+            owners.tables[static_cast<size_t>(tableIndex)].mcids.insert(key);
         }
     }
 
     for (QPDFObjectHandle child : children) {
-        walkStructure(child, elementPage, pages, owners);
+        walkStructure(child, elementPage, pages, owners, tables);
     }
 }
 
-OwnerMap scanFigureOwners(QPDF &pdf)
+StructureOwners scanStructureOwners(QPDF &pdf)
 {
-    OwnerMap owners;
+    StructureOwners owners;
     const QHash<QString, int> pages = buildPageLookup(pdf);
     QPDFObjectHandle structRoot = pdf.getRoot().getKey("/StructTreeRoot");
     if (!structRoot.isDictionary()) {
@@ -313,10 +400,10 @@ OwnerMap scanFigureOwners(QPDF &pdf)
     QPDFObjectHandle kids = structRoot.getKey("/K");
     if (kids.isArray()) {
         for (int index = 0; index < kids.getArrayNItems(); ++index) {
-            walkStructure(kids.getArrayItem(index), -1, pages, owners);
+            walkStructure(kids.getArrayItem(index), -1, pages, owners, {});
         }
     } else {
-        walkStructure(kids, -1, pages, owners);
+        walkStructure(kids, -1, pages, owners, {});
     }
     return owners;
 }
@@ -556,6 +643,42 @@ Status PdfRemediationRequest::validate() const
                         QStringLiteral("Enter alternate text for the figure, or leave it out."));
         }
     }
+    for (const HeadingLevelRemediation &heading : headingLevels) {
+        if (heading.pageIndex < 0 || heading.mcid < 0) {
+            return fail(QStringLiteral("Invalid heading target"),
+                        QStringLiteral("A heading is addressed by a page index and MCID that both start at 0."));
+        }
+        if (heading.level < 1 || heading.level > 6) {
+            return fail(QStringLiteral("Invalid heading level"),
+                        QStringLiteral("Heading levels are 1 through 6."));
+        }
+    }
+    for (const TableHeaderRemediation &header : tableHeaders) {
+        if (header.pageIndex < 0 || header.mcid < 0) {
+            return fail(QStringLiteral("Invalid table target"),
+                        QStringLiteral("A table is addressed by a page index and MCID that both start at 0."));
+        }
+        if (header.headerColumns.isEmpty()) {
+            return fail(QStringLiteral("Empty table header set"),
+                        QStringLiteral("Choose at least one column to mark as a header."));
+        }
+        for (int column : header.headerColumns) {
+            if (column < 0) {
+                return fail(QStringLiteral("Invalid table column"),
+                            QStringLiteral("Table columns start at 0."));
+            }
+        }
+    }
+    for (const LinkDescriptionRemediation &link : linkDescriptions) {
+        if (link.pageIndex < 0 || link.mcid < 0) {
+            return fail(QStringLiteral("Invalid link target"),
+                        QStringLiteral("A link is addressed by a page index and MCID that both start at 0."));
+        }
+        if (link.description.trimmed().isEmpty()) {
+            return fail(QStringLiteral("Empty link description"),
+                        QStringLiteral("Enter a description for the link, or leave it out."));
+        }
+    }
     for (const ReadingOrderRemediation &order : readingOrders) {
         if (order.pageIndex < 0) {
             return fail(QStringLiteral("Invalid reading-order page"),
@@ -567,7 +690,8 @@ Status PdfRemediationRequest::validate() const
         }
     }
     if (language.trimmed().isEmpty() && title.trimmed().isEmpty() && !setDisplayDocTitle
-        && figureAltTexts.isEmpty() && readingOrders.isEmpty()) {
+        && figureAltTexts.isEmpty() && headingLevels.isEmpty() && tableHeaders.isEmpty()
+        && linkDescriptions.isEmpty() && readingOrders.isEmpty()) {
         return fail(QStringLiteral("Nothing to remediate"),
                     QStringLiteral("Select at least one remediation to apply."));
     }
@@ -591,7 +715,9 @@ QString PdfRemediationReport::summary() const
         lines << QStringLiteral("- skipped %1: %2").arg(entry.kind, entry.detail);
     }
     if (outputReopened) {
-        lines << QStringLiteral("Output reopened: page count %1, language %2, title %3, alt texts %4, reading orders %5.")
+        lines << QStringLiteral(
+                     "Output reopened: page count %1, language %2, title %3, alt texts %4, "
+                     "headings %5, table headers %6, link descriptions %7, reading orders %8.")
                      .arg(pageCountMatches ? QStringLiteral("verified")
                                            : QStringLiteral("mismatch"),
                           languageReadBack ? QStringLiteral("verified")
@@ -599,6 +725,9 @@ QString PdfRemediationReport::summary() const
                           titleReadBack ? QStringLiteral("verified")
                                         : QStringLiteral("not verified"))
                      .arg(altTextsReadBack)
+                     .arg(headingLevelsReadBack)
+                     .arg(tableHeadersReadBack)
+                     .arg(linkDescriptionsReadBack)
                      .arg(readingOrdersReadBack);
     }
     if (!warning.isEmpty()) {
@@ -677,6 +806,27 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
 
     QVector<QPair<int, int>> appliedFigureTargets;
     QVector<QString> appliedFigureTexts;
+    struct AppliedHeading
+    {
+        int pageIndex = -1;
+        int mcid = -1;
+        int level = 0;
+    };
+    QVector<AppliedHeading> appliedHeadings;
+    struct AppliedTableHeader
+    {
+        int pageIndex = -1;
+        int mcid = -1;
+        QVector<int> columns;
+    };
+    QVector<AppliedTableHeader> appliedTableHeaders;
+    struct AppliedLinkDescription
+    {
+        int pageIndex = -1;
+        int mcid = -1;
+        QString description;
+    };
+    QVector<AppliedLinkDescription> appliedLinkDescriptions;
     struct AppliedReadingOrder
     {
         int pageIndex = -1;
@@ -767,7 +917,7 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
         }
 
         if (!request.figureAltTexts.isEmpty()) {
-            OwnerMap owners = scanFigureOwners(pdf);
+            const StructureOwners owners = scanStructureOwners(pdf);
             QSet<QString> appliedKeys;
             for (const FigureAltTextRemediation &figure : request.figureAltTexts) {
                 RemediationEntry entry;
@@ -783,8 +933,9 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                     continue;
                 }
 
-                const auto found = owners.constFind(key);
-                const int count = found == owners.constEnd() ? 0 : static_cast<int>(found->size());
+                const std::vector<ElementOwner> found =
+                    ownersWithRole(owners.content, key, StructureRole::Figure);
+                const int count = static_cast<int>(found.size());
                 if (count == 0) {
                     entry.detail = QStringLiteral(
                         "No Figure element owns MCID %1 on page %2; it was not guessed.")
@@ -803,7 +954,7 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                     continue;
                 }
 
-                FigureOwner owner = found->front();
+                ElementOwner owner = found.front();
                 entry.before = owner.altText;
                 entry.detail = QStringLiteral("Set /Alt on the Figure for MCID %1 on page %2.")
                                    .arg(figure.mcid)
@@ -814,6 +965,214 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                 appliedKeys.insert(key);
                 appliedFigureTargets.append({figure.pageIndex, figure.mcid});
                 appliedFigureTexts.append(figure.altText);
+            }
+        }
+
+        if (!request.headingLevels.isEmpty()) {
+            const StructureOwners owners = scanStructureOwners(pdf);
+            QSet<QString> appliedKeys;
+            for (const HeadingLevelRemediation &heading : request.headingLevels) {
+                RemediationEntry entry;
+                entry.kind = QStringLiteral("heading-level");
+                entry.after = QStringLiteral("H%1").arg(heading.level);
+                const QString pageText = QString::number(heading.pageIndex + 1);
+                const QString key = mcidKey(heading.pageIndex, heading.mcid);
+                if (appliedKeys.contains(key)) {
+                    entry.detail = QStringLiteral(
+                        "Another heading proposal already targeted MCID %1 on page %2.")
+                                       .arg(heading.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                const std::vector<ElementOwner> found =
+                    ownersWithRole(owners.content, key, StructureRole::Heading);
+                const int count = static_cast<int>(found.size());
+                if (count == 0) {
+                    entry.detail = QStringLiteral(
+                        "No heading structure element owns MCID %1 on page %2; it was not guessed.")
+                                       .arg(heading.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+                if (count > 1) {
+                    entry.detail = QStringLiteral(
+                        "%1 heading elements own MCID %2 on page %3; the target is ambiguous.")
+                                       .arg(count)
+                                       .arg(heading.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                ElementOwner owner = found.front();
+                entry.before = owner.role;
+                if (structureHeadingLevel(owner.role) == heading.level) {
+                    entry.detail = QStringLiteral(
+                        "The heading on page %1 is already H%2.").arg(pageText).arg(heading.level);
+                    report.skipped.append(entry);
+                    continue;
+                }
+                owner.element.replaceKey(
+                    "/S", QPDFObjectHandle::newName("/H" + std::to_string(heading.level)));
+                entry.detail = QStringLiteral("Changed the heading on page %1 from %2 to H%3.")
+                                   .arg(pageText, entry.before)
+                                   .arg(heading.level);
+                report.applied.append(entry);
+                appliedKeys.insert(key);
+                appliedHeadings.append({heading.pageIndex, heading.mcid, heading.level});
+            }
+        }
+
+        if (!request.tableHeaders.isEmpty()) {
+            const StructureOwners owners = scanStructureOwners(pdf);
+            QSet<QString> handledKeys;
+            for (const TableHeaderRemediation &header : request.tableHeaders) {
+                const QString pageText = QString::number(header.pageIndex + 1);
+                const QString key = mcidKey(header.pageIndex, header.mcid);
+                if (handledKeys.contains(key)) {
+                    RemediationEntry entry;
+                    entry.kind = QStringLiteral("table-header");
+                    entry.detail = QStringLiteral(
+                        "Another table proposal already targeted MCID %1 on page %2.")
+                                       .arg(header.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+                handledKeys.insert(key);
+
+                std::vector<TableEntry> matches;
+                for (const TableEntry &table : owners.tables) {
+                    if (table.mcids.contains(key)) {
+                        matches.push_back(table);
+                    }
+                }
+                if (matches.size() != 1) {
+                    RemediationEntry entry;
+                    entry.kind = QStringLiteral("table-header");
+                    entry.detail = matches.empty()
+                        ? QStringLiteral(
+                              "No Table element contains MCID %1 on page %2; it was not guessed.")
+                              .arg(header.mcid)
+                              .arg(pageText)
+                        : QStringLiteral(
+                              "%1 Table elements contain MCID %2 on page %3; the target is ambiguous.")
+                              .arg(matches.size())
+                              .arg(header.mcid)
+                              .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                QPDFObjectHandle row = findFirstRow(matches.front().element, 0);
+                if (!row.isDictionary()) {
+                    RemediationEntry entry;
+                    entry.kind = QStringLiteral("table-header");
+                    entry.detail = QStringLiteral(
+                        "The Table containing MCID %1 on page %2 has no first row.")
+                                       .arg(header.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                const std::vector<QPDFObjectHandle> cells = rowCells(row);
+                QVector<int> marked;
+                for (int column : header.headerColumns) {
+                    if (column < 0 || column >= static_cast<int>(cells.size())) {
+                        RemediationEntry entry;
+                        entry.kind = QStringLiteral("table-header");
+                        entry.after = QString::number(column);
+                        entry.detail = QStringLiteral(
+                            "Column %1 has no matching cell in the first row on page %2.")
+                                           .arg(column)
+                                           .arg(pageText);
+                        report.skipped.append(entry);
+                        continue;
+                    }
+                    QPDFObjectHandle cell = cells[static_cast<size_t>(column)];
+                    cell.replaceKey("/S", QPDFObjectHandle::newName("/TH"));
+                    cell.replaceKey("/Scope", QPDFObjectHandle::newName("/Column"));
+                    marked.append(column);
+                }
+                if (marked.isEmpty()) {
+                    continue;
+                }
+
+                RemediationEntry entry;
+                entry.kind = QStringLiteral("table-header");
+                entry.before = QStringLiteral("TD");
+                entry.after = QStringLiteral("TH /Scope Column");
+                QStringList columns;
+                for (int column : std::as_const(marked)) {
+                    columns.append(QString::number(column));
+                }
+                entry.detail = QStringLiteral(
+                    "Marked first-row columns %1 as header cells on page %2.")
+                                   .arg(columns.join(QLatin1String(", ")), pageText);
+                report.applied.append(entry);
+                appliedTableHeaders.append({header.pageIndex, header.mcid, marked});
+            }
+        }
+
+        if (!request.linkDescriptions.isEmpty()) {
+            const StructureOwners owners = scanStructureOwners(pdf);
+            QSet<QString> appliedKeys;
+            for (const LinkDescriptionRemediation &link : request.linkDescriptions) {
+                RemediationEntry entry;
+                entry.kind = QStringLiteral("link-description");
+                entry.after = link.description;
+                const QString pageText = QString::number(link.pageIndex + 1);
+                const QString key = mcidKey(link.pageIndex, link.mcid);
+                if (appliedKeys.contains(key)) {
+                    entry.detail = QStringLiteral(
+                        "Another link proposal already targeted MCID %1 on page %2.")
+                                       .arg(link.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                const std::vector<ElementOwner> found =
+                    ownersWithRole(owners.content, key, StructureRole::Link);
+                const int count = static_cast<int>(found.size());
+                if (count == 0) {
+                    entry.detail = QStringLiteral(
+                        "No Link element owns MCID %1 on page %2; it was not guessed.")
+                                       .arg(link.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+                if (count > 1) {
+                    entry.detail = QStringLiteral(
+                        "%1 Link elements own MCID %2 on page %3; the target is ambiguous.")
+                                       .arg(count)
+                                       .arg(link.mcid)
+                                       .arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+
+                ElementOwner owner = found.front();
+                entry.before = owner.altText;
+                if (owner.altText == link.description) {
+                    entry.detail = QStringLiteral(
+                        "The link on page %1 already has that description.").arg(pageText);
+                    report.skipped.append(entry);
+                    continue;
+                }
+                owner.element.replaceKey(
+                    "/Alt", QPDFObjectHandle::newUnicodeString(link.description.toStdString()));
+                entry.detail = QStringLiteral("Set /Alt on the Link for MCID %1 on page %2.")
+                                   .arg(link.mcid)
+                                   .arg(pageText);
+                report.applied.append(entry);
+                appliedKeys.insert(key);
+                appliedLinkDescriptions.append({link.pageIndex, link.mcid, link.description});
             }
         }
 
@@ -1039,13 +1398,15 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                                           .arg(readBack);
             }
         }
-        if (!appliedFigureTargets.isEmpty()) {
-            const OwnerMap outputOwners = scanFigureOwners(reopened);
+        if (!appliedFigureTargets.isEmpty() || !appliedHeadings.isEmpty()
+            || !appliedTableHeaders.isEmpty() || !appliedLinkDescriptions.isEmpty()) {
+            const StructureOwners outputOwners = scanStructureOwners(reopened);
             for (int index = 0; index < appliedFigureTargets.size(); ++index) {
                 const auto &[page, mcid] = appliedFigureTargets.at(index);
-                const auto found = outputOwners.constFind(mcidKey(page, mcid));
-                const bool matches = found != outputOwners.constEnd()
-                    && found->size() == 1 && found->front().altText == appliedFigureTexts.at(index);
+                const std::vector<ElementOwner> found = ownersWithRole(
+                    outputOwners.content, mcidKey(page, mcid), StructureRole::Figure);
+                const bool matches = found.size() == 1
+                    && found.front().altText == appliedFigureTexts.at(index);
                 if (matches) {
                     ++report.altTextsReadBack;
                 } else {
@@ -1053,6 +1414,71 @@ Result<PdfRemediationReport> PdfRemediationWriter::write(const PdfRemediationReq
                         "The alternate text for MCID %1 on page %2 could not be read back.")
                                               .arg(mcid)
                                               .arg(page + 1);
+                }
+            }
+            for (const AppliedHeading &heading : std::as_const(appliedHeadings)) {
+                const std::vector<ElementOwner> found = ownersWithRole(
+                    outputOwners.content, mcidKey(heading.pageIndex, heading.mcid),
+                    StructureRole::Heading);
+                const bool matches = found.size() == 1
+                    && structureHeadingLevel(found.front().role) == heading.level;
+                if (matches) {
+                    ++report.headingLevelsReadBack;
+                } else {
+                    validationProblems << QStringLiteral(
+                        "The heading level for MCID %1 on page %2 could not be read back.")
+                                              .arg(heading.mcid)
+                                              .arg(heading.pageIndex + 1);
+                }
+            }
+            for (const AppliedTableHeader &header : std::as_const(appliedTableHeaders)) {
+                const QString key = mcidKey(header.pageIndex, header.mcid);
+                std::vector<TableEntry> matches;
+                for (const TableEntry &table : outputOwners.tables) {
+                    if (table.mcids.contains(key)) {
+                        matches.push_back(table);
+                    }
+                }
+                bool ok = matches.size() == 1;
+                if (ok) {
+                    QPDFObjectHandle row = findFirstRow(matches.front().element, 0);
+                    const std::vector<QPDFObjectHandle> cells =
+                        row.isDictionary() ? rowCells(row) : std::vector<QPDFObjectHandle>{};
+                    for (int column : header.columns) {
+                        if (column < 0 || column >= static_cast<int>(cells.size())) {
+                            ok = false;
+                            break;
+                        }
+                        QPDFObjectHandle cell = cells[static_cast<size_t>(column)];
+                        if (objectText(cell.getKey("/S")) != QStringLiteral("TH")
+                            || objectText(cell.getKey("/Scope")) != QStringLiteral("Column")) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if (ok) {
+                    ++report.tableHeadersReadBack;
+                } else {
+                    validationProblems << QStringLiteral(
+                        "The table headers for MCID %1 on page %2 could not be read back.")
+                                              .arg(header.mcid)
+                                              .arg(header.pageIndex + 1);
+                }
+            }
+            for (const AppliedLinkDescription &link : std::as_const(appliedLinkDescriptions)) {
+                const std::vector<ElementOwner> found = ownersWithRole(
+                    outputOwners.content, mcidKey(link.pageIndex, link.mcid),
+                    StructureRole::Link);
+                const bool matches = found.size() == 1
+                    && found.front().altText == link.description;
+                if (matches) {
+                    ++report.linkDescriptionsReadBack;
+                } else {
+                    validationProblems << QStringLiteral(
+                        "The link description for MCID %1 on page %2 could not be read back.")
+                                              .arg(link.mcid)
+                                              .arg(link.pageIndex + 1);
                 }
             }
         }

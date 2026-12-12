@@ -389,6 +389,8 @@ TEST(PdfRemediationWriter, AppliesUnambiguousAltTextAndSkipsAmbiguousTargets)
     const QString output = directory.filePath(QStringLiteral("output.pdf"));
     ASSERT_TRUE(writeTestPdf(plain));
     ASSERT_TRUE(tagFixture(plain, input));
+    const QByteArray inputHash = fileHash(input);
+    ASSERT_FALSE(inputHash.isEmpty());
 
     PdfRemediationRequest request;
     request.inputPath = input;
@@ -447,6 +449,9 @@ TEST(PdfRemediationWriter, AppliesUnambiguousAltTextAndSkipsAmbiguousTargets)
     for (const QString &alt : mcid9) {
         EXPECT_TRUE(alt.isEmpty());
     }
+
+    // The input is never modified.
+    EXPECT_EQ(fileHash(input), inputHash);
 }
 
 TEST(PdfRemediationWriter, RejectsInvalidOutputPaths)
@@ -732,6 +737,283 @@ TEST(PdfRemediationWriter, RefusesSignedReadingOrderUnlessAllowed)
     EXPECT_TRUE(allowed->signaturePresent);
     EXPECT_TRUE(allowed->signatureInvalidated);
     EXPECT_TRUE(QFile::exists(allowedOutput));
+}
+
+/// A structure tree with one heading, one figure, one two-cell table, one link,
+/// and duplicated heading/link elements, so each remediation kind has both an
+/// unambiguous and an ambiguous target.
+bool tagSemanticFixture(const QString &input, const QString &output)
+{
+    QPDF pdf;
+    openFile(pdf, input);
+    QPDFPageDocumentHelper helper(pdf);
+    auto pages = helper.getAllPages();
+    if (pages.empty()) {
+        return false;
+    }
+    QPDFObjectHandle page = pages.front().getObjectHandle();
+    QPDFObjectHandle root = pdf.getRoot();
+
+    QPDFObjectHandle markInfo = QPDFObjectHandle::newDictionary();
+    markInfo.replaceKey("/Marked", QPDFObjectHandle::newBool(true));
+    root.replaceKey("/MarkInfo", markInfo);
+
+    auto element = [&](const char *role, int mcid) {
+        QPDFObjectHandle dict = QPDFObjectHandle::newDictionary();
+        dict.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+        dict.replaceKey("/S", QPDFObjectHandle::newName(role));
+        dict.replaceKey("/Pg", page);
+        dict.replaceKey("/K", QPDFObjectHandle::newInteger(mcid));
+        return dict;
+    };
+
+    QPDFObjectHandle heading = element("/H2", 1);
+    QPDFObjectHandle figure = element("/Figure", 6);
+    QPDFObjectHandle link = element("/Link", 4);
+    QPDFObjectHandle duplicateLinkA = element("/Link", 7);
+    QPDFObjectHandle duplicateLinkB = element("/Link", 7);
+    QPDFObjectHandle ambiguousHeadingA = element("/H1", 5);
+    QPDFObjectHandle ambiguousHeadingB = element("/H1", 5);
+
+    QPDFObjectHandle cellA = element("/TD", 2);
+    QPDFObjectHandle cellB = element("/TD", 3);
+    QPDFObjectHandle row = QPDFObjectHandle::newDictionary();
+    row.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+    row.replaceKey("/S", QPDFObjectHandle::newName("/TR"));
+    row.replaceKey("/K", arrayOf({cellA, cellB}));
+    QPDFObjectHandle table = QPDFObjectHandle::newDictionary();
+    table.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+    table.replaceKey("/S", QPDFObjectHandle::newName("/Table"));
+    table.replaceKey("/K", arrayOf({row}));
+
+    QPDFObjectHandle document = QPDFObjectHandle::newDictionary();
+    document.replaceKey("/Type", QPDFObjectHandle::newName("/StructElem"));
+    document.replaceKey("/S", QPDFObjectHandle::newName("/Document"));
+    document.replaceKey("/Pg", page);
+    document.replaceKey("/K", arrayOf({heading, figure, table, link,
+                                       duplicateLinkA, duplicateLinkB,
+                                       ambiguousHeadingA, ambiguousHeadingB}));
+
+    QPDFObjectHandle structRoot = QPDFObjectHandle::newDictionary();
+    structRoot.replaceKey("/Type", QPDFObjectHandle::newName("/StructTreeRoot"));
+    structRoot.replaceKey("/K", pdf.makeIndirectObject(document));
+    root.replaceKey("/StructTreeRoot", pdf.makeIndirectObject(structRoot));
+
+    QPDFWriter writer(pdf, output.toStdString().c_str());
+    writer.write();
+    return true;
+}
+
+QString pdfName(QPDFObjectHandle object)
+{
+    if (!object.isName()) {
+        return {};
+    }
+    QString name = QString::fromStdString(object.getName());
+    if (name.startsWith(QLatin1Char('/'))) {
+        name.remove(0, 1);
+    }
+    return name;
+}
+
+struct ElementView
+{
+    QString role;
+    QString alt;
+    QString scope;
+};
+
+void collectElementViews(QPDFObjectHandle node, int mcid, std::vector<ElementView> &views)
+{
+    if (!node.isDictionary()) {
+        return;
+    }
+
+    QVector<int> direct;
+    std::vector<QPDFObjectHandle> children;
+    QPDFObjectHandle kids = node.getKey("/K");
+    auto handle = [&](QPDFObjectHandle kid) {
+        if (kid.isInteger()) {
+            direct.append(static_cast<int>(kid.getIntValue()));
+        } else if (kid.isDictionary() && kid.getKey("/Type").isName()
+                   && kid.getKey("/Type").getName() == "/MCR"
+                   && kid.getKey("/MCID").isInteger()) {
+            direct.append(static_cast<int>(kid.getKey("/MCID").getIntValue()));
+        } else if (kid.isDictionary()) {
+            children.push_back(kid);
+        }
+    };
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            handle(kids.getArrayItem(index));
+        }
+    } else if (kids.isInteger() || kids.isDictionary()) {
+        handle(kids);
+    }
+
+    if (direct.contains(mcid)) {
+        views.push_back(ElementView{pdfName(node.getKey("/S")), pdfString(node.getKey("/Alt")),
+                                    pdfName(node.getKey("/Scope"))});
+    }
+    for (QPDFObjectHandle child : children) {
+        collectElementViews(child, mcid, views);
+    }
+}
+
+std::vector<ElementView> elementViews(const QString &path, int mcid)
+{
+    QPDF pdf;
+    openFile(pdf, path);
+    std::vector<ElementView> views;
+    QPDFObjectHandle structRoot = pdf.getRoot().getKey("/StructTreeRoot");
+    if (!structRoot.isDictionary()) {
+        return views;
+    }
+    QPDFObjectHandle kids = structRoot.getKey("/K");
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            collectElementViews(kids.getArrayItem(index), mcid, views);
+        }
+    } else {
+        collectElementViews(kids, mcid, views);
+    }
+    return views;
+}
+
+TEST(PdfRemediationWriter, CorrectsUnambiguousHeadingAndSkipsAmbiguousOne)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString input = directory.filePath(QStringLiteral("input.pdf"));
+    const QString output = directory.filePath(QStringLiteral("output.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(tagSemanticFixture(plain, input));
+
+    const QByteArray inputHash = fileHash(input);
+    ASSERT_FALSE(inputHash.isEmpty());
+
+    PdfRemediationRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    averunie::HeadingLevelRemediation heading;
+    heading.pageIndex = 0;
+    heading.mcid = 1;
+    heading.level = 3;
+    request.headingLevels.append(heading);
+    averunie::HeadingLevelRemediation ambiguous;
+    ambiguous.pageIndex = 0;
+    ambiguous.mcid = 5;
+    ambiguous.level = 2;
+    request.headingLevels.append(ambiguous);
+    ASSERT_TRUE(request.validate());
+
+    const auto result = PdfRemediationWriter::write(request);
+    ASSERT_TRUE(result) << (result ? "" : result.error().toString().toStdString());
+    EXPECT_EQ(result->headingLevelsReadBack, 1);
+    ASSERT_EQ(result->skippedCount(), 1);
+    EXPECT_TRUE(result->skipped.front().detail.contains(QStringLiteral("ambiguous")));
+
+    const std::vector<ElementView> corrected = elementViews(output, 1);
+    ASSERT_EQ(corrected.size(), 1u);
+    EXPECT_EQ(corrected.front().role, QStringLiteral("H3"));
+
+    const std::vector<ElementView> untouched = elementViews(output, 5);
+    ASSERT_EQ(untouched.size(), 2u);
+    for (const ElementView &view : untouched) {
+        EXPECT_EQ(view.role, QStringLiteral("H1"));
+    }
+
+    EXPECT_EQ(fileHash(input), inputHash);
+}
+
+TEST(PdfRemediationWriter, MarksMappedTableHeadersAndSkipsUnmappedColumns)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString input = directory.filePath(QStringLiteral("input.pdf"));
+    const QString output = directory.filePath(QStringLiteral("output.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(tagSemanticFixture(plain, input));
+
+    const QByteArray inputHash = fileHash(input);
+    ASSERT_FALSE(inputHash.isEmpty());
+
+    PdfRemediationRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    averunie::TableHeaderRemediation header;
+    header.pageIndex = 0;
+    header.mcid = 2;
+    header.headerColumns = {0, 1, 9};
+    request.tableHeaders.append(header);
+    ASSERT_TRUE(request.validate());
+
+    const auto result = PdfRemediationWriter::write(request);
+    ASSERT_TRUE(result) << (result ? "" : result.error().toString().toStdString());
+    EXPECT_EQ(result->tableHeadersReadBack, 1);
+    ASSERT_EQ(result->skippedCount(), 1);
+    EXPECT_TRUE(result->skipped.front().detail.contains(QStringLiteral("Column 9")));
+
+    const std::vector<ElementView> first = elementViews(output, 2);
+    ASSERT_EQ(first.size(), 1u);
+    EXPECT_EQ(first.front().role, QStringLiteral("TH"));
+    EXPECT_EQ(first.front().scope, QStringLiteral("Column"));
+
+    const std::vector<ElementView> second = elementViews(output, 3);
+    ASSERT_EQ(second.size(), 1u);
+    EXPECT_EQ(second.front().role, QStringLiteral("TH"));
+    EXPECT_EQ(second.front().scope, QStringLiteral("Column"));
+
+    EXPECT_EQ(fileHash(input), inputHash);
+}
+
+TEST(PdfRemediationWriter, SetsUnambiguousLinkDescriptionAndSkipsAmbiguousOne)
+{
+    QTemporaryDir directory;
+    ASSERT_TRUE(directory.isValid());
+    const QString plain = directory.filePath(QStringLiteral("plain.pdf"));
+    const QString input = directory.filePath(QStringLiteral("input.pdf"));
+    const QString output = directory.filePath(QStringLiteral("output.pdf"));
+    ASSERT_TRUE(writeTestPdf(plain));
+    ASSERT_TRUE(tagSemanticFixture(plain, input));
+
+    const QByteArray inputHash = fileHash(input);
+    ASSERT_FALSE(inputHash.isEmpty());
+
+    PdfRemediationRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    averunie::LinkDescriptionRemediation link;
+    link.pageIndex = 0;
+    link.mcid = 4;
+    link.description = QStringLiteral("Open the annual report");
+    request.linkDescriptions.append(link);
+    averunie::LinkDescriptionRemediation ambiguous;
+    ambiguous.pageIndex = 0;
+    ambiguous.mcid = 7;
+    ambiguous.description = QStringLiteral("Ambiguous target");
+    request.linkDescriptions.append(ambiguous);
+    ASSERT_TRUE(request.validate());
+
+    const auto result = PdfRemediationWriter::write(request);
+    ASSERT_TRUE(result) << (result ? "" : result.error().toString().toStdString());
+    EXPECT_EQ(result->linkDescriptionsReadBack, 1);
+    ASSERT_EQ(result->skippedCount(), 1);
+    EXPECT_TRUE(result->skipped.front().detail.contains(QStringLiteral("ambiguous")));
+
+    const std::vector<ElementView> described = elementViews(output, 4);
+    ASSERT_EQ(described.size(), 1u);
+    EXPECT_EQ(described.front().alt, QStringLiteral("Open the annual report"));
+
+    const std::vector<ElementView> untouched = elementViews(output, 7);
+    ASSERT_EQ(untouched.size(), 2u);
+    for (const ElementView &view : untouched) {
+        EXPECT_TRUE(view.alt.isEmpty());
+    }
+
+    EXPECT_EQ(fileHash(input), inputHash);
 }
 
 #endif // AVERUNIE_HAVE_QPDF

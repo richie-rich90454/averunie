@@ -24,6 +24,50 @@ struct FigureAltTextRemediation
     QString altText;
 };
 
+/// One heading-level correction.
+///
+/// The heading structure element is addressed by page and MCID, the same way a
+/// figure is. The writer only rewrites an element whose /S is a heading and
+/// that owns the MCID unambiguously; anything else is skipped.
+struct HeadingLevelRemediation
+{
+    /// Zero-based page index.
+    int pageIndex = -1;
+    /// Marked-content identifier inside that page.
+    int mcid = -1;
+    /// The corrected heading level, 1 through 6.
+    int level = 0;
+};
+
+/// One table-header identification.
+///
+/// The table is addressed by page and the MCID of content inside it. The
+/// writer maps each column index to a cell of the table's first row; a column
+/// with no matching data cell is skipped rather than guessed.
+struct TableHeaderRemediation
+{
+    /// Zero-based page index.
+    int pageIndex = -1;
+    /// Marked-content identifier owned somewhere inside the table.
+    int mcid = -1;
+    /// Zero-based column indexes in the first row to mark as header cells.
+    QVector<int> headerColumns;
+};
+
+/// One link-description correction.
+///
+/// The link structure element is addressed by page and MCID. The writer sets
+/// /Alt only when exactly one Link element owns that content.
+struct LinkDescriptionRemediation
+{
+    /// Zero-based page index.
+    int pageIndex = -1;
+    /// Marked-content identifier inside that page.
+    int mcid = -1;
+    /// The descriptive text written to /Alt.
+    QString description;
+};
+
 /// One reading-order remediation for a page.
 ///
 /// The requested order is expressed in block ids, the same ids the document
@@ -62,6 +106,12 @@ struct PdfRemediationRequest
     bool setDisplayDocTitle = false;
     /// Figure descriptions to apply, each keyed by page and MCID.
     QVector<FigureAltTextRemediation> figureAltTexts;
+    /// Heading-level corrections, each keyed by page and MCID.
+    QVector<HeadingLevelRemediation> headingLevels;
+    /// Table-header markings, each keyed by page and an MCID inside the table.
+    QVector<TableHeaderRemediation> tableHeaders;
+    /// Link descriptions, each keyed by page and MCID.
+    QVector<LinkDescriptionRemediation> linkDescriptions;
     /// Reading-order changes, one per page.
     QVector<ReadingOrderRemediation> readingOrders;
     /// A signed document is refused unless this is set explicitly.
@@ -107,6 +157,12 @@ struct PdfRemediationReport
     bool titleReadBack = false;
     /// How many written figure descriptions were found again.
     int altTextsReadBack = 0;
+    /// How many written heading levels were found again.
+    int headingLevelsReadBack = 0;
+    /// How many written table header cells were found again.
+    int tableHeadersReadBack = 0;
+    /// How many written link descriptions were found again.
+    int linkDescriptionsReadBack = 0;
     /// How many written reading orders were found again.
     int readingOrdersReadBack = 0;
     QStringList notes;
@@ -126,6 +182,10 @@ struct PdfRemediationReport
 /// - Set ViewerPreferences /DisplayDocTitle.
 /// - Add /Alt text to a Figure structure element that is identified
 ///   unambiguously by page and MCID.
+/// - Rewrite a heading structure element's /S from H&lt;n&gt; to a validated level.
+/// - Mark first-row table cells as /TH with /Scope when the table's /TD cells
+///   map to the requested columns.
+/// - Set /Alt on a Link structure element identified by page and MCID.
 /// - Reorder an existing structure tree's /K arrays so a page's structure
 ///   order matches a requested block order. Only elements whose MCID mapping
 ///   is unambiguous and that share one /K array are reordered; the page
@@ -135,8 +195,8 @@ struct PdfRemediationReport
 /// - It does not create a structure tree, tag content, or invent MCIDs.
 /// - It does not verify that an MCID is really present in the page content
 ///   stream; it matches the structure tree only.
-/// - It does not correct heading order, table headers, link descriptions, or
-///   contrast. Those need human judgment and are not written here.
+/// - It does not restructure the document, insert missing headings or table
+///   cells, or change contrast. It only corrects values that already exist.
 /// - It does not claim PDF/UA conformance.
 ///
 /// Every write goes to a separate output path; the input is never modified.
