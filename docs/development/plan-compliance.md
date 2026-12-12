@@ -495,3 +495,30 @@ that can be done on this machine; none requires the environment-limited assets.
     absent).
 13. **License automation.** Pin ONNX Runtime in `licenses/dependencies.json` and
     add a CI step that rejects unapproved dependencies.
+
+### Linux build and test verification (December 12, 2026)
+
+The project was configured and built under WSL Ubuntu 24.04 with GCC 13 and
+Qt 6.12.1 (Linux gcc_64 plus the Qt PDF extension, installed project-locally in
+`.deps/linux/Qt`):
+
+```
+[374/374] Linking CXX executable tests/gui/averunie_gui_signatures_panel_test
+```
+
+`ctest` then reported:
+
+```
+100% tests passed, 0 tests failed out of 61
+Total Test time (real) =  71.92 sec
+```
+
+Four real portability defects were found and fixed by this build: the
+Windows-only zlib library name, GCC-incompatible braced default arguments in
+SearchablePdfWriter, LayoutAnalysis, and BatchOperationProcessor, and
+QT_NO_CAST_FROM_ASCII being enforced only on non-MSVC builds. The Windows
+vcpkg dependency tree is now excluded on non-Windows hosts.
+
+qpdf, Tesseract, and ONNX Runtime were not built for Linux in this run, so the
+Linux suite exercises the honest "engine unavailable" paths for those
+features. macOS remains unverified on this machine.
