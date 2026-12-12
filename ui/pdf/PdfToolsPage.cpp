@@ -1,5 +1,6 @@
 #include "PdfToolsPage.h"
 
+#include "PdfComparisonDialog.h"
 #include "PagePreviewDialog.h"
 
 #include "pdf/attachments/PageLabels.h"
@@ -295,6 +296,7 @@ PdfToolsPage::PdfToolsPage(QWidget *parent) : QWidget(parent)
     updateCompressionControls();
     updateMetadataControls();
     updateSecurityControls();
+    updateComparisonControls();
     showText(QStringLiteral("Choose a PDF tool, set its options, and run it. Every operation writes a new file; the input is never overwritten."));
 }
 
@@ -516,7 +518,14 @@ QWidget *PdfToolsPage::buildOperationsTab()
     layout->addWidget(m_operationAvailability);
 
     m_runOperation = new QPushButton(QStringLiteral("Run operation"), tab);
-    layout->addWidget(m_runOperation, 0, Qt::AlignRight);
+    m_compareOperation = new QPushButton(QStringLiteral("Compare before and after"), tab);
+    m_compareOperation->setAccessibleName(
+        QStringLiteral("Compare the input and output of the last operation"));
+    auto *operationActions = new QHBoxLayout();
+    operationActions->addWidget(m_compareOperation);
+    operationActions->addStretch(1);
+    operationActions->addWidget(m_runOperation);
+    layout->addLayout(operationActions);
 
     m_preservationBox = new QGroupBox(QStringLiteral("Preservation report"), tab);
     auto *preservationLayout = new QVBoxLayout(m_preservationBox);
@@ -553,6 +562,9 @@ QWidget *PdfToolsPage::buildOperationsTab()
     connect(m_browseOutput, &QPushButton::clicked, this, &PdfToolsPage::browseOperationOutput);
     connect(m_operationCombo, &QComboBox::currentIndexChanged, this, &PdfToolsPage::updateOperationControls);
     connect(m_runOperation, &QPushButton::clicked, this, &PdfToolsPage::runPageOperation);
+    connect(m_compareOperation, &QPushButton::clicked, this, [this] {
+        openComparison(m_compareOperationInput, m_compareOperationOutput, QString());
+    });
     connect(m_pageLabelPrefix, &QLineEdit::textChanged, this, &PdfToolsPage::refreshPageLabelPreview);
     connect(m_pageLabelStyle, &QComboBox::currentIndexChanged, this, &PdfToolsPage::refreshPageLabelPreview);
     connect(m_pageLabelStartNumber, &QSpinBox::valueChanged, this, &PdfToolsPage::refreshPageLabelPreview);
@@ -720,7 +732,14 @@ QWidget *PdfToolsPage::buildCompressionTab()
     layout->addWidget(m_compressionAvailability);
 
     m_runCompression = new QPushButton(QStringLiteral("Compress"), tab);
-    layout->addWidget(m_runCompression, 0, Qt::AlignRight);
+    m_compareCompression = new QPushButton(QStringLiteral("Compare before and after"), tab);
+    m_compareCompression->setAccessibleName(
+        QStringLiteral("Compare the compressed output with the input"));
+    auto *compressionActions = new QHBoxLayout();
+    compressionActions->addWidget(m_compareCompression);
+    compressionActions->addStretch(1);
+    compressionActions->addWidget(m_runCompression);
+    layout->addLayout(compressionActions);
     layout->addStretch(1);
 
     connect(inputBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseCompressionInput);
@@ -728,6 +747,10 @@ QWidget *PdfToolsPage::buildCompressionTab()
     connect(ghostscriptBrowse, &QPushButton::clicked, this, &PdfToolsPage::browseGhostscript);
     connect(m_presetCombo, &QComboBox::currentIndexChanged, this, &PdfToolsPage::updateCompressionControls);
     connect(m_runCompression, &QPushButton::clicked, this, &PdfToolsPage::runCompression);
+    connect(m_compareCompression, &QPushButton::clicked, this, [this] {
+        openComparison(m_compareCompressionInput, m_compareCompressionOutput,
+                       m_compareCompressionPreset);
+    });
     connect(m_compressInput, &QLineEdit::textChanged, this, &PdfToolsPage::updateSizeLabel);
     for (QSpinBox *spin : {m_jpegQuality, m_colorDpi, m_grayDpi, m_monoDpi, m_flateLevel}) {
         connect(spin, &QSpinBox::valueChanged, this, &PdfToolsPage::updateCompressionControls);
@@ -1451,6 +1474,49 @@ void PdfToolsPage::updateSizeLabel()
     } else {
         m_sizeLabel->setText(QStringLiteral("Input size: unknown"));
     }
+}
+
+void PdfToolsPage::updateComparisonControls()
+{
+    const bool qtPdfAvailable = PdfValidator::isQtPdfAvailable();
+    const bool operationReady = QFileInfo(m_compareOperationInput).isFile()
+                                && QFileInfo(m_compareOperationOutput).isFile();
+    const bool compressionReady = QFileInfo(m_compareCompressionInput).isFile()
+                                  && QFileInfo(m_compareCompressionOutput).isFile();
+
+    m_compareOperation->setEnabled(qtPdfAvailable && operationReady && !m_busy);
+    m_compareCompression->setEnabled(qtPdfAvailable && compressionReady && !m_busy);
+
+    const QString unavailable = qtPdfAvailable
+        ? QStringLiteral("Available after an operation that produced an output PDF.")
+        : QStringLiteral("Comparison needs Qt PDF, which is not available in this build.");
+    m_compareOperation->setToolTip(operationReady ? QString() : unavailable);
+    m_compareCompression->setToolTip(
+        compressionReady
+            ? QString()
+            : (qtPdfAvailable
+                   ? QStringLiteral("Available after a successful compression that produced an output file.")
+                   : unavailable));
+}
+
+void PdfToolsPage::openComparison(const QString &input, const QString &output,
+                                  const QString &presetLabel)
+{
+    if (!PdfValidator::isQtPdfAvailable()) {
+        showText(QStringLiteral("Comparison needs Qt PDF, which is not available in this build."));
+        return;
+    }
+    if (input.isEmpty() || output.isEmpty() || !QFileInfo(input).isFile()
+        || !QFileInfo(output).isFile()) {
+        showText(QStringLiteral("Comparison needs an existing input and output PDF."));
+        return;
+    }
+    PdfComparisonRequest request;
+    request.inputPath = input;
+    request.outputPath = output;
+    request.presetLabel = presetLabel;
+    PdfComparisonDialog dialog(request, this);
+    dialog.exec();
 }
 
 void PdfToolsPage::runPageOperation()
@@ -2358,6 +2424,7 @@ void PdfToolsPage::setBusy(bool busy)
     updateCompressionControls();
     updateMetadataControls();
     updateSecurityControls();
+    updateComparisonControls();
 }
 
 void PdfToolsPage::finishOperation(const Result<QStringList> &result)
@@ -2389,6 +2456,16 @@ void PdfToolsPage::finishOperation(const Result<QStringList> &result)
     }
     showText(lines.join(QLatin1Char('\n')));
     showPreservationReports(reports);
+
+    const QStringList inputs = selectedInputs();
+    if (inputs.size() == 1 && result->size() == 1 && QFileInfo(result->first()).isFile()) {
+        m_compareOperationInput = inputs.first();
+        m_compareOperationOutput = result->first();
+    } else {
+        m_compareOperationInput.clear();
+        m_compareOperationOutput.clear();
+    }
+    updateComparisonControls();
 }
 
 void PdfToolsPage::showPreservationReports(const QVector<OperationPreservation> &reports)
@@ -2473,6 +2550,11 @@ void PdfToolsPage::finishCompression(const Result<CompressionReport> &result)
     const CompressionReport &report = *result;
     m_sizeLabel->setText(report.sizeSummary());
     showText(report.toPlainText() + QLatin1Char('\n') + linearizationSummary(report.outputPath));
+    m_compareCompressionInput = report.inputPath;
+    m_compareCompressionOutput = report.outputPath;
+    m_compareCompressionPreset = QStringLiteral("Preset: %1")
+                                     .arg(compressionPresetName(currentCompressionSettings().preset));
+    updateComparisonControls();
 }
 
 void PdfToolsPage::finishMetadataInspection(const Result<PdfMetadataInspection> &result,
@@ -2689,3 +2771,4 @@ CompressionSettings PdfToolsPage::currentCompressionSettings() const
 }
 
 } // namespace averunie
+

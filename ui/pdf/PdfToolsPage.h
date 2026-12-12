@@ -75,6 +75,9 @@ private:
     void updateSecurityControls();
     void updatePageLabelControls();
     void updateSizeLabel();
+    void updateComparisonControls();
+    void openComparison(const QString &input, const QString &output,
+                        const QString &presetLabel);
 
     void runPageOperation();
     void runCompression();
@@ -135,6 +138,9 @@ private:
     QDoubleSpinBox *m_cropRight = nullptr;
     QDoubleSpinBox *m_cropBottom = nullptr;
     QPushButton *m_runOperation = nullptr;
+    QPushButton *m_compareOperation = nullptr;
+    QString m_compareOperationInput;
+    QString m_compareOperationOutput;
 
     // Preservation report
     QGroupBox *m_preservationBox = nullptr;
@@ -185,6 +191,10 @@ private:
     QLabel *m_compressionAvailability = nullptr;
     QLabel *m_sizeLabel = nullptr;
     QPushButton *m_runCompression = nullptr;
+    QPushButton *m_compareCompression = nullptr;
+    QString m_compareCompressionInput;
+    QString m_compareCompressionOutput;
+    QString m_compareCompressionPreset;
 
     // Metadata
     QLineEdit *m_metadataInput = nullptr;

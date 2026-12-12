@@ -12,6 +12,7 @@ add_library(averunie_ui STATIC
     ocr/OcrPage.cpp
     pdf/PdfToolsPage.cpp
     pdf/PagePreviewDialog.cpp
+    pdf/PdfComparisonDialog.cpp
     batch/BatchPage.cpp
     components/BookmarkPanel.cpp
     components/OutlinePanel.cpp
