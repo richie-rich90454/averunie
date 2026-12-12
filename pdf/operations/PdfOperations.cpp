@@ -16,6 +16,7 @@
 #include "pdf/attachments/PageLabels.h"
 
 #ifdef AVERUNIE_HAVE_QPDF
+#include <qpdf/Buffer.hh>
 #include <qpdf/QPDF.hh>
 #include <qpdf/QPDFObjectHandle.hh>
 #include <qpdf/QPDFOutlineDocumentHelper.hh>
@@ -387,6 +388,242 @@ QString documentTitle(QPDF &pdf, const QString &path)
     return QFileInfo(path).fileName();
 }
 
+/// A string or name object as trimmed text. /Lang is a text string in practice
+/// but the name form is tolerated.
+QString textValue(QPDFObjectHandle object)
+{
+    if (object.isString()) {
+        return pdfText(object);
+    }
+    if (object.isName()) {
+        QString name = QString::fromStdString(object.getName());
+        if (name.startsWith(QLatin1Char('/'))) {
+            name.remove(0, 1);
+        }
+        return name;
+    }
+    return {};
+}
+
+PdfInfoMetadata readInfoDictionary(QPDF &pdf)
+{
+    PdfInfoMetadata metadata;
+    const QPDFObjectHandle info = pdf.getTrailer().getKey("/Info");
+    if (!info.isDictionary()) {
+        return metadata;
+    }
+    metadata.title = pdfText(info.getKey("/Title"));
+    metadata.author = pdfText(info.getKey("/Author"));
+    metadata.subject = pdfText(info.getKey("/Subject"));
+    metadata.keywords = pdfText(info.getKey("/Keywords"));
+    metadata.creator = pdfText(info.getKey("/Creator"));
+    metadata.producer = pdfText(info.getKey("/Producer"));
+    metadata.creationDate = pdfText(info.getKey("/CreationDate"));
+    metadata.modificationDate = pdfText(info.getKey("/ModDate"));
+    return metadata;
+}
+
+QByteArray xmpData(QPDF &pdf)
+{
+    QPDFObjectHandle metadata = pdf.getRoot().getKey("/Metadata");
+    if (!metadata.isStream()) {
+        return {};
+    }
+    const std::shared_ptr<Buffer> data = metadata.getStreamData(qpdf_dl_all);
+    if (!data) {
+        return {};
+    }
+    return QByteArray(reinterpret_cast<const char *>(data->getBuffer()),
+                      static_cast<qsizetype>(data->getSize()));
+}
+
+/// Joins the comma/semicolon-separated values in input order, dropping repeats.
+QString joinUniqueValues(const QStringList &values)
+{
+    QStringList unique;
+    for (const QString &raw : values) {
+        QString normalized = raw;
+        normalized.replace(QLatin1Char(';'), QLatin1Char(','));
+        const QStringList parts = normalized.split(QLatin1Char(','), Qt::SkipEmptyParts);
+        for (const QString &part : parts) {
+            const QString value = part.trimmed();
+            if (!value.isEmpty() && !unique.contains(value)) {
+                unique.append(value);
+            }
+        }
+    }
+    return unique.join(QStringLiteral(", "));
+}
+
+struct EmbeddedFile
+{
+    QString name;
+    QPDFObjectHandle fileSpec;
+};
+
+void collectEmbeddedFiles(QPDFObjectHandle node, int depth, std::vector<EmbeddedFile> &files)
+{
+    constexpr int kMaxNameTreeDepth = 64;
+    if (depth > kMaxNameTreeDepth || !node.isDictionary()) {
+        return;
+    }
+    const QPDFObjectHandle names = node.getKey("/Names");
+    if (names.isArray()) {
+        for (int index = 0; index + 1 < names.getArrayNItems(); index += 2) {
+            const QPDFObjectHandle fileSpec = names.getArrayItem(index + 1);
+            if (!fileSpec.isDictionary()) {
+                continue;
+            }
+            QString name = pdfText(fileSpec.getKey("/UF"));
+            if (name.isEmpty()) {
+                name = pdfText(fileSpec.getKey("/F"));
+            }
+            if (name.isEmpty()) {
+                name = pdfText(names.getArrayItem(index));
+            }
+            files.push_back(EmbeddedFile{name, fileSpec});
+        }
+    }
+    const QPDFObjectHandle kids = node.getKey("/Kids");
+    if (kids.isArray()) {
+        for (int index = 0; index < kids.getArrayNItems(); ++index) {
+            collectEmbeddedFiles(kids.getArrayItem(index), depth + 1, files);
+        }
+    }
+}
+
+std::vector<EmbeddedFile> embeddedFiles(QPDF &pdf)
+{
+    std::vector<EmbeddedFile> files;
+    const QPDFObjectHandle names = pdf.getRoot().getKey("/Names");
+    if (names.isDictionary()) {
+        collectEmbeddedFiles(names.getKey("/EmbeddedFiles"), 0, files);
+    }
+    return files;
+}
+
+QStringList embeddedFileNames(QPDF &pdf)
+{
+    QStringList names;
+    for (const EmbeddedFile &file : embeddedFiles(pdf)) {
+        names << file.name;
+    }
+    return names;
+}
+
+/// Appends " (2)", " (3)" before the extension until the name is unused.
+QString uniqueAttachmentName(const QString &name, QSet<QString> &used)
+{
+    QString baseName = name;
+    QString suffix;
+    const qsizetype dot = name.lastIndexOf(QLatin1Char('.'));
+    if (dot > 0) {
+        baseName = name.left(dot);
+        suffix = name.mid(dot);
+    }
+    QString candidate = name;
+    int counter = 2;
+    while (used.contains(candidate)) {
+        candidate = QStringLiteral("%1 (%2)%3").arg(baseName).arg(counter).arg(suffix);
+        ++counter;
+    }
+    used.insert(candidate);
+    return candidate;
+}
+
+void installInfo(QPDF &output, const PdfInfoMetadata &metadata)
+{
+    QPDFObjectHandle info = QPDFObjectHandle::newDictionary();
+    const auto setText = [&info](const char *key, const QString &value) {
+        if (!value.isEmpty()) {
+            info.replaceKey(key, QPDFObjectHandle::newUnicodeString(value.toStdString()));
+        }
+    };
+    setText("/Title", metadata.title);
+    setText("/Author", metadata.author);
+    setText("/Subject", metadata.subject);
+    setText("/Keywords", metadata.keywords);
+    setText("/Creator", metadata.creator);
+    setText("/Producer", metadata.producer);
+    if (!metadata.creationDate.isEmpty()) {
+        info.replaceKey("/CreationDate",
+                        QPDFObjectHandle::newString(metadata.creationDate.toStdString()));
+    }
+    if (!metadata.modificationDate.isEmpty()) {
+        info.replaceKey("/ModDate",
+                        QPDFObjectHandle::newString(metadata.modificationDate.toStdString()));
+    }
+    output.getTrailer().replaceKey("/Info", output.makeIndirectObject(info));
+}
+
+void installXmp(QPDF &output, const QByteArray &xmp)
+{
+    QPDFObjectHandle metadata =
+        output.newStream(std::string(xmp.constData(), static_cast<std::size_t>(xmp.size())));
+    QPDFObjectHandle dictionary = metadata.getDict();
+    dictionary.replaceKey("/Type", QPDFObjectHandle::newName("/Metadata"));
+    dictionary.replaceKey("/Subtype", QPDFObjectHandle::newName("/XML"));
+    output.getRoot().replaceKey("/Metadata", metadata);
+}
+
+void installEmbeddedFiles(QPDF &output, const QPDFObjectHandle &namesArray)
+{
+    if (!namesArray.isArray() || namesArray.getArrayNItems() == 0) {
+        return;
+    }
+    QPDFObjectHandle names = output.getRoot().getKey("/Names");
+    if (!names.isDictionary()) {
+        names = QPDFObjectHandle::newDictionary();
+    }
+    QPDFObjectHandle embedded = QPDFObjectHandle::newDictionary();
+    embedded.replaceKey("/Names", namesArray);
+    names.replaceKey("/EmbeddedFiles", output.makeIndirectObject(embedded));
+    output.getRoot().replaceKey("/Names", output.makeIndirectObject(names));
+}
+
+/// Metadata, language and attachments are rebuilt by Merge on purpose; a plain
+/// diff would call every one of those changes a loss or an unexplained change.
+void classifyMergeFindings(OperationPreservation &report, const QStringList &declaredLanguages,
+                           const QString &mergedLanguage, int xmpInputs,
+                           int discoveredAttachments, int carriedAttachments)
+{
+    for (PreservationFinding &finding : report.diff.findings) {
+        if (finding.item.startsWith(QLatin1String("Metadata: "))) {
+            if (finding.state == PreservationState::Preserved) {
+                continue;
+            }
+            finding.state = PreservationState::Expected;
+            finding.explanation =
+                QStringLiteral("Merge rebuilt the information dictionary on purpose.");
+        } else if (finding.item == QLatin1String("Attachments")) {
+            if (carriedAttachments < discoveredAttachments) {
+                finding.state = PreservationState::Lost;
+                finding.explanation =
+                    QStringLiteral("%1 of %2 embedded file(s) could not be carried into the output.")
+                        .arg(discoveredAttachments - carriedAttachments)
+                        .arg(discoveredAttachments);
+            } else if (finding.state != PreservationState::Preserved) {
+                finding.state = PreservationState::Expected;
+                finding.explanation = QStringLiteral(
+                    "Every embedded file was carried over; duplicate names got a numeric suffix.");
+            }
+        }
+    }
+    if (declaredLanguages.size() > 1) {
+        report.diff.findings.append(PreservationFinding{
+            QStringLiteral("Document language choice"), PreservationState::Expected,
+            declaredLanguages.join(QStringLiteral(", ")), mergedLanguage,
+            QStringLiteral("The inputs declare different languages; the first declaration (%1) was kept.")
+                .arg(mergedLanguage)});
+    }
+    if (xmpInputs > 1) {
+        report.diff.findings.append(PreservationFinding{
+            QStringLiteral("XMP metadata"), PreservationState::Expected,
+            QStringLiteral("%1 inputs").arg(xmpInputs), QStringLiteral("omitted"),
+            QStringLiteral("More than one input carries XMP metadata, so it was omitted instead of picking one.")});
+    }
+}
+
 void remapOutline(std::vector<OutlineNode> &items, int pageOffset)
 {
     for (OutlineNode &item : items) {
@@ -651,6 +888,23 @@ Status PdfOperations::merge(const MergeRequest &request)
         output.emptyPDF();
         QPDFPageDocumentHelper outputPages(output);
 
+        struct InputFacts
+        {
+            QString language;
+            PdfInfoMetadata info;
+            bool hasXmp = false;
+        };
+        std::vector<InputFacts> facts;
+        QStringList declaredLanguages;
+        QString mergedLanguage;
+        QByteArray carriedXmp;
+        int xmpInputs = 0;
+
+        QPDFObjectHandle attachmentNames = QPDFObjectHandle::newArray();
+        QStringList expectedAttachments;
+        QSet<QString> usedAttachmentNames;
+        int discoveredAttachments = 0;
+
         std::vector<InputOutline> documents;
         documents.reserve(static_cast<std::size_t>(request.inputs.size()));
         int pageOffset = 0;
@@ -662,6 +916,47 @@ Status PdfOperations::merge(const MergeRequest &request)
             openInput(source, input);
             QPDFPageDocumentHelper sourcePages(source);
             const auto pages = sourcePages.getAllPages();
+
+            InputFacts inputFacts;
+            inputFacts.language = textValue(source.getRoot().getKey("/Lang"));
+            inputFacts.info = readInfoDictionary(source);
+            inputFacts.hasXmp = source.getRoot().getKey("/Metadata").isStream();
+            if (!inputFacts.language.isEmpty()) {
+                if (mergedLanguage.isEmpty()) {
+                    mergedLanguage = inputFacts.language;
+                }
+                if (!declaredLanguages.contains(inputFacts.language)) {
+                    declaredLanguages.append(inputFacts.language);
+                }
+            }
+            if (inputFacts.hasXmp) {
+                ++xmpInputs;
+                if (xmpInputs == 1) {
+                    carriedXmp = xmpData(source);
+                }
+            }
+
+            for (const EmbeddedFile &file : embeddedFiles(source)) {
+                ++discoveredAttachments;
+                const QString name = uniqueAttachmentName(
+                    file.name.isEmpty() ? QStringLiteral("attachment") : file.name,
+                    usedAttachmentNames);
+                QPDFObjectHandle copyable = file.fileSpec.isIndirect()
+                    ? file.fileSpec
+                    : source.makeIndirectObject(file.fileSpec);
+                QPDFObjectHandle copied = output.copyForeignObject(copyable);
+                // The name tree key and the file spec name must agree, so a
+                // de-duplicated name is written into the copied file spec too.
+                copied.replaceKey("/UF", QPDFObjectHandle::newUnicodeString(name.toStdString()));
+                if (copied.hasKey("/F")) {
+                    copied.replaceKey("/F", QPDFObjectHandle::newString(name.toStdString()));
+                }
+                attachmentNames.appendItem(
+                    QPDFObjectHandle::newUnicodeString(name.toStdString()));
+                attachmentNames.appendItem(copied);
+                expectedAttachments.append(name);
+            }
+            facts.push_back(std::move(inputFacts));
 
             InputOutline document;
             document.title = documentTitle(source, input);
@@ -686,6 +981,70 @@ Status PdfOperations::merge(const MergeRequest &request)
                         QStringLiteral("Add at least one PDF with pages."));
         }
 
+        // The first non-empty title wins; with several inputs the count is
+        // appended so the merged title is honest about what it covers.
+        PdfInfoMetadata mergedInfo;
+        QStringList titles;
+        QStringList authors;
+        QStringList subjects;
+        QStringList keywords;
+        for (const InputFacts &inputFacts : facts) {
+            if (!inputFacts.info.title.isEmpty()) {
+                titles.append(inputFacts.info.title);
+            }
+            authors.append(inputFacts.info.author);
+            subjects.append(inputFacts.info.subject);
+            keywords.append(inputFacts.info.keywords);
+        }
+        if (titles.isEmpty()) {
+            mergedInfo.title = QStringLiteral("Merged document");
+        } else if (facts.size() == 1) {
+            mergedInfo.title = titles.first();
+        } else {
+            mergedInfo.title =
+                QStringLiteral("%1 (%2 documents)").arg(titles.first()).arg(facts.size());
+        }
+        mergedInfo.author = joinUniqueValues(authors);
+        mergedInfo.subject = joinUniqueValues(subjects);
+        mergedInfo.keywords = joinUniqueValues(keywords);
+        mergedInfo.creator = QStringLiteral("Averunie");
+        mergedInfo.producer = QStringLiteral("Averunie");
+
+        // Creation and modification dates come as a pair from the newest input.
+        QDateTime newest;
+        bool haveNewest = false;
+        for (const InputFacts &inputFacts : facts) {
+            const QDateTime modified = parsePdfDate(inputFacts.info.modificationDate);
+            const QDateTime created = parsePdfDate(inputFacts.info.creationDate);
+            const QDateTime candidate = modified.isValid() ? modified : created;
+            if (candidate.isValid() && (!haveNewest || candidate > newest)) {
+                newest = candidate;
+                haveNewest = true;
+                mergedInfo.creationDate = inputFacts.info.creationDate;
+                mergedInfo.modificationDate = inputFacts.info.modificationDate;
+            }
+        }
+        if (!haveNewest) {
+            for (const InputFacts &inputFacts : facts) {
+                if (!inputFacts.info.creationDate.isEmpty()
+                    || !inputFacts.info.modificationDate.isEmpty()) {
+                    mergedInfo.creationDate = inputFacts.info.creationDate;
+                    mergedInfo.modificationDate = inputFacts.info.modificationDate;
+                    break;
+                }
+            }
+        }
+
+        if (!mergedLanguage.isEmpty()) {
+            output.getRoot().replaceKey("/Lang",
+                                        QPDFObjectHandle::newUnicodeString(mergedLanguage.toStdString()));
+        }
+        installInfo(output, mergedInfo);
+        if (xmpInputs == 1) {
+            installXmp(output, carriedXmp);
+        }
+        installEmbeddedFiles(output, attachmentNames);
+
         writeMergedOutline(output, documents, mergedPages);
         writeOutput(output, request.outputPath);
         const QVector<DocumentSnapshot> inputs = snapshotAll(request.inputs);
@@ -706,8 +1065,12 @@ Status PdfOperations::merge(const MergeRequest &request)
                     "Merge rebuilt the outline with one bookmark per input document, so the output has more entries.");
             }
         }
+        classifyMergeFindings(m_preservationReports.last(), declaredLanguages, mergedLanguage,
+                              xmpInputs, discoveredAttachments,
+                              static_cast<int>(expectedAttachments.size()));
 
-        // Reopen the written file and prove the outline reads back as built.
+        // Reopen the written file and prove the document-level structure reads
+        // back as built, not just that qpdf wrote something.
         QPDF check;
         openInput(check, request.outputPath);
         const std::vector<OutlineNode> readBack = readOutline(check, pageIndexMap(pagesOf(check)));
@@ -719,6 +1082,29 @@ Status PdfOperations::merge(const MergeRequest &request)
                         QStringLiteral("The merged outline reads back as \"%1\" instead of \"%2\".")
                             .arg(actualTitles.join(QStringLiteral(", ")),
                                  expectedTitles.join(QStringLiteral(", "))));
+        }
+        const QString actualLanguage = textValue(check.getRoot().getKey("/Lang"));
+        if (actualLanguage != mergedLanguage) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("The merged language reads back as \"%1\" instead of \"%2\".")
+                            .arg(actualLanguage, mergedLanguage));
+        }
+        const QString actualTitle =
+            pdfText(check.getTrailer().getKey("/Info").getKey("/Title"));
+        if (actualTitle != mergedInfo.title) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("The merged title reads back as \"%1\" instead of \"%2\".")
+                            .arg(actualTitle, mergedInfo.title));
+        }
+        QStringList actualAttachments = embeddedFileNames(check);
+        actualAttachments.sort();
+        QStringList expectedAttachmentNames = expectedAttachments;
+        expectedAttachmentNames.sort();
+        if (actualAttachments != expectedAttachmentNames) {
+            return fail(QStringLiteral("The output did not validate"),
+                        QStringLiteral("The merged attachments read back as \"%1\" instead of \"%2\".")
+                            .arg(actualAttachments.join(QStringLiteral(", ")),
+                                 expectedAttachmentNames.join(QStringLiteral(", "))));
         }
         return {};
     });

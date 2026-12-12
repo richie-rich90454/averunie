@@ -29,6 +29,12 @@ struct OperationPreservation
 /// Every operation writes to a separate output and refuses to overwrite its
 /// input. Without qpdf each method fails with ExternalToolUnavailable.
 ///
+/// Merge also carries document-level structure: the first declared /Lang, a
+/// rebuilt Info dictionary (first title with a document count, joined and
+/// de-duplicated author/subject/keywords, Averunie as creator and producer,
+/// dates from the newest input), the XMP packet when exactly one input has
+/// one, and every embedded file (duplicate names get a numeric suffix).
+///
 /// Preservation expectations, one entry per output:
 /// - Merge: the output page count equals the sum of the input page counts.
 /// - Split: every chunk keeps exactly the pages it was given.
