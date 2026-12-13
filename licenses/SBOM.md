@@ -9,7 +9,7 @@ must not be treated as audited.
 
 | Component | Version | Declared license | Distribution role | Source | License text |
 |---|---|---|---|---|---|
-| Averunie | 0.1.0 | GPL-3.0-or-later | application | https://github.com/richie-rich90454/averunie | present |
+| Averunie | 1.0.0 | GPL-3.0-or-later | application | https://github.com/richie-rich90454/averunie | present |
 | Qt 6 (Core, Gui, Widgets) | 6.12.1 | LGPL-3.0-only OR GPL-3.0-only | bundled-runtime | https://www.qt.io/ | present |
 | Qt PDF | 6.12.1 | LGPL-3.0-only OR GPL-2.0-only | bundled-runtime | https://www.qt.io/ | present |
 | qpdf | 12.4.2 | Apache-2.0 | bundled-library | https://github.com/qpdf/qpdf | present |

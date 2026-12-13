@@ -1,7 +1,7 @@
 {
   "application": {
     "name": "Averunie",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "declaredLicense": "GPL-3.0-or-later",
     "sourceUrl": "https://github.com/richie-rich90454/averunie",
     "licenseTextStatus": "present",
@@ -13,7 +13,7 @@
     {
       "id": "application",
       "name": "Averunie",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "declaredLicense": "GPL-3.0-or-later",
       "distributionRole": "application",
       "sourceUrl": "https://github.com/richie-rich90454/averunie",
