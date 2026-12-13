@@ -34,20 +34,25 @@ jobs:
       - name: Check out
         uses: actions/checkout@v4
 
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12.29.0'
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          cache: npm
-          cache-dependency-path: docs-site/package-lock.json
+          cache: pnpm
+          cache-dependency-path: docs-site/pnpm-lock.yaml
 
       - name: Install dependencies
         working-directory: docs-site
-        run: npm ci
+        run: pnpm install --frozen-lockfile
 
       - name: Build the site
         working-directory: docs-site
-        run: npm run docs:build
+        run: pnpm run docs:build
 
       - name: Configure pages
         uses: actions/configure-pages@v5

@@ -6,23 +6,24 @@ and the cobalt accent.
 
 ## Requirements
 
-- Node.js 18 or newer
-- npm
+- Node.js 22 or newer
+- pnpm (the exact version is pinned in `package.json`; `corepack enable pnpm`
+  provides it)
 
 ## Setup
 
 ```powershell
 cd docs-site
-npm install
+pnpm install
 ```
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `npm run docs:dev` | Syncs `../docs` and starts the local dev server |
-| `npm run docs:build` | Syncs `../docs` and builds the static site into `.vitepress/dist` |
-| `npm run docs:preview` | Serves the last build locally |
+| `pnpm run docs:dev` | Syncs `../docs` and starts the local dev server |
+| `pnpm run docs:build` | Syncs `../docs` and builds the static site into `.vitepress/dist` |
+| `pnpm run docs:preview` | Serves the last build locally |
 
 `docs/` at the repository root stays the source of truth. `scripts/sync-docs.mjs`
 copies the Markdown from `../docs` into `content/` and copies
