@@ -206,24 +206,27 @@ which extracts plain paragraphs and does not reproduce RTF formatting.
 
 ## Processing engines (`processing/`)
 
-- `processing/accessibility/AccessibilityEngine` evaluates eight deterministic
+- `processing/accessibility/AccessibilityEngine` evaluates nine deterministic
   rules over the canonical model: `document/title`, `document/language`,
   `headings/sequence`, `headings/empty`, `images/alt-text`, `tables/headers`,
-  `links/labels`, and `pages/text`.
+  `links/labels`, `pages/text`, and `reading-order/sequence` when structure-tree
+  hints are supplied.
 - `processing/accessibility/ContrastAnalyzer` implements WCAG 2.2 relative
   luminance, compositing, contrast ratio, large-text thresholds, image color
   estimation, and the `contrast.text` document rule.
 - `processing/accessibility/RemediationEngine` builds reviewable proposals,
   previews them on a copy, applies selected ones, and returns an undo log.
 - `processing/ocr/OcrEngine` owns interchangeable `OcrProvider` backends.
-  Tesseract is compiled in when found; the ONNX provider is compiled in when the
-  runtime is found but reports itself unavailable until a model pack is
-  configured. `ImagePreprocessor` performs grayscale conversion, global and
+  Tesseract is compiled in when found. The ONNX provider is compiled in when
+  the runtime is found; in the Release configuration it loads the model pack
+  under `models/onnx/default`, and without a pack it reports itself
+  unavailable. `ImagePreprocessor` performs grayscale conversion, global and
   adaptive thresholding, median denoise, contrast stretching, skew estimation,
-  deskewing, and resolution normalization. `OcrCorrection` keeps the original
-  recognition, word edits, review flags, and a change log. `LanguagePacks`
-  discovers and imports offline Tesseract traineddata files.
-  `SearchablePdfWriter` writes a page image with an invisible text layer.
+  deskewing, orientation detection, background cleanup, and resolution
+  normalization. `OcrCorrection` keeps the original recognition, word edits,
+  review flags, and a change log. `LanguagePacks` discovers and imports offline
+  Tesseract traineddata files. `SearchablePdfWriter` writes a page image with an
+  invisible text layer.
 - `processing/export/DocumentExporter` writes plain text, Markdown, accessible
   HTML, CSV, JSON, accessibility report, PDF, EPUB, or DOCX and returns an
   `ExportResult` that records what was preserved, what was unsupported, and the
@@ -257,6 +260,12 @@ details.
   `pdf/attachments/PageLabels` inspect what a PDF contains. The document
   workspace reads page labels in the background and shows them beside the page
   number.
+- `pdf/security/SignatureVerifier` parses `/Sig` dictionaries and `/ByteRange`,
+  verifies the detached CMS/PKCS#7 signature over exactly the signed bytes, and
+  checks the signer certificate against the operating system trust store. It
+  reports cryptographic validity and certificate trust separately and does not
+  perform revocation checks or timestamp validation. The Signatures tab runs it
+  off the GUI thread.
 - `pdf/annotations/PdfAnnotationWriter` authors real annotations (highlight,
   underline, strikeout, text note, free text, square, circle, ink) with
   dictionary entries and appearance streams. The workspace exposes the markup

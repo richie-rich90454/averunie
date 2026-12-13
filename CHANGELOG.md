@@ -52,14 +52,16 @@ All notable changes to Averunie are recorded here. The format follows
 - Page labels read from the PDF are shown beside the page number, and the
   tagged-PDF structure report is shown in the Document workspace's Structure
   tab.
-- PDF forms inspection with simple text and checkbox value writing, structural
-  signature inspection, and annotation inspection and attachment extraction.
+- PDF forms inspection with simple text and checkbox value writing, signature
+  inspection with detached-CMS verification and certificate-trust reporting,
+  and annotation inspection and attachment extraction.
 - Reflowable reader with typography controls, four themes, bounded literal,
   whole-word, and regular-expression search, bookmarks and notes, saved reading
   position, and text-to-speech through Windows SAPI.
-- Accessibility engine with eight document-model rules, WCAG 2.2 contrast
-  analysis, image contrast estimation, and a findings workspace with filtering
-  and page navigation.
+- Accessibility engine with nine document-model rules (including reading order
+  when the Structure tab supplies hints), WCAG 2.2 contrast analysis, image
+  contrast estimation, and a findings workspace with filtering and page
+  navigation.
 - Remediation engine with reviewable before/after proposals, in-memory preview,
   selective application, and an undo log.
 - Tagged-PDF structure reader and report with ten structure checks, shown in
@@ -69,6 +71,9 @@ All notable changes to Averunie are recorded here. The format follows
   language pack discovery, text export, and searchable PDF export. Multi-page
   searchable PDFs are also produced by the CLI (`ocr --searchable-pdf`), the
   Batch searchable-PDF operation, and the worker `ocr-searchable-pdf` handler.
+- Secondary ONNX Runtime OCR provider (Release builds) that loads a versioned
+  recognition-only model pack; the shipped package includes an Apache-2.0
+  PP-OCRv5 pack under `models/onnx/default`.
 - Export of the canonical model to plain text, Markdown, accessible HTML, CSV,
   JSON, accessibility report, PDF, EPUB, and DOCX, with preservation and
   validation reporting.
@@ -85,8 +90,8 @@ All notable changes to Averunie are recorded here. The format follows
   by default), process count, and lifetime, with `ResourceLimit` reported when
   the job's peak memory reaches the configured cap.
 - `ShortcutCatalog` as the single source of the documented keyboard shortcuts,
-  used by the main window for navigation, zoom, fit, OCR, batch, and settings
-  actions.
+  used by the main window for navigation, zoom, fit, search, OCR, batch, cancel,
+  and settings actions.
 - LibreOffice conversion action in the Document workspace for Office input,
   using a LibreOffice executable the user installs and configures in Settings.
   Structural extraction still works without it.
@@ -124,18 +129,25 @@ All notable changes to Averunie are recorded here. The format follows
 
 ### Known limitations
 
-- ONNX Runtime and ONNX model packs, PDF signature trust verification, Office
-  layout rendering without LibreOffice, in-place rotation in the PDF viewer,
-  Linux/macOS runtime verification on this machine, and fully static linking
-  (Qt is only available as shared binaries here) are not implemented.
+- Office layout rendering without LibreOffice, and fully static linking (Qt is
+  available only as shared binaries here), are not implemented.
+- Signature verification reports cryptographic validity and certificate trust
+  separately, but revocation (CRL/OCSP), RFC 3161 timestamp validation, and
+  trust-on-first-use are not performed.
+- ONNX OCR is Release-only. Debug builds report the provider unavailable
+  because the vcpkg static ONNX package asserts in Debug.
+- TIFF requires a Qt TIFF image plugin, which the verified Windows Qt build
+  lacks.
+- The viewer's rotation works on a temporary copy; a permanent rotation is done
+  in PDF tools, which writes a new file.
 - XFA form processing is not implemented.
 - Automated accessibility checks are advisory. They do not certify PDF/UA,
   WCAG, or Section 508 conformance.
 - The tagged-PDF structure report is shown in the Document workspace, not the
   Accessibility workspace.
-- The ONNX OCR provider reports itself unavailable until a model pack is
-  installed.
 - Ghostscript and LibreOffice are never bundled; they are optional external
   programs that the user installs.
-- Windows is the only platform developed and tested directly.
+- Windows is the only platform developed directly on this machine. Linux and
+  macOS build and pass their test suites in hosted CI, but their packaged
+  artifacts have not been exercised here.
 
