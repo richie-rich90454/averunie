@@ -34,9 +34,11 @@ A rule may produce one summary finding, one finding per problem, or both.
 
 ## Document-model rules (`AccessibilityEngine`)
 
-The engine evaluates eight rules: `document/title`, `document/language`,
+The engine evaluates nine rules: `document/title`, `document/language`,
 `headings/sequence`, `headings/empty`, `images/alt-text`, `tables/headers`,
-`links/labels`, and `pages/text`.
+`links/labels`, `pages/text`, and `reading-order/sequence`. The last one runs
+only when structure-tree hints are supplied (the Document workspace's
+Structure tab feeds them into the Accessibility workspace).
 
 ### `document/title` - Document title is present
 
@@ -130,6 +132,27 @@ The engine evaluates eight rules: `document/title`, `document/language`,
   the right visual location, or whether a page is blank on purpose. Text produced
   by a poor OCR pass still counts as text.
 
+### `reading-order/sequence` - Reading order follows the visual order
+
+- **Severity:** Serious
+- **Requires:** structure-tree hints from the Document workspace's Structure
+  tab, mapping page content (MCIDs) to document blocks.
+- **Checks:** for each hinted page, compares the block order in the PDF
+  structure tree with the geometric reading order derived from the block
+  rectangles (top-to-bottom, left-to-right with a 2% overlap tolerance).
+  - Structure order that matches the geometric order passes (confidence 0.6
+    when overlapping blocks make the visual order ambiguous, certain
+    otherwise).
+  - A mismatch is reported for review (confidence 0.6, or 0.4 when the
+    geometry is ambiguous), not failed outright.
+  - A page whose hinted blocks are missing from the model or lack usable
+    geometry is reported for review (confidence 0.3).
+  - A page with fewer than two ordered blocks passes trivially.
+- **Outcomes:** Passed, Needs review, or Not applicable per page.
+- **Limit:** it only compares an existing tagged order against a geometric
+  heuristic. It does not prove that either order is semantically correct, and
+  it cannot evaluate pages without structure hints.
+
 ## Contrast rule (`ContrastAnalyzer`)
 
 `ContrastAnalyzer` implements WCAG 2.2 relative luminance, source-over
@@ -191,6 +214,9 @@ A result is Needs review when an automated rule cannot decide it safely:
 - `headings/sequence`: the first heading is below H1.
 - `tables/headers`: the table geometry could not be read.
 - `pages/text`: a page is empty and may be intentionally blank.
+- `reading-order/sequence`: the structure order differs from the geometric
+  order, the geometry is ambiguous, or the hinted blocks are missing or lack
+  geometry.
 - `contrast.text`: the real background may differ from the assumed white, or
   the text size is unknown.
 - Image contrast: the dominant colors are ambiguous.
@@ -206,8 +232,9 @@ silently treated as a pass.
 
 The engines evaluate only what their inputs expose. They cannot establish:
 
-- Whether reading order is semantically correct in a document model (block
-  reading order is stored but not checked by `AccessibilityEngine`).
+- Whether reading order is semantically correct. `reading-order/sequence`
+  compares the structure-tree order with a geometric heuristic, and only when
+  hints are supplied; agreement does not prove the logical order is right.
 - Whether the title, alt text, link text, or language tag are meaningful or
   correct, only that they are present.
 - Whether a table's headers are semantically correct or properly associated with
@@ -222,7 +249,8 @@ These require human judgment or capabilities the engines do not have yet.
 `RemediationEngine` turns findings into reviewable proposals and applies only
 the ones a user selects. It supports setting a document title, setting a
 document language, adding image alternative text, fixing heading levels, marking
-table headers, improving link descriptions, and setting document metadata.
+table headers, improving link descriptions, adjusting contrast, reordering
+blocks to the geometric reading order, and setting document metadata.
 
 - A proposal carries the `before` and `after` values, so a person can compare
   them before anything changes.
@@ -236,8 +264,13 @@ The Accessibility workspace shows findings with their evidence, explanation, and
 suggested remediation, can navigate to the affected page, and opens the
 remediation dialog for the current document.
 
-A separate PDF-level writer (`pdf/accessibility/PdfRemediationWriter`) can set the
-catalog language, write the document title and `DisplayDocTitle`, and apply
-unambiguous figure alternative text to a new PDF, then reopen it and read the
-values back. It refuses signed documents unless invalidation is explicitly
-allowed. It is covered by tests but is not yet exposed in the workspace.
+A separate PDF-level writer (`pdf/accessibility/PdfRemediationWriter`) can set
+the catalog language, write the document title and `DisplayDocTitle`, apply
+unambiguous figure alternative text, correct heading levels, mark table header
+cells, set link descriptions, and persist reading-order changes to a new PDF,
+then reopen it and read the values back. It refuses signed documents unless
+invalidation is explicitly allowed. The Accessibility workspace builds a write
+plan from applied proposals when the Structure tab supplied page hints. It
+requires existing tagged structure and an unambiguous owning element; it does
+not create tags, headings, table cells, or links, and contrast changes are
+proposal-only.

@@ -67,13 +67,16 @@ system with `find_package`, `find_path`, and `find_library`:
 |---|---|---|
 | qpdf | `qpdf` CMake package, or `qpdf/QPDF.hh` and the `qpdf` library | PDF page operations, structural compression, and PDF inspection are disabled |
 | Tesseract + Leptonica | `Tesseract`/`Leptonica` CMake packages, or `tesseract/baseapi.h`, `tesseract`, `leptonica` | OCR is disabled |
-| ONNX Runtime | `onnxruntime_cxx_api.h`, `onnxruntime` | Neural OCR provider is absent (the provider is unavailable without a model pack anyway) |
+| ONNX Runtime | `onnxruntime_cxx_api.h`, `onnxruntime` | Neural OCR provider is not compiled in; Tesseract remains available |
 | Ghostscript | Runtime executable path only | Maximum compression is unavailable |
 
 The verified Windows build finds qpdf and Tesseract (with Leptonica) under
 `.deps/vcpkg/installed/x64-windows-static-md`, so PDF structural tools and OCR
-are enabled. ONNX Runtime is not present, so the neural OCR provider is absent;
-it would report itself unavailable without a model pack anyway.
+are enabled. ONNX Runtime is installed there too. The `windows-release` preset
+sets `AVERUNIE_ENABLE_ONNX=ON` and the tree includes a model pack at
+`models/onnx/default`, so the neural OCR provider is available in Release.
+Debug builds do not link the vcpkg static ONNX package because of a
+schema-registry assertion; the provider then reports itself unavailable.
 
 Vendored dependencies are built from source in this tree, so no system copies
 are needed:

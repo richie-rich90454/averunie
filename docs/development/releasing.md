@@ -1,8 +1,10 @@
 # Releasing Averunie
 
-This is the release checklist. It assumes the build and packaging prerequisites
-from `building.md` and `tools/package/README.md`. No release has been tagged
-yet; the version in `CMakeLists.txt` is `0.1.0`.
+This is the release procedure. It assumes the build and packaging
+prerequisites from `building.md` and `tools/package/README.md`. The version in
+`CMakeLists.txt` is `1.0.0`, matching the `1.0.0` entry in `CHANGELOG.md`. The
+condensed, ordered form of this page is
+[release-checklist.md](release-checklist.md).
 
 > The GitHub Actions workflows in `.github/workflows/` are authored, but a green
 > run is evidence only once it has actually run on this commit. Do not treat a
@@ -22,7 +24,7 @@ top-level `CMakeLists.txt`. It is compiled into the GUI, the CLI, and the worker
 as `AVERUNIE_VERSION`. Update it, then configure again so `CMakeCache.txt`
 reports the new value to the packaging scripts.
 
-Release tags are `vMAJOR.MINOR.PATCH` (for example `v0.1.0`). The workflows
+Release tags are `vMAJOR.MINOR.PATCH` (for example `v1.0.0`). The workflows
 package only on tags that start with `v`.
 
 ## 2. Changelog
@@ -100,6 +102,23 @@ passes. Archives:
 - `dist/Averunie-<arch>-portable-linux.tar.gz` (Linux)
 - `dist/Averunie-<arch>-portable-macos.zip` (macOS)
 
+From the portable trees, the optional installer and extra packages are built
+with:
+
+```powershell
+# after package-windows.ps1 has produced dist/Averunie-x64-portable
+pwsh tools/package/windows-installer.ps1   # needs Inno Setup 6
+```
+
+```bash
+bash tools/package/linux-deb.sh
+bash tools/package/macos-dmg.sh
+```
+
+Their outputs are `dist/Averunie-<version>-win64-setup.exe`,
+`dist/averunie_<version>_<arch>.deb`, and `dist/Averunie-<version>-macos.dmg`.
+The Windows installer is per-user by default and needs no administrator rights.
+
 ## 6. Smoke test
 
 The scripts already run `Averunie --version`, but also test by hand on a clean
@@ -146,7 +165,8 @@ shasum -a 256 -c SHA256SUMS.txt  # macOS
 1. Commit the version bump and changelog.
 2. Tag: `git tag -a vX.Y.Z -m "Averunie X.Y.Z"`.
 3. Push the tag: `git push origin vX.Y.Z`.
-4. Attach the archives and `SHA256SUMS.txt` to the release.
+4. Attach the archives, the installer and extra packages, and
+   `SHA256SUMS.txt` to the release.
 
 On a tag, the workflows build the release preset, package, and upload the
 archive as a workflow artifact. They do not create a GitHub Release; attaching
