@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+title: Averunie
+message: "If you use Averunie in academic work, please cite it as below."
+type: software
+authors:
+  - family-names: Averunie
+    given-names: contributors
+repository-code: "https://github.com/richie-rich90454/averunie"
+url: "https://github.com/richie-rich90454/averunie"
+license: GPL-3.0-or-later
+version: 1.0.0
+date-released: 2026-12-13
+abstract: >-
+  A local-first document accessibility and transformation environment for
+  PDF, Office, EPUB, image, and text documents, with OCR, redaction,
+  encryption, accessibility inspection and remediation, batch processing, and
+  a command-line interface, running entirely offline.
+keywords:
+  - document accessibility
+  - PDF
+  - OCR
+  - redaction
+  - offline
+  - Qt
