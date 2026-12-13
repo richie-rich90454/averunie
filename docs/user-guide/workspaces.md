@@ -48,7 +48,11 @@ the active tab keeps its pages loaded.
     can be written to a new output file when qpdf is available; other field
     types are read-only.
   - **Signatures** - signature fields and signed-document warnings (requires
-    qpdf). Structure only: validity and trust are not verified.
+    qpdf). **Verify signatures** checks the detached CMS signature over the
+    signed bytes and reports cryptographic validity and certificate trust as
+    separate columns (requires OpenSSL for verification). Revocation and
+    timestamp validation are not performed, and a valid signature does not
+    prove who signed the document.
   - **Annotations** - the annotations already in the file, with go-to-page
     (requires qpdf).
   - **Attachments** - embedded files, with explicit extraction to a chosen
@@ -139,7 +143,11 @@ Requirements and limits:
 
 - OCR needs Tesseract with language data for the selected language. Without it,
   the controls are disabled and an explanation is shown.
-- The ONNX OCR provider is compiled only when ONNX Runtime is found, and even then reports itself unavailable until a model pack is installed. The verified Windows build has neither the runtime nor a model pack.
+- The ONNX OCR provider is compiled only when ONNX Runtime is found. The
+  Windows Release preset enables it and the package ships a PP-OCRv5 model pack,
+  so it is selectable there; Debug builds cannot link this ONNX package and
+  report the provider as unavailable. Without a model pack it is unavailable
+  too.
 - Languages offered are English, Simplified Chinese, Traditional Chinese,
   Spanish, French, German, Japanese, and Korean. Whether one works depends on the
   Tesseract language data installed on the machine. Language packs are never
@@ -252,7 +260,9 @@ Preferences are stored in the local database and applied as they are changed:
 - **Text recognition:** language, engine, and mode defaults.
 - **PDF compression:** default preset.
 - **Batch:** maximum concurrent jobs.
-- **Performance:** page cache budget.
+- **Performance:** page cache budget. The value is stored as a preference; the
+  thumbnail and print caches currently use their own fixed budgets (32 MiB and
+  64 MiB).
 - **Integrations:** Ghostscript and LibreOffice executable paths.
 - **Diagnostics:** version, data folder, portable mode, PDF rendering, PDF
   structure engine, Ghostscript, and text recognition availability, plus a

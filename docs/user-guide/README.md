@@ -6,6 +6,8 @@ today. Some capabilities depend on optional libraries or external tools, and the
 interface tells you when something is unavailable.
 
 The detailed walkthrough of each screen is in [workspaces.md](workspaces.md).
+Installation and uninstallation are in [installation.md](installation.md), and
+common questions are answered in [faq.md](faq.md).
 
 ## Opening documents
 
@@ -53,10 +55,11 @@ A status bar shows the current state, an **Offline** indicator, and a
 ## Keyboard shortcuts
 
 `ShortcutCatalog` (`ui/shell/ShortcutCatalog.h`) is the single source of the
-documented defaults. The main window registers the next/previous page, zoom,
-fit page/width, text recognition, batch, and settings entries from it. It also
-defines save, save as, search, and cancel entries that are not yet attached to
-actions (the reader has its own `Ctrl+F`).
+documented defaults. The catalog defines open, search, next/previous page,
+zoom, fit page/width, text recognition, batch, cancel, and settings. The main
+window registers all of them except open, which its File menu action sets
+directly. Save and save as are deliberately absent because the viewer is
+read-only, and the reader has its own `Ctrl+F` find action.
 
 | Shortcut | Action |
 |---|---|
@@ -94,6 +97,8 @@ place: processing writes separate output files.
 By default, application data (database, logs, cache, models) is stored in the
 standard per-user application location. Start with `--portable` to keep it beside
 the executable, or `--data-dir <directory>` to choose a location explicitly.
+[installation.md](installation.md#data-locations) lists the exact paths per
+platform.
 
 Recent documents, settings, bookmarks, reading positions, collections, the open
 document session, and the full-text search index are stored in local SQLite

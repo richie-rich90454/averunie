@@ -41,8 +41,8 @@ requires Qt Svg.
 | EPUB | `.epub` | `EpubAdapter` | Yes | Yes | Yes | No |
 
 The Office, OpenDocument, and EPUB adapters advertise
-`canInspectAccessibility`. Only the PDF and image adapters advertise
-`canRender`. No adapter advertises `canWriteBack`.
+`canInspectAccessibility`. Among the registered adapters, only the PDF and image
+adapters advertise `canRender`. No adapter advertises `canWriteBack`.
 
 ## Per-format details
 
@@ -62,6 +62,9 @@ The Office, OpenDocument, and EPUB adapters advertise
 ### Images (PNG, JPEG, TIFF, BMP, SVG)
 
 - Opened with `QImageReader`. Multi-page TIFF becomes multiple pages.
+- TIFF depends on a Qt TIFF image plugin. The verified Windows Qt build does not
+  include one, so TIFF reports no support there even though the adapter handles
+  it when the plugin exists.
 - SVG is handled by the same adapter only when Qt Svg is linked; otherwise the
   format is detected but reports no support.
 - No text is extracted. OCR can recognize the page image when an OCR engine and
