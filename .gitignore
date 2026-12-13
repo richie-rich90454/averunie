@@ -157,3 +157,9 @@ dist/
 # Dependency helper scripts are source, not build output.
 !tools/deps/
 !tools/deps/**
+
+# Documentation site build output and generated content
+docs-site/node_modules/
+docs-site/.vitepress/cache/
+docs-site/.vitepress/dist/
+docs-site/content/
