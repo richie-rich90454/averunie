@@ -1,0 +1,128 @@
+@font-face {
+  font-family: 'Noto Sans';
+  src: url('/fonts/NotoSans-Regular.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Sans';
+  src: url('/fonts/NotoSans-Medium.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Sans';
+  src: url('/fonts/NotoSans-SemiBold.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Noto Sans';
+  src: url('/fonts/NotoSans-Bold.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --vp-font-family-base: 'Noto Sans', sans-serif;
+  --vp-font-family-mono: 'Noto Sans', monospace;
+
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: #fafafb;
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-bg-soft: #fafafb;
+  --vp-c-border: #d5d5da;
+  --vp-c-divider: #e4e4e8;
+  --vp-c-gutter: #e4e4e8;
+  --vp-c-text-1: #111111;
+  --vp-c-text-2: #4a4a50;
+  --vp-c-text-3: #6a6a72;
+  --vp-c-brand-1: #1f4fd8;
+  --vp-c-brand-2: #1a44be;
+  --vp-c-brand-3: #163aa4;
+  --vp-c-brand-soft: rgba(31, 79, 216, 0.08);
+  --vp-c-default-soft: #f0f0f3;
+
+  --vp-code-color: #111111;
+  --vp-code-bg: #fafafb;
+  --vp-code-block-bg: #fafafb;
+  --vp-code-line-highlight-color: #f0f0f3;
+
+  --vp-nav-bg-color: var(--vp-c-bg);
+  --vp-sidebar-bg-color: var(--vp-c-bg-alt);
+  --vp-local-nav-bg-color: var(--vp-c-bg);
+}
+
+.dark {
+  --vp-c-bg: #000000;
+  --vp-c-bg-alt: #0a0a0c;
+  --vp-c-bg-elv: #0a0a0c;
+  --vp-c-bg-soft: #0a0a0c;
+  --vp-c-border: #333338;
+  --vp-c-divider: #232327;
+  --vp-c-gutter: #232327;
+  --vp-c-text-1: #ffffff;
+  --vp-c-text-2: #c6c6cc;
+  --vp-c-text-3: #9a9aa2;
+  --vp-c-brand-1: #5b7cff;
+  --vp-c-brand-2: #7790ff;
+  --vp-c-brand-3: #91a5ff;
+  --vp-c-brand-soft: rgba(91, 124, 255, 0.12);
+  --vp-c-default-soft: #17171a;
+
+  --vp-code-color: #ffffff;
+  --vp-code-bg: #0a0a0c;
+  --vp-code-block-bg: #0a0a0c;
+  --vp-code-line-highlight-color: #17171a;
+}
+
+.VPNavBar,
+.VPSidebar,
+.VPLocalNav,
+.VPFooter {
+  box-shadow: none;
+}
+
+.VPSidebar {
+  border-right: 1px solid var(--vp-c-divider);
+}
+
+.VPButton,
+.VPBadge,
+.VPDoc .custom-block,
+.vp-doc div[class*='language-'],
+.vp-doc img,
+.vp-doc table,
+.VPLocalSearchBox .search-input {
+  border-radius: 4px;
+}
+
+.VPButton {
+  box-shadow: none;
+}
+
+.vp-doc img {
+  border: 1px solid var(--vp-c-divider);
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  letter-spacing: -0.01em;
+}
+
+.vp-doc th {
+  background-color: var(--vp-c-bg-alt);
+  font-weight: 600;
+}
+
+.vp-doc tr:nth-child(2n) {
+  background-color: transparent;
+}
